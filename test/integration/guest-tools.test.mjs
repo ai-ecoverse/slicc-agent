@@ -621,6 +621,83 @@ test('a seat whose tools gate this agent does not know gets every tool call in i
   assert.equal(seen.items, 0);
 });
 
+test('taint tag entries stored malformed are never reused for a guest bash, and a bios run notice naming one gates the run that takes its lick in as an unknown seat', async (t) => {
+  const page = await chrome.page(t);
+  const directory = `/.slicc/guest-malformed-${Date.now()}`;
+  const malformed = [
+    null,
+    [],
+    { seat: null, tier: '' },
+    [null],
+    [{ seat: 7, tier: 'user' }],
+    [{ seat: null }],
+  ];
+  await boot(page, {
+    persist: directory,
+    seed: new URLSearchParams([
+      ['directory', directory],
+      ...malformed.map((entry, at) => ['taint-tag', JSON.stringify({ id: `bad-${at}`, entry })]),
+    ]).toString(),
+    steps: [
+      bash('echo tagged'),
+      answer('Tagged.'),
+      ...malformed.flatMap((_, at) => [
+        bash(`touch /tmp/malformed-${at}`),
+        answer(`Checked ${at}.`),
+      ]),
+    ],
+  });
+  const seen = await staged(
+    page,
+    'taint tag entries stored malformed',
+    async (count) => {
+      const { until, open, mint, join, send, said, decide, results } = globalThis.r;
+      const { local } = await open();
+      const guest = await join(await mint('user'));
+      await send(guest, 'Tag it.');
+      await decide('once');
+      await until(() => said().includes('Tagged.'), 'the guest run');
+      const now = Date.now();
+      const delivered = [];
+      for (let at = 0; at < count; at += 1) {
+        const before = said().length;
+        const answer = await local.approvalRunNotice({
+          id: `bios:k-${at}`,
+          phase: 'start',
+          agentId: 'cone',
+          command: 'ls /root',
+          requestedAt: now - 120_000,
+          at: now,
+          stdout: `/home/cone/.slicc/sudo-runs/k-${at}.out`,
+          stderr: `/home/cone/.slicc/sudo-runs/k-${at}.err`,
+          tags: [`slicc-taint:bad-${at}`],
+        });
+        delivered.push(answer);
+        await until(
+          () => !answer.delivered || said().length > before,
+          `the run that takes notice ${at} in`
+        );
+      }
+      const out = { delivered, results: results() };
+      await guest.close();
+      return out;
+    },
+    malformed.length
+  );
+  assert.deepEqual(
+    seen.delivered,
+    malformed.map(() => ({ delivered: true }))
+  );
+  assert.deepEqual(seen.results, [
+    'tagged',
+    ...malformed.map(() =>
+      refused(
+        'A guest started this run, and its seat names no review for tool calls that this agent knows.'
+      )
+    ),
+  ]);
+});
+
 test('a guest seat with tools off is refused until the owner allows it, then its runs use tools unasked, and taking off back denies them again', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {

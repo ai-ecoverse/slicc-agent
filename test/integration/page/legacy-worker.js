@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import { GuestsDoc } from '../../../src/guests/seats.ts';
+import { TaintTagDoc } from '../../../src/guests/tags.ts';
 import { openAgent, openOpfsSqliteStorage } from '../../../src/index.ts';
 
 const params = new URL(self.location.href).searchParams;
@@ -46,6 +47,10 @@ async function seed() {
   for (const seat of params.getAll('seat').map((spec) => JSON.parse(spec)))
     await agent.harness.commit(async (tx) => {
       (await tx.doc(GuestsDoc)).seats[seat.id] = seat;
+    }, ctx);
+  for (const { id, entry } of params.getAll('taint-tag').map((spec) => JSON.parse(spec)))
+    await agent.harness.commit(async (tx) => {
+      (await tx.doc(TaintTagDoc)).tags[id] = entry;
     }, ctx);
   const bug = params.get('bug');
   if (bug)
