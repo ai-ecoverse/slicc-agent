@@ -193,7 +193,7 @@ function starting(lookup: Lookup, mem: Memory) {
     const host = await lookup();
     const item = await claimed(runtime, id, context);
     if (!item) return;
-    const place = await outputOf(host.kernel, item.replay.user, id, context.abortSignal).catch(
+    const place = await outputOf(host.kernel, item.replay, id, context.abortSignal).catch(
       (error: unknown) => {
         if (context.abortSignal?.aborted) throw error;
         return messageOf(error);
@@ -481,8 +481,7 @@ function sweeper() {
     const due = kept.filter((item) => at - (item.run.endedAt as number) >= keep);
     for (const item of due) {
       const paths = [item.run.stdout, item.run.stderr].filter((path): path is string => !!path);
-      const user = item.replay?.user;
-      if (user) await removeOutput(host.kernel, user, paths);
+      if (item.replay) await removeOutput(host.kernel, item.replay, paths);
     }
     if (due.length)
       await host.harness.commit(async (tx) => {

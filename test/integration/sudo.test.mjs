@@ -1688,6 +1688,71 @@ test('late run output is removed as the requester once kept long enough, but nev
   assert.deepEqual(seen.stops.slice(2), [null, null], JSON.stringify(seen.stops));
 });
 
+test('once the requester is removed and added again under another uid, Run now makes no output folder as the new account, and the sweep never removes its files', async (t) => {
+  const page = await chrome.page(t);
+  const query = `?answer=Noted.&answer=Noted.&answer=Noted.&answer=Noted.&persist=/.slicc/uid-${Date.now()}`;
+  await boot(page, { worker: 'main-worker.js', query });
+  const seen = await staged(
+    page,
+    'a requester added again',
+    async (query) => {
+      const { owner, until, kernel, timeOut, late } = globalThis.t;
+      let local = await owner.connect();
+      const model = createAgentModel(local);
+      const record = (id) => model.approvals.history().find((entry) => entry.approval.id === id);
+      const ran = (await timeOut(local, ['ls', '/'])).id;
+      await until(() => record(ran)?.runnable === true, 'Run now to be offered');
+      await model.approvals.run(ran);
+      await until(() => record(ran)?.run?.state === 'done', 'the run to end');
+      const later = (await timeOut(local, ['ls', '/'])).id;
+      await until(() => record(later)?.runnable === true, 'the second Run now');
+      await kernel.users.remove('cone');
+      await kernel.users.add({ name: 'other' });
+      const again = await kernel.users.add({ name: 'cone', groups: ['sudo'] });
+      await model.approvals.run(later);
+      await until(() => record(later)?.run?.state === 'failed', 'the second run to fail');
+      const folder = '/home/cone/.slicc/sudo-runs';
+      const made = (await kernel.run(['test', '-e', folder], { user: 'cone' })).status === 0;
+      const failed = record(later).run;
+      const { stdout } = record(ran).run;
+      const planted = await kernel.run(
+        ['bash', '-c', `mkdir -p ${folder} && printf mine > ${stdout}`],
+        { user: 'cone' }
+      );
+      await local.close();
+      globalThis.t.setQuery(
+        `${query}&run-times=${encodeURIComponent(JSON.stringify({ keepMs: 0 }))}`
+      );
+      await owner.restart();
+      local = await owner.connect();
+      const item = () => local.approvals.value.find((entry) => entry.id === ran);
+      await until(() => item()?.run?.removed, 'the output to be marked removed', 20_000);
+      const left = await kernel.run(['cat', stdout], { user: 'cone' });
+      const result = {
+        uids: [late[0].uid, late[1].uid, again.uid],
+        later: failed,
+        made,
+        planted: planted.status,
+        run: item().run,
+        left: { status: left.status, stdout: left.stdout },
+      };
+      await local.close();
+      await owner.release();
+      return result;
+    },
+    query
+  );
+  assert.equal(seen.uids[0], seen.uids[1]);
+  assert.notEqual(seen.uids[2], seen.uids[0]);
+  assert.equal(seen.later.error, 'cone is no longer the user that asked');
+  assert.equal(seen.later.stdout, undefined);
+  assert.equal(seen.made, false);
+  assert.equal(seen.planted, 0);
+  assert.equal(seen.run.removed, true);
+  assert.equal(seen.run.stdout, undefined);
+  assert.deepEqual(seen.left, { status: 0, stdout: 'mine' });
+});
+
 test('a view seat gets the approvals without the replay and without the output paths, while the owner sees the paths, and the sudo link sends no replay either', async (t) => {
   const seen = await lateRuns(t, '', async (tools) => {
     const { until, item, start, record } = tools;

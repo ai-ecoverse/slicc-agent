@@ -21,15 +21,27 @@ async function passwdOf(kernel: RunKernel, user: string): Promise<string[] | und
     ?.split(':');
 }
 
-async function homeOf(kernel: RunKernel, user: string): Promise<string> {
-  const home = (await passwdOf(kernel, user))?.[5];
+function homeIn(entry: string[] | undefined, user: string): string {
+  const home = entry?.[5];
   if (home) return home.replace(/\/+$/, '') || '/';
   return user === 'root' ? '/root' : `/home/${user}`;
 }
 
-export async function uidOf(kernel: RunKernel, user: string): Promise<number | undefined> {
-  const uid = Number((await passwdOf(kernel, user))?.[2] ?? (user === 'root' ? 0 : NaN));
+function uidIn(entry: string[] | undefined, user: string): number | undefined {
+  const uid = Number(entry?.[2] ?? (user === 'root' ? 0 : NaN));
   return Number.isInteger(uid) ? uid : undefined;
+}
+
+export async function uidOf(kernel: RunKernel, user: string): Promise<number | undefined> {
+  return uidIn(await passwdOf(kernel, user), user);
+}
+
+export type Owner = { user: string; uid?: number };
+
+async function ownerOf(kernel: RunKernel, owner: Owner) {
+  const entry = await passwdOf(kernel, owner.user);
+  const uid = uidIn(entry, owner.user);
+  return uid !== undefined && uid === owner.uid ? { uid, home: homeIn(entry, owner.user) } : null;
 }
 
 export function aborted(signal: AbortSignal | undefined): Promise<never> {
@@ -39,21 +51,23 @@ export function aborted(signal: AbortSignal | undefined): Promise<never> {
   });
 }
 
-async function asUser(kernel: RunKernel, argv: string[], user: string, signal?: AbortSignal) {
+async function asUser(kernel: RunKernel, argv: string[], user: number, signal?: AbortSignal) {
   const made = await kernel.spawn(argv, { user, cwd: '/' });
   return Promise.race([made.exited, aborted(signal)]);
 }
 
-export async function outputOf(kernel: RunKernel, user: string, id: string, signal?: AbortSignal) {
-  const home = await homeOf(kernel, user);
-  const dir = `${home === '/' ? '' : home}/${RUNS_DIR}`;
-  const code = await asUser(kernel, ['mkdir', '-p', dir], user, signal);
-  if (code !== 0) throw new Error(`can't create ${dir} as ${user}`);
+export async function outputOf(kernel: RunKernel, owner: Owner, id: string, signal?: AbortSignal) {
+  const found = await ownerOf(kernel, owner);
+  if (!found) throw new Error(`${owner.user} is no longer the user that asked`);
+  const dir = `${found.home === '/' ? '' : found.home}/${RUNS_DIR}`;
+  const code = await asUser(kernel, ['mkdir', '-p', dir], found.uid, signal);
+  if (code !== 0) throw new Error(`can't create ${dir} as ${owner.user}`);
   return { stdout: `${dir}/${id}.out`, stderr: `${dir}/${id}.err` };
 }
 
-export async function removeOutput(kernel: RunKernel, user: string, paths: string[]) {
-  await asUser(kernel, ['rm', '-f', '--', ...paths], user).catch(() => undefined);
+export async function removeOutput(kernel: RunKernel, owner: Owner, paths: string[]) {
+  const found = await ownerOf(kernel, owner);
+  if (found) await asUser(kernel, ['rm', '-f', '--', ...paths], found.uid).catch(() => undefined);
 }
 
 export async function outputSize(kernel: RunKernel, paths: string[]): Promise<number> {
