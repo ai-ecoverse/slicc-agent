@@ -114,7 +114,10 @@ export function itemFacts(item: SudoApproval): RunFacts {
     where: where(item),
     requestedAt: item.createdAt,
     run,
-    tags: [...(replay?.tag ? [replay.tag] : []), ...(replay?.tags ?? [])],
+    tags: [
+      ...(typeof replay?.tag === 'string' && replay.tag ? [replay.tag] : []),
+      ...(Array.isArray(replay?.tags) ? replay.tags.filter((tag) => typeof tag === 'string') : []),
+    ],
     started: ` Output: ${run.stdout} (.err)`,
     ended: ` Read it with your shell if you need it: ${run.stdout} and ${run.stderr} (kept for ${KEEP_HOURS} h).`,
   };
