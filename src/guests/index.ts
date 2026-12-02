@@ -37,6 +37,7 @@ import {
   liveSeat,
   MAX_SEAT_MS,
   type SeatRecord,
+  seatIn,
 } from './seats.ts';
 
 export type GuestOpened = { seat: GuestSeat; error: null } | { seat: null; error: string };
@@ -139,7 +140,7 @@ async function deliver(
   );
   const id = String(submitted.id);
   await options.harness.commit(async (tx) => {
-    const kept = (await tx.doc(GuestsDoc)).seats[record.id];
+    const kept = seatIn((await tx.doc(GuestsDoc)).seats, record.id);
     if (!kept || kept.submissions?.some((entry) => entry.id === id)) return;
     kept.submissions = [
       ...(kept.submissions ?? []),
@@ -230,7 +231,7 @@ function forgotten(
   using: Context
 ): Promise<{ removed: boolean }> {
   return harness.commit(async (tx) => {
-    const record = (await tx.doc(GuestsDoc)).seats[id];
+    const record = seatIn((await tx.doc(GuestsDoc)).seats, id);
     if (!record) return { removed: false };
     const tools = record.alwaysTools ?? [];
     const captures = record.alwaysCaptures ?? [];
@@ -305,7 +306,7 @@ function openedSeats(
       const rules = await sealedRules(record.alwaysTools ?? []);
       if (rules) record.alwaysTools = rules;
     }
-    return copy(seats);
+    return Object.assign(Object.create(null), copy(seats));
   }, using);
 }
 
@@ -421,7 +422,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
       };
       const kept = await harness.commit(async (tx) => {
         const doc = await tx.doc(GuestsDoc);
-        if (doc.seats[record.id]) return null;
+        if (seatIn(doc.seats, record.id)) return null;
         prune(doc.seats, at);
         doc.seats[record.id] = copy(record);
         return copy(doc.seats);
@@ -435,7 +436,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     async revoke(id, using) {
       const at = now();
       const changed = await write((all) => {
-        const record = all[id];
+        const record = seatIn(all, id);
         if (!record || record.revoked !== null) return undefined;
         return revokedAt(record, at);
       });

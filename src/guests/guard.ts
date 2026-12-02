@@ -23,7 +23,7 @@ import { withoutIntent } from '../intent/said.ts';
 import { scrubText, scrubTexts } from '../secrets/scrub.ts';
 import { GATED_KIND, TAINTED_KIND } from './attribution.ts';
 import { type GuestPolicy, gateKind, gateRefusal } from './policy.ts';
-import { type AlwaysTool, GuestsDoc, isGate, liveSeat, type SeatRecord } from './seats.ts';
+import { type AlwaysTool, GuestsDoc, isGate, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
 export const GUEST_GUARD = 'slicc-guest-guard';
 export const GUEST_REQUEST = 'guest:';
@@ -199,8 +199,9 @@ export async function lickTaints(
   for (const id of inputs) {
     const record = await (await harness.submission(id, context))?.status(context);
     const request = record?.requestId ?? '';
-    if (request.startsWith(LICK_REQUEST))
-      found.push(...(licks[request.slice(LICK_REQUEST.length)] ?? []));
+    const lick = request.slice(LICK_REQUEST.length);
+    if (request.startsWith(LICK_REQUEST) && Object.hasOwn(licks, lick))
+      found.push(...(licks[lick] ?? []));
   }
   return distinctTaints(found);
 }
@@ -234,7 +235,7 @@ function inheritedTaints(
   seats: Readonly<Record<string, SeatRecord>>
 ): Taint[] {
   return inherited.map((taint) => ({
-    seat: taint.seat === null ? null : (seats[taint.seat] ?? null),
+    seat: taint.seat === null ? null : (seatIn(seats, taint.seat) ?? null),
     tier: taint.tier,
   }));
 }
@@ -306,7 +307,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
   const watch = taskWatcher(harness);
   const remember = (seat: string, rule: AlwaysTool) =>
     (harness() as Held).commit(async (tx) => {
-      const record = (await tx.doc(GuestsDoc)).seats[seat];
+      const record = seatIn((await tx.doc(GuestsDoc)).seats, seat);
       if (!record || record.revoked !== null) return;
       const kept = (record.alwaysTools ?? []).filter(
         (entry) => entry.tool !== rule.tool || entry.argumentsHash !== rule.argumentsHash
@@ -355,7 +356,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
     );
     watch(host, id, task);
     const live = async () =>
-      liveSeat((await api.snapshot(GuestsDoc, context))?.seats[seat.id], now());
+      liveSeat(seatIn((await api.snapshot(GuestsDoc, context))?.seats, seat.id), now());
     if (!(await live())) {
       await host.approvals.withdraw(id, REASONS.revoked, BACKGROUND_CONTEXT);
       return GATE_REASONS.ended;

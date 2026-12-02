@@ -25,7 +25,7 @@ import {
   REVIEWED_KIND,
 } from './attribution.ts';
 import { GUEST_REQUEST } from './guard.ts';
-import { type GuestGate, GuestsDoc, liveSeat } from './seats.ts';
+import { type GuestGate, GuestsDoc, liveSeat, seatIn } from './seats.ts';
 
 export type ReviewState =
   | 'queued'
@@ -134,7 +134,7 @@ async function turn(id: string, runtime: Runtime, context: Context) {
     const doc = await tx.doc(GuestReviewsDoc);
     const review = doc.reviews[id];
     if (!review || review.ended) return DONE;
-    const seat = (await tx.doc(GuestsDoc)).seats[review.seat];
+    const seat = seatIn((await tx.doc(GuestsDoc)).seats, review.seat);
     if (!liveSeat(seat, runtime.now())) {
       endReview(review, 'withdrawn', 'revoked', runtime.now());
       await told(tx, review);
@@ -167,7 +167,7 @@ async function ask(id: string, runtime: Runtime, host: ReviewHost, context: Cont
 
 async function asking(id: string, runtime: Runtime, host: ReviewHost, context: Context) {
   const review = (await runtime.snapshot(GuestReviewsDoc, context))?.reviews[id];
-  const seat = review && (await runtime.snapshot(GuestsDoc, context))?.seats[review.seat];
+  const seat = review && seatIn((await runtime.snapshot(GuestsDoc, context))?.seats, review.seat);
   if (seat?.gates.messages === 'off')
     return runtime.commit(async (tx): Promise<Next> => {
       const kept = await reviewOf(tx, id);
@@ -248,7 +248,7 @@ async function decide(id: string, runtime: Runtime, host: ReviewHost, context: C
       review.decidedAt = at;
       await told(tx, review);
       if (settled.answer === 'always' && host.alwaysAllowed()) {
-        const record = (await tx.doc(GuestsDoc)).seats[review.seat];
+        const record = seatIn((await tx.doc(GuestsDoc)).seats, review.seat);
         if (record && liveSeat(record, runtime.now())) {
           record.gates.messages = 'off';
           record.always = { by: settled.decidedBy, approval: settled.id, at };
@@ -266,7 +266,7 @@ async function deliver(id: string, runtime: Runtime, host: ReviewHost, context: 
   const review = (await runtime.snapshot(GuestReviewsDoc, context))?.reviews[id];
   if (!review || review.ended) return runtime.commit(async () => DONE, context);
   await host.line(review.seat, async () => {
-    const seat = (await runtime.snapshot(GuestsDoc, context))?.seats[review.seat];
+    const seat = seatIn((await runtime.snapshot(GuestsDoc, context))?.seats, review.seat);
     const live = liveSeat(seat, runtime.now());
     const conversation = live
       ? await host.agents.conversation(review.agentId, BACKGROUND_CONTEXT)
@@ -294,7 +294,7 @@ async function deliver(id: string, runtime: Runtime, host: ReviewHost, context: 
         return DONE;
       }
       kept.submissionId = String(submitted.id);
-      const record = (await tx.doc(GuestsDoc)).seats[kept.seat];
+      const record = seatIn((await tx.doc(GuestsDoc)).seats, kept.seat);
       if (record) {
         record.delivered = [...(record.delivered ?? []), kept.id].slice(-KEPT_SUBMISSIONS);
         record.submissions = [

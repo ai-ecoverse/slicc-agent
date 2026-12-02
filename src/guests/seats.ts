@@ -120,6 +120,13 @@ export function checkDraft(
   return null;
 }
 
+export function seatIn(
+  seats: Readonly<Record<string, SeatRecord>> | undefined,
+  id: string
+): SeatRecord | undefined {
+  return seats && Object.hasOwn(seats, id) ? seats[id] : undefined;
+}
+
 export function liveSeat(seat: SeatRecord | undefined, now: number): boolean {
   return Boolean(
     seat && seat.revoked === null && (seat.expiresAt === null || seat.expiresAt > now)

@@ -698,6 +698,67 @@ test('taint tag entries stored malformed are never reused for a guest bash, and 
   ]);
 });
 
+test("a taint tag naming a seat whose id is a built-in property's name, which no seat has, gates the run that takes its lick in as an unknown seat, without asking anyone", async (t) => {
+  const page = await chrome.page(t);
+  const directory = `/.slicc/guest-inherited-seat-${Date.now()}`;
+  const names = ['constructor', '__proto__', 'toString'];
+  await boot(page, {
+    persist: directory,
+    seed: new URLSearchParams([
+      ['directory', directory],
+      ...names.map((seat) => [
+        'taint-tag',
+        JSON.stringify({ id: `seat-${seat}`, entry: [{ seat, tier: 'user' }] }),
+      ]),
+    ]).toString(),
+    steps: names.flatMap((seat) => [bash(`touch /tmp/seat-${seat}`), answer(`Checked ${seat}.`)]),
+  });
+  const seen = await staged(
+    page,
+    "a taint tag naming a seat whose id is a built-in property's name",
+    async (names) => {
+      const { until, open, mint, said, results, items } = globalThis.r;
+      const { local } = await open();
+      await mint('user');
+      const now = Date.now();
+      const delivered = [];
+      for (const [at, seat] of names.entries()) {
+        const answer = await local.approvalRunNotice({
+          id: `bios:k-${at}`,
+          phase: 'start',
+          agentId: 'cone',
+          command: 'ls /root',
+          requestedAt: now - 120_000,
+          at: now,
+          stdout: `/home/cone/.slicc/sudo-runs/k-${at}.out`,
+          stderr: `/home/cone/.slicc/sudo-runs/k-${at}.err`,
+          tags: [`slicc-taint:seat-${seat}`],
+        });
+        delivered.push(answer);
+        await until(
+          () => !answer.delivered || said().includes(`Checked ${seat}.`),
+          `the run that takes the notice for ${seat} in`
+        );
+      }
+      return { delivered, results: results(), items: items().length };
+    },
+    names
+  );
+  assert.deepEqual(
+    seen.delivered,
+    names.map(() => ({ delivered: true }))
+  );
+  assert.deepEqual(
+    seen.results,
+    names.map(() =>
+      refused(
+        'A guest started this run, and its seat names no review for tool calls that this agent knows.'
+      )
+    )
+  );
+  assert.equal(seen.items, 0);
+});
+
 test('a guest seat with tools off is refused until the owner allows it, then its runs use tools unasked, and taking off back denies them again', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {

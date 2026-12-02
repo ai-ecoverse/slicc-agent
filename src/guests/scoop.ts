@@ -20,7 +20,7 @@ import { judgeState, type OwnerIntent } from '../approvals/judge.ts';
 import { ApprovalsDoc, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
 import { taintsOf } from './guard.ts';
-import { GuestsDoc } from './seats.ts';
+import { GuestsDoc, seatIn } from './seats.ts';
 
 export const SCOOP_DECIDE = 'approval_decide';
 export const SCOOP_APPROVALS = 'slicc-scoop-approvals';
@@ -186,7 +186,7 @@ async function ask(
 
 async function promptOf(item: Approval, input: Input, runtime: Runtime, host: ScoopReviewHost) {
   const seat = item.seat
-    ? (await runtime.snapshot(GuestsDoc, BACKGROUND_CONTEXT))?.seats[item.seat]
+    ? seatIn((await runtime.snapshot(GuestsDoc, BACKGROUND_CONTEXT))?.seats, item.seat)
     : undefined;
   const intent = (await host.intent?.(item, BACKGROUND_CONTEXT).catch(() => null)) ?? null;
   const nonce = host.nonce ?? (() => crypto.randomUUID().replaceAll('-', ''));

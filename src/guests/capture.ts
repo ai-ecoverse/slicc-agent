@@ -12,7 +12,14 @@ import {
 } from '../approvals/record.ts';
 import type { InheritedTaint } from './guard.ts';
 import { type GuestPolicy, gateKind } from './policy.ts';
-import { type AlwaysCapture, GuestsDoc, isGate, liveSeat, type SeatRecord } from './seats.ts';
+import {
+  type AlwaysCapture,
+  GuestsDoc,
+  isGate,
+  liveSeat,
+  type SeatRecord,
+  seatIn,
+} from './seats.ts';
 import { taggedTaints } from './tags.ts';
 
 export type CaptureAnswer = ApprovalAnswer;
@@ -141,10 +148,10 @@ export function captureGate(host: CaptureHost): AgentCapture {
     return lineage?.recent;
   };
   const seatOf = async (id: string | null, context: Context) =>
-    id === null ? undefined : (await host.harness.snapshot(GuestsDoc, context))?.seats[id];
+    id === null ? undefined : seatIn((await host.harness.snapshot(GuestsDoc, context))?.seats, id);
   const remember = (seat: string, rule: AlwaysCapture) =>
     host.harness.commit(async (tx) => {
-      const record = (await tx.doc(GuestsDoc)).seats[seat];
+      const record = seatIn((await tx.doc(GuestsDoc)).seats, seat);
       if (record?.revoked === null)
         record.alwaysCaptures = [
           ...(record.alwaysCaptures ?? []).filter(
