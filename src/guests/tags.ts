@@ -12,6 +12,19 @@ export const TaintTagDoc = defineDoc<{ tags: Record<string, InheritedTaint[]> }>
   initial: () => ({ tags: {} }),
 });
 
+const UNKNOWN: InheritedTaint = { seat: null, tier: '' };
+
+const recorded = (entry: unknown): entry is InheritedTaint[] =>
+  Array.isArray(entry) &&
+  entry.length > 0 &&
+  entry.every(
+    (taint) =>
+      typeof taint === 'object' &&
+      taint !== null &&
+      (taint.seat === null || typeof taint.seat === 'string') &&
+      typeof taint.tier === 'string'
+  );
+
 const keyOf = (taints: readonly InheritedTaint[]) =>
   canonical(
     distinctTaints(taints)
@@ -27,7 +40,9 @@ export function taintTag(
   const key = keyOf(taints);
   return harness.commit(async (tx) => {
     const doc = await tx.doc(TaintTagDoc);
-    const found = Object.entries(doc.tags).find(([, kept]) => keyOf(kept) === key)?.[0];
+    const found = Object.entries(doc.tags).find(
+      ([, kept]) => recorded(kept) && keyOf(kept) === key
+    )?.[0];
     if (found) return `${TAINT_TAG}${found}`;
     const id = crypto.randomUUID();
     doc.tags[id] = distinctTaints(taints);
@@ -44,7 +59,11 @@ export async function taggedTaints(
   if (!ours.length) return [];
   const kept = (await harness.snapshot(TaintTagDoc, context))?.tags ?? {};
   return distinctTaints(
-    ours.flatMap((tag) => kept[tag.slice(TAINT_TAG.length)] ?? [{ seat: null, tier: '' }])
+    ours.flatMap((tag) => {
+      const id = tag.slice(TAINT_TAG.length);
+      const entry: unknown = Object.hasOwn(kept, id) ? kept[id] : undefined;
+      return recorded(entry) ? entry : [UNKNOWN];
+    })
   );
 }
 
