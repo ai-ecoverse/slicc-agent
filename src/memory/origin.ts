@@ -103,7 +103,7 @@ async function newestEntry(tx: Tx): Promise<number> {
 
 export async function submitTyped(
   harness: Pick<Harness, 'commit'>,
-  conversation: Pick<Conversation, 'id' | 'submit'>,
+  conversation: Pick<Conversation, 'id' | 'admit'>,
   draft: InputSubmissionDraft,
   typed: string | undefined,
   context: Context
@@ -112,7 +112,7 @@ export async function submitTyped(
   return harness.commit(async (tx) => {
     const doc = await tx.doc(InputOriginDoc);
     if (doc.since === null) doc.since = await newestEntry(tx);
-    const id = await conversation.submit(tx, draft);
+    const id = await conversation.admit(tx, draft);
     doc.inputs[String(id)] ??= {
       conversation: conversation.id,
       hash,
