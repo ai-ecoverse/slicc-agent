@@ -87,6 +87,7 @@ await build({
     'node:http': './test/integration/shims/node-only.js',
     'node:crypto': './test/integration/shims/node-only.js',
     '@smithy/node-http-handler': './test/integration/shims/node-only.js',
+    '@aws-sdk/credential-provider-node': './test/integration/shims/node-only.js',
     'http-proxy-agent': './test/integration/shims/node-only.js',
     'https-proxy-agent': './test/integration/shims/node-only.js',
   },

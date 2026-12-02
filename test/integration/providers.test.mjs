@@ -456,7 +456,7 @@ test('OpenRouter and OpenCode requests are attributed to SLICC', async (t) => {
     const replies = {};
     for (const [id, modelId] of [
       ['openrouter', 'openrouter/moonshotai/kimi-k2.6'],
-      ['opencode', 'opencode/kimi-k2.6'],
+      ['opencode', 'opencode/kimi-k2.7-code'],
     ]) {
       const option = settings.providers().find((entry) => entry.id === id);
       await put({

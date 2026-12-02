@@ -32,7 +32,7 @@ function merged(details: JsonValue | undefined, ran: Ran): JsonValue {
 }
 
 function isPark(returned: ToolExecutionResult | ToolPark): returned is ToolPark {
-  return 'sleep' in returned || 'wait' in returned;
+  return returned.kind !== undefined;
 }
 
 function traced(bash: ToolRegistration): Wrap {
