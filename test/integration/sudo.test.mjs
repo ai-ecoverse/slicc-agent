@@ -2159,3 +2159,80 @@ test('a guest seat cannot send a bios run notice, and a malformed notice or one 
   assert.match(seen.answers.tagsNotList.reason, /needs tags/);
   assert.deepEqual(seen.licks, []);
 });
+
+test("an owner's message whose request id is lick: and a built-in property's name takes in no lick's taint, while a lick's taint is recorded: each run answers and its bash runs ungated", async (t) => {
+  const page = await chrome.page(t);
+  const names = ['constructor', '__proto__', 'toString'];
+  const touch = (path) => [
+    'step',
+    JSON.stringify({ tool: { name: 'bash', args: { command: `touch ${path}` } } }),
+  ];
+  const say = (answer) => ['step', JSON.stringify({ answer })];
+  await boot(page, {
+    worker: 'main-worker.js',
+    query: `?${new URLSearchParams([
+      touch('/tmp/licked'),
+      say('Checked.'),
+      ...names.flatMap((name) => [touch(`/tmp/owner-${name}`), say(`Done ${name}.`)]),
+    ])}`,
+  });
+  await page.evaluate(biosHelpers);
+  const seen = await staged(
+    page,
+    "an owner's message whose request id is lick:",
+    async (names) => {
+      const { owner, until, kernel } = globalThis.t;
+      const { notice } = globalThis.bios;
+      const local = await owner.connect();
+      const model = createAgentModel(local);
+      await model.agent.ready();
+      const entries = () => local.transcript.value?.entries ?? [];
+      const text = () => JSON.stringify(entries());
+      const tag = 'slicc-taint:00000000-0000-4000-8000-000000000000';
+      const delivered = await local.approvalRunNotice(notice('start', { tags: [tag] }));
+      await until(() => text().includes('Checked.'), 'the run that takes the lick in');
+      await until(() => !model.agent.busy('cone'), 'the lick run to end');
+      const runs = [];
+      for (const name of names) {
+        await local.control.send(
+          {
+            text: `Touch ${name}.`,
+            whenBusy: 'followUp',
+            requestId: `lick:${name}`,
+            agentId: 'cone',
+          },
+          BACKGROUND_CONTEXT
+        );
+        await until(() => text().includes(`Touch ${name}.`), `the message for lick:${name}`);
+        await until(() => !model.agent.busy('cone'), `the run for lick:${name} to end`);
+        runs.push({
+          name,
+          answered: text().includes(`Done ${name}.`),
+          ran: (await kernel.run(['test', '-e', `/tmp/owner-${name}`])).status === 0,
+        });
+      }
+      const result = {
+        delivered,
+        licked: (await kernel.run(['test', '-e', '/tmp/licked'])).status === 0,
+        blocked: entries()
+          .filter((entry) => entry.kind === 'pi.tool-result')
+          .map((entry) => (entry.model?.[0]?.content ?? []).map((block) => block.text).join(''))
+          .filter((result) => result.includes('Tool call blocked')),
+        runs,
+      };
+      await local.close();
+      await owner.release();
+      return result;
+    },
+    names
+  );
+  assert.deepEqual(seen.delivered, { delivered: true });
+  assert.equal(seen.licked, false);
+  assert.deepEqual(seen.blocked, [
+    '<harness>\n[error] Tool call blocked: A guest started this run, and its seat names no review for tool calls that this agent knows.\n</harness>',
+  ]);
+  assert.deepEqual(
+    seen.runs,
+    ['constructor', '__proto__', 'toString'].map((name) => ({ name, answered: true, ran: true }))
+  );
+});

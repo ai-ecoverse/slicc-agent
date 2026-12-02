@@ -37,6 +37,7 @@ import {
   liveSeat,
   MAX_SEAT_MS,
   type SeatRecord,
+  seatIn,
 } from './seats.ts';
 
 export type GuestOpened = { seat: GuestSeat; error: null } | { seat: null; error: string };
@@ -305,7 +306,7 @@ function openedSeats(
       const rules = await sealedRules(record.alwaysTools ?? []);
       if (rules) record.alwaysTools = rules;
     }
-    return copy(seats);
+    return Object.assign(Object.create(null), copy(seats));
   }, using);
 }
 
@@ -421,7 +422,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
       };
       const kept = await harness.commit(async (tx) => {
         const doc = await tx.doc(GuestsDoc);
-        if (doc.seats[record.id]) return null;
+        if (seatIn(doc.seats, record.id)) return null;
         prune(doc.seats, at);
         doc.seats[record.id] = copy(record);
         return copy(doc.seats);

@@ -570,6 +570,90 @@ test('seats survive a worker restart: a revoked seat stays refused with its epoc
   assert.equal(result.expiredJoin, 'EACCES');
 });
 
+test('a hub seat id that names a built-in property opens like any other, survives a restart, admits its guest, and revokes', async (t) => {
+  const page = await chrome.page(t);
+  await boot(
+    page,
+    `directory=/.slicc/guests-${Date.now()}&answer=Hi%2C%20Anna.&answer=Hi%2C%20Ben.`
+  );
+  const result = await staged(page, 'a hub seat id that names a built-in property', async () => {
+    const { owner, join, until, said, record } = globalThis.seats;
+    const ids = ['constructor', '__proto__', 'toString'];
+    const minted = [];
+    const revoked = [];
+    const hub = {
+      async mint() {
+        const id = ids[minted.length];
+        minted.push(id);
+        return { id, url: `https://hub.test/join/${id}-token` };
+      },
+      async revoke(id) {
+        revoked.push(id);
+      },
+    };
+    const local = await owner.connect();
+    const model = createAgentModel(local, { guests: hub });
+    const gates = { messages: 'off', tools: 'user' };
+    const out = { opened: [] };
+    for (const label of ['Anna', 'Ben', 'Cy'])
+      out.opened.push(
+        await model.guests.mint('cone', { label, expiresAt: null, gates }).then(
+          (invited) => invited.seat.id,
+          (error) => error.message
+        )
+      );
+    if (out.opened.join() !== ids.join()) return out;
+    await local.close();
+    await owner.restart();
+    const again = await owner.connect();
+    const reloaded = createAgentModel(again, { guests: hub });
+    await until(() => reloaded.guests.list().length === 3, 'the seats after the restart');
+    out.listed = reloaded.guests
+      .list()
+      .map(({ id, label }) => `${id} ${label}`)
+      .sort();
+    out.records = [];
+    for (const id of [...ids, 'hasOwnProperty'])
+      out.records.push((await record(id))?.label ?? null);
+    out.joined = [];
+    for (const [id, label] of [
+      ['constructor', 'Anna'],
+      ['__proto__', 'Ben'],
+    ]) {
+      const guest = await join({ guest: { id, label } });
+      const guestModel = createAgentModel(guest);
+      await guestModel.agent.ready();
+      out.joined.push(guestModel.seat.id);
+      await guestModel.agent.send('cone', `${label} here.`);
+      await until(() => said(reloaded).includes(`agent: Hi, ${label}.`), `${label}'s answer`);
+      await guest.close();
+    }
+    out.said = said(reloaded);
+    await reloaded.guests.revoke('toString');
+    out.afterRevoke = reloaded.guests
+      .list()
+      .map(({ id }) => id)
+      .sort();
+    out.revoked = revoked;
+    out.epoch = (await record('toString')).epoch;
+    await again.close();
+    return out;
+  });
+  assert.deepEqual(result.opened, ['constructor', '__proto__', 'toString']);
+  assert.deepEqual(result.listed, ['__proto__ Ben', 'constructor Anna', 'toString Cy']);
+  assert.deepEqual(result.records, ['Anna', 'Ben', 'Cy', null]);
+  assert.deepEqual(result.joined, ['constructor', '__proto__']);
+  assert.deepEqual(result.said, [
+    'guest(Anna): Anna here.',
+    'agent: Hi, Anna.',
+    'guest(Ben): Ben here.',
+    'agent: Hi, Ben.',
+  ]);
+  assert.deepEqual(result.afterRevoke, ['__proto__', 'constructor']);
+  assert.deepEqual(result.revoked, ['toString']);
+  assert.equal(result.epoch, 2);
+});
+
 test('the Network panel invites a guest through the agent adapter, shows the link once, lists the seat as connected once the guest joins, and revokes it', async (t) => {
   const page = await chrome.page(t);
   await page.send('Emulation.setDeviceMetricsOverride', {

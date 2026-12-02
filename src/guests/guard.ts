@@ -23,7 +23,7 @@ import { withoutIntent } from '../intent/said.ts';
 import { scrubText, scrubTexts } from '../secrets/scrub.ts';
 import { GATED_KIND, TAINTED_KIND } from './attribution.ts';
 import { type GuestPolicy, gateKind, gateRefusal } from './policy.ts';
-import { type AlwaysTool, GuestsDoc, isGate, liveSeat, type SeatRecord } from './seats.ts';
+import { type AlwaysTool, GuestsDoc, isGate, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
 export const GUEST_GUARD = 'slicc-guest-guard';
 export const GUEST_REQUEST = 'guest:';
@@ -199,8 +199,9 @@ export async function lickTaints(
   for (const id of inputs) {
     const record = await (await harness.submission(id, context))?.status(context);
     const request = record?.requestId ?? '';
-    if (request.startsWith(LICK_REQUEST))
-      found.push(...(licks[request.slice(LICK_REQUEST.length)] ?? []));
+    const lick = request.slice(LICK_REQUEST.length);
+    if (request.startsWith(LICK_REQUEST) && Object.hasOwn(licks, lick))
+      found.push(...(licks[lick] ?? []));
   }
   return distinctTaints(found);
 }
@@ -234,7 +235,7 @@ function inheritedTaints(
   seats: Readonly<Record<string, SeatRecord>>
 ): Taint[] {
   return inherited.map((taint) => ({
-    seat: taint.seat === null ? null : (seats[taint.seat] ?? null),
+    seat: taint.seat === null ? null : (seatIn(seats, taint.seat) ?? null),
     tier: taint.tier,
   }));
 }
