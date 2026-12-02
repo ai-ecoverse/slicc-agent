@@ -44,6 +44,8 @@ export const thawFirst = (cone: string): string => `Thaw ${cone} first.`;
 const isRecord = (value: unknown): boolean =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const isUid = (value: unknown): boolean => Number.isSafeInteger(value) && (value as number) >= 0;
+
 export function runnable(item: Approval, now: number, gates: RunGates): Runnable {
   if (item.kind !== 'sudo') return { reason: RUN_REASONS.kind };
   if (item.state === 'pending') return { reason: RUN_REASONS.open };
@@ -62,7 +64,8 @@ export function runnable(item: Approval, now: number, gates: RunGates): Runnable
     return { reason: RUN_REASONS.validate };
   const stdin = item.replay?.stdin ?? item.detail.stdin;
   if (stdin === 'pipe' || stdin === 'file') return { reason: RUN_REASONS.stdin };
-  if (!isRecord(item.replay?.rootOnly)) return { reason: RUN_REASONS.old };
+  if (!isRecord(item.replay?.rootOnly) || !isUid(item.replay?.uid))
+    return { reason: RUN_REASONS.old };
   if (gates.maxAgeMinutes <= 0) return { reason: RUN_REASONS.off };
   const since = item.decidedAt ?? item.expiresAt;
   if (now - since > gates.maxAgeMinutes * MINUTE) return { reason: tooOld(gates.maxAgeMinutes) };

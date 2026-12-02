@@ -1688,7 +1688,7 @@ test('late run output is removed as the requester once kept long enough, but nev
   assert.deepEqual(seen.stops.slice(2), [null, null], JSON.stringify(seen.stops));
 });
 
-test('once the requester is removed and added again under another uid, Run now makes no output folder as the new account, and the sweep never removes its files', async (t) => {
+test('once the requester is removed and added again under another uid, Run now makes no output folder as the new account, and the sweep retires its paths without removing the files of the new account', async (t) => {
   const page = await chrome.page(t);
   const query = `?answer=Noted.&answer=Noted.&answer=Noted.&answer=Noted.&persist=/.slicc/uid-${Date.now()}`;
   await boot(page, { worker: 'main-worker.js', query });
@@ -1752,6 +1752,103 @@ test('once the requester is removed and added again under another uid, Run now m
   assert.equal(seen.run.stdout, undefined);
   assert.deepEqual(seen.left, { status: 0, stdout: 'mine' });
 });
+
+test('late run output the requester cannot remove yet is kept, and removed on a later pass', async (t) => {
+  const page = await chrome.page(t);
+  const query = `?answer=Noted.&answer=Noted.&answer=Noted.&answer=Noted.&persist=/.slicc/retry-${Date.now()}`;
+  await boot(page, { worker: 'main-worker.js', query });
+  const seen = await staged(
+    page,
+    'a sweep that fails once',
+    async (query) => {
+      const { owner, until, kernel, timeOut } = globalThis.t;
+      let local = await owner.connect();
+      let model = createAgentModel(local);
+      const record = (id) => model.approvals.history().find((entry) => entry.approval.id === id);
+      const item = (id) => local.approvals.value.find((entry) => entry.id === id);
+      const ids = [];
+      for (let n = 0; n < 2; n++) {
+        const { id } = await timeOut(local, ['ls', '/']);
+        await until(() => record(id)?.runnable === true, 'Run now to be offered');
+        await model.approvals.run(id);
+        await until(() => record(id)?.run?.state === 'done', 'the run to end');
+        ids.push(id);
+      }
+      const [stuck, freed] = ids;
+      const { stdout, stderr } = record(stuck).run;
+      const cone = (script) => kernel.run(['bash', '-c', script], { user: 'cone' });
+      await cone(`rm -f ${stdout} && mkdir ${stdout} && touch ${stdout}/keep`);
+      const restart = async () => {
+        await local.close();
+        await owner.restart();
+        local = await owner.connect();
+        model = createAgentModel(local);
+      };
+      globalThis.t.setQuery(
+        `${query}&run-times=${encodeURIComponent(JSON.stringify({ keepMs: 0 }))}`
+      );
+      await restart();
+      await until(() => item(freed)?.run?.removed, 'the other output to be removed', 20_000);
+      const first = item(stuck).run;
+      await cone(`rm -r ${stdout}`);
+      await restart();
+      await until(() => item(stuck)?.run?.removed, 'the kept output to be removed', 20_000);
+      const gone = async (path) => (await cone(`test -e ${path}`)).status !== 0;
+      const result = {
+        first,
+        paths: { stdout, stderr },
+        last: item(stuck).run,
+        gone: [await gone(stdout), await gone(stderr)],
+      };
+      await local.close();
+      await owner.release();
+      return result;
+    },
+    query
+  );
+  assert.equal(seen.first.removed, undefined);
+  assert.equal(seen.first.stdout, seen.paths.stdout);
+  assert.equal(seen.first.stderr, seen.paths.stderr);
+  assert.equal(seen.last.removed, true);
+  assert.equal(seen.last.stdout, undefined);
+  assert.deepEqual(seen.gone, [true, true]);
+});
+
+for (const [name, uid] of [
+  ['without a uid', undefined],
+  ['whose uid is not a number', '1000'],
+]) {
+  test(`Run now is not offered for a request ${name}`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(page, { worker: 'main-worker.js' });
+    const seen = await staged(
+      page,
+      'a request with no usable uid',
+      async (uid) => {
+        const { owner, until, timeOut } = globalThis.t;
+        const local = await owner.connect();
+        const model = createAgentModel(local);
+        const { id } = await timeOut(local, ['ls', '/'], {}, { uid: uid ?? undefined });
+        const record = () => model.approvals.history().find((entry) => entry.approval.id === id);
+        await until(() => record()?.runnable, 'the gate');
+        const { runnable } = record();
+        const ran = await model.approvals.run(id).then(
+          () => null,
+          (error) => error.message
+        );
+        const result = { runnable, ran, run: record().run ?? null };
+        await local.close();
+        await owner.release();
+        return result;
+      },
+      uid ?? null
+    );
+    const reason = 'This request is from before Run now, so it must be asked again.';
+    assert.deepEqual(seen.runnable, { reason });
+    assert.equal(seen.ran, reason);
+    assert.equal(seen.run, null);
+  });
+}
 
 test('a view seat gets the approvals without the replay and without the output paths, while the owner sees the paths, and the sudo link sends no replay either', async (t) => {
   const seen = await lateRuns(t, '', async (tools) => {

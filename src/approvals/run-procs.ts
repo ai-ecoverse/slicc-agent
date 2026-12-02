@@ -21,27 +21,34 @@ async function passwdOf(kernel: RunKernel, user: string): Promise<string[] | und
     ?.split(':');
 }
 
-function homeIn(entry: string[] | undefined, user: string): string {
-  const home = entry?.[5];
+function homeOf(home: string | undefined, user: string): string {
   if (home) return home.replace(/\/+$/, '') || '/';
   return user === 'root' ? '/root' : `/home/${user}`;
 }
 
-function uidIn(entry: string[] | undefined, user: string): number | undefined {
-  const uid = Number(entry?.[2] ?? (user === 'root' ? 0 : NaN));
+export async function uidOf(kernel: RunKernel, user: string): Promise<number | undefined> {
+  const uid = Number((await passwdOf(kernel, user))?.[2] ?? (user === 'root' ? 0 : NaN));
   return Number.isInteger(uid) ? uid : undefined;
 }
 
-export async function uidOf(kernel: RunKernel, user: string): Promise<number | undefined> {
-  return uidIn(await passwdOf(kernel, user), user);
-}
+const DEFAULT_PASSWD =
+  'root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n';
+
+const isId = (text: string | undefined) => text !== undefined && /^\d+$/.test(text);
 
 export type Owner = { user: string; uid?: number };
 
 async function ownerOf(kernel: RunKernel, owner: Owner) {
-  const entry = await passwdOf(kernel, owner.user);
-  const uid = uidIn(entry, owner.user);
-  return uid !== undefined && uid === owner.uid ? { uid, home: homeIn(entry, owner.user) } : null;
+  const passwd = await kernel.fs.readText('/etc/passwd').catch((error: unknown) => {
+    if ((error as { code?: unknown })?.code === 'ENOENT') return DEFAULT_PASSWD;
+    throw error;
+  });
+  const row = passwd
+    .split('\n')
+    .map((line) => line.split(':'))
+    .find(([name, , uid, gid]) => !!name && isId(uid) && isId(gid) && name === owner.user);
+  const uid = Number(row?.[2]);
+  return row && uid === owner.uid ? { uid, home: homeOf(row[5], owner.user) } : null;
 }
 
 export function aborted(signal: AbortSignal | undefined): Promise<never> {
@@ -66,8 +73,12 @@ export async function outputOf(kernel: RunKernel, owner: Owner, id: string, sign
 }
 
 export async function removeOutput(kernel: RunKernel, owner: Owner, paths: string[]) {
-  const found = await ownerOf(kernel, owner);
-  if (found) await asUser(kernel, ['rm', '-f', '--', ...paths], found.uid).catch(() => undefined);
+  try {
+    const found = await ownerOf(kernel, owner);
+    return !found || (await asUser(kernel, ['rm', '-f', '--', ...paths], found.uid)) === 0;
+  } catch {
+    return false;
+  }
 }
 
 export async function outputSize(kernel: RunKernel, paths: string[]): Promise<number> {

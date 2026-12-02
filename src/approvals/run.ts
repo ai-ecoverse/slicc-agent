@@ -51,6 +51,7 @@ export const ADOPT_MS = 250;
 export const ADOPT_TRIES = 5;
 export const OUTPUT_CAP = 32 * MIB;
 export const KEEP_MS = KEEP_HOURS * 3_600_000;
+export const SWEEP_RETRY_MS = 60_000;
 
 export const RUN_ERRORS = {
   interrupted: 'interrupted before it started',
@@ -479,13 +480,14 @@ function sweeper() {
         !item.run.survivors?.length
     );
     const due = kept.filter((item) => at - (item.run.endedAt as number) >= keep);
+    const retired: typeof due = [];
     for (const item of due) {
       const paths = [item.run.stdout, item.run.stderr].filter((path): path is string => !!path);
-      if (item.replay) await removeOutput(host.kernel, item.replay, paths);
+      if (!item.replay || (await removeOutput(host.kernel, item.replay, paths))) retired.push(item);
     }
-    if (due.length)
+    if (retired.length)
       await host.harness.commit(async (tx) => {
-        for (const item of due) {
+        for (const item of retired) {
           const found = sudoIn((await tx.doc(ApprovalsDoc)).items, item.id)?.run;
           if (!found) continue;
           delete found.stdout;
@@ -494,8 +496,10 @@ function sweeper() {
         }
       }, BACKGROUND_CONTEXT);
     const later = kept
-      .filter((item) => !due.includes(item))
-      .map((item) => (item.run.endedAt as number) + keep - at);
+      .filter((item) => !retired.includes(item))
+      .map((item) =>
+        due.includes(item) ? SWEEP_RETRY_MS : (item.run.endedAt as number) + keep - at
+      );
     if (!later.length) return;
     timer = setTimeout(
       () => void sweep(host).catch(() => undefined),
