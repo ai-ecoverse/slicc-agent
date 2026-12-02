@@ -1878,6 +1878,49 @@ test('a bios run notice for a scoop that has ended goes to its cone and says so,
   assert.match(seen.frozen.reason, /is frozen, so nobody was told\.$/);
 });
 
+test('a bios run notice whose taint tag names a built-in property, not a tag the agent recorded, is delivered and gates the run that takes its lick in as an unknown seat', async (t) => {
+  const page = await chrome.page(t);
+  const step = { tool: { name: 'bash', args: { command: 'touch /tmp/inherited-tag' } } };
+  await boot(page, {
+    worker: 'main-worker.js',
+    query: `?${new URLSearchParams([
+      ['step', JSON.stringify(step)],
+      ['answer', 'Checked.'],
+    ])}`,
+  });
+  await page.evaluate(biosHelpers);
+  const seen = await staged(page, 'a bios run notice whose taint tag', async () => {
+    const { owner, until, kernel } = globalThis.t;
+    const { notice } = globalThis.bios;
+    const local = await owner.connect();
+    const model = createAgentModel(local);
+    await model.agent.ready();
+    const entries = () => local.transcript.value?.entries ?? [];
+    const delivered = await local.approvalRunNotice(
+      notice('start', { tags: ['slicc-taint:constructor'] })
+    );
+    await until(
+      () => !delivered.delivered || JSON.stringify(entries()).includes('Checked.'),
+      'the run that takes the lick in'
+    );
+    const result = {
+      delivered,
+      results: entries()
+        .filter((entry) => entry.kind === 'pi.tool-result')
+        .map((entry) => (entry.model?.[0]?.content ?? []).map((block) => block.text).join('')),
+      ran: (await kernel.run(['test', '-e', '/tmp/inherited-tag'])).status === 0,
+    };
+    await local.close();
+    await owner.release();
+    return result;
+  });
+  assert.deepEqual(seen.delivered, { delivered: true });
+  assert.deepEqual(seen.results, [
+    '<harness>\n[error] Tool call blocked: A guest started this run, and its seat names no review for tool calls that this agent knows.\n</harness>',
+  ]);
+  assert.equal(seen.ran, false);
+});
+
 test('a guest seat cannot send a bios run notice, and a malformed notice or one naming its own channel or text is refused without a lick', async (t) => {
   const seen = await biosNotices(t, async () => {
     const { owner } = globalThis.t;

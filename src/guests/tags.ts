@@ -44,7 +44,10 @@ export async function taggedTaints(
   if (!ours.length) return [];
   const kept = (await harness.snapshot(TaintTagDoc, context))?.tags ?? {};
   return distinctTaints(
-    ours.flatMap((tag) => kept[tag.slice(TAINT_TAG.length)] ?? [{ seat: null, tier: '' }])
+    ours.flatMap((tag) => {
+      const id = tag.slice(TAINT_TAG.length);
+      return Object.hasOwn(kept, id) ? kept[id] : [{ seat: null, tier: '' }];
+    })
   );
 }
 
