@@ -232,6 +232,7 @@ function proxyRefusal(error: string): { message: string; detail: string } {
 }
 
 export const CONNECT_IT = 'Connect it in Settings › Accounts.';
+export const PICK_ANOTHER = 'Pick another model.';
 export const LOG_IN_AGAIN = 'Log in again to continue.';
 
 const logged = new Set<string>();

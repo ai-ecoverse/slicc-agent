@@ -26,7 +26,7 @@ import { attempt, warn } from './attempt.ts';
 import { Emitter } from './emitter.ts';
 import { IDLE_IMPORT, importProfile, type ShownImport } from './import-port.ts';
 import { Kept } from './kept.ts';
-import { CONNECT_IT, isBusy, providerName, queued, toMessages } from './messages.ts';
+import { CONNECT_IT, isBusy, PICK_ANOTHER, providerName, queued, toMessages } from './messages.ts';
 import {
   type AttachmentLimits,
   limitsOf,
@@ -244,24 +244,28 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
     this.emit('messages', agentId);
   }
 
-  #unconnected(agentId: string, submissionId: string): void {
-    const provider = this.list()
-      .find((row) => row.id === agentId)
-      ?.model.split('/')[0];
-    const accounts = this.#connection.settings?.state.value?.accounts ?? [];
-    const account = accounts.find((item) => item.id === provider);
-    if (!account || account.status === 'connected') return;
-    const title = `${providerName(account.id, account.provider)} isn't connected.`;
+  #unanswered(agentId: string, submissionId: string): void {
+    const model = this.list().find((row) => row.id === agentId)?.model ?? '';
+    const state = this.#connection.settings?.state.value;
+    const account = state?.accounts.find((item) => item.id === model.split('/')[0]);
+    const offline = account !== undefined && account.status !== 'connected';
+    if (!offline && state?.models.some((item) => item.id === model)) return;
+    const shown: Pick<SystemMessage, 'title' | 'text' | 'action' | 'account'> = offline
+      ? {
+          title: `${providerName(account.id, account.provider)} isn't connected.`,
+          text: CONNECT_IT,
+          action: 'settings',
+          account: account.id,
+        }
+      : {
+          title: `This conversation's model${model ? ` (${model})` : ''} is no longer available.`,
+          text: PICK_ANOTHER,
+          action: 'change-model',
+        };
     this.#connection.control.wait(submissionId, BACKGROUND_CONTEXT).then(
       (settled) => {
         if (settled.status === 'unanswered' && settled.reason === 'no_model')
-          this.#note(agentId, {
-            kind: 'error',
-            title,
-            text: CONNECT_IT,
-            action: 'settings',
-            account: account.id,
-          });
+          this.#note(agentId, { kind: 'error', ...shown });
       },
       () => undefined
     );
@@ -505,7 +509,7 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
       .finally(() => pending && this.#settle(pending));
     if (!sent.accepted) throw new Error(sent.error.message);
     this.#sent(target || agentId, `q${sent.submissionId}`, at);
-    this.#unconnected(target || agentId, sent.submissionId);
+    this.#unanswered(target || agentId, sent.submissionId);
     if (pending?.dropped)
       attempt(
         this.#connection.control.unqueue(pending.agentId, sent.submissionId, BACKGROUND_CONTEXT),
