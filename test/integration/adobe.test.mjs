@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { launch } from './chrome.mjs';
+import { launch, staged } from './chrome.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -21,6 +21,10 @@ test('every request to a proxy that refuses requests without X-Session-Id carrie
     { stopReason: 'stop', text: 'Hello from Claude.' },
     { stopReason: 'stop', text: 'Hello from GPT.' },
   ]);
+  assert.deepEqual(
+    [...new Set(result.seen.map(({ url }) => new URL(url).origin))],
+    ['https://presto.aem.new']
+  );
   const proxied = result.seen.slice(0, -1);
   assert.deepEqual(
     proxied.map(({ url }) => new URL(url).pathname),
@@ -33,4 +37,118 @@ test('every request to a proxy that refuses requests without X-Session-Id carrie
   assert.equal(result.refused.message, 'Missing required header: x-session-id');
   assert.equal(result.refused.detail, '403 missing_required_header');
   assert.equal(result.refused.action, 'retry');
+});
+
+const adobeRecord = {
+  kind: 'model',
+  name: 'ADOBE_IMS_TOKEN',
+  provider: 'adobe',
+  placeholder: 'fnox_proxy_adobe',
+  value: 'presto-key-0001',
+};
+
+test('the Adobe proxy is https://presto.aem.new: its config, a turn, its usage and a Clef verdict all go there through the vault, each with X-Session-Id and X-Slicc-Version', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const resets = new Date(Date.now() + 2 * 86400000).toISOString();
+  const query = [
+    'presto',
+    'e2e',
+    'vault',
+    `resets=${encodeURIComponent(resets)}`,
+    `record=${encodeURIComponent(JSON.stringify(adobeRecord))}`,
+  ].join('&');
+  const seen = await staged(
+    page,
+    'the Adobe proxy',
+    async (query) => {
+      await import('/dist-test/page.js');
+      stage('the kernel');
+      const { bootKernel } = await import('/kernel.js');
+      const kernel = await bootKernel();
+      stage('the agent');
+      let worker;
+      const owner = await startAgent({
+        worker: () =>
+          (worker = new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' })),
+        kernel: { connect: () => kernel.connect() },
+      });
+      const post = (message, reply) => {
+        const channel = new MessageChannel();
+        const done = new Promise((resolve) => {
+          channel.port1.onmessage = ({ data }) => resolve(data);
+        });
+        worker.postMessage({ ...message, [reply]: channel.port2 }, [channel.port2]);
+        return done;
+      };
+      const connection = await owner.connect();
+      const model = createAgentModel(connection, { storage: localStorage });
+      const until = (check, what) =>
+        when([...agentSources(connection, model), every(100)], check, what);
+      const { agent, settings } = model;
+      await agent.ready();
+      await until(
+        () => settings.models().some((entry) => entry.id === 'adobe/e2e-1'),
+        'the Adobe models'
+      );
+      agent.setModel(agent.active(), 'adobe/e2e-1');
+      await until(
+        () => agent.list().find((row) => row.id === agent.active())?.model === 'adobe/e2e-1',
+        'the cone on adobe/e2e-1'
+      );
+      stage('a turn');
+      const answer = await connection.prompt('Hello, Adobe.');
+      const budget = await until(
+        () =>
+          connection.settings.state.value.budget?.provider === 'adobe' &&
+          connection.settings.state.value.budget,
+        'the Adobe budget'
+      );
+      stage('a guest message');
+      const asked = await post(
+        {
+          approve: {
+            kind: 'guest-message',
+            seat: 'seat-1',
+            agentId: 'cone',
+            requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+            tier: 'agent',
+            detail: { text: 'Fix the typo on the install page, please.', attachments: [] },
+          },
+        },
+        'reply'
+      );
+      const judged = await until(async () => {
+        const item = (await post({}, 'items')).find((entry) => entry.id === asked.item?.id);
+        return item && !item.judging && item.verdict ? item : undefined;
+      }, 'the Clef verdict');
+      const heads = await post({}, 'vaultHeads');
+      await owner.release();
+      return {
+        answer,
+        budget: { provider: budget.provider, percent: budget.percent },
+        verdict: { model: judged.verdict.model, via: judged.verdict.via },
+        heads,
+      };
+    },
+    query
+  );
+  assert.equal(seen.answer, 'From the model.');
+  assert.deepEqual(seen.budget, { provider: 'adobe', percent: 40 });
+  assert.deepEqual(seen.verdict, { model: 'adobe/clef', via: 'classifier' });
+  const adobe = seen.heads.filter((head) => head.provider === 'adobe');
+  assert.deepEqual(
+    [...new Set(adobe.map(({ url }) => new URL(url).origin))],
+    ['https://presto.aem.new']
+  );
+  assert.deepEqual(
+    ['/v1/config', '/v1/chat/completions', '/v1/usage', '/v1/ai/run'].filter(
+      (path) => !adobe.some(({ url }) => new URL(url).pathname === path)
+    ),
+    []
+  );
+  for (const head of adobe) {
+    assert.equal(head.session, 'e2e', head.url);
+    assert.ok(head.version, head.url);
+  }
 });

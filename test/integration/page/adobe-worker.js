@@ -33,9 +33,7 @@ self.fetch = transportFetch(transport, self.location.origin, self.fetch.bind(sel
 const credentials = new InMemoryCredentialStore();
 await credentials.modify(ADOBE, async () => ({ type: 'api_key', key: 'tok' }));
 const models = createModels({ credentials });
-models.setProvider(
-  adobeProvider({ endpoint: 'https://adobe.test', session: 'worker-session', version: '1.0.0' })
-);
+models.setProvider(adobeProvider({ session: 'worker-session', version: '1.0.0' }));
 await models.refresh({ providers: [ADOBE] });
 const context = { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] };
 const answer = async (id) => {

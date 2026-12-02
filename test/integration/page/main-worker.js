@@ -220,6 +220,19 @@ self.addEventListener('message', ({ data }) => {
       .filter((entry) => entry.op === 'model')
       .map((entry) => entry.request?.url ?? null)
   );
+  data?.vaultHeads?.postMessage(
+    (self.fakeVault?.log ?? [])
+      .filter((entry) => entry.op === 'model')
+      .map(({ provider, request }) => {
+        const headers = new Headers(request?.headers ?? []);
+        return {
+          provider: provider ?? null,
+          url: request?.url ?? null,
+          session: headers.get('x-session-id'),
+          version: headers.get('x-slicc-version'),
+        };
+      })
+  );
   data?.vaultRecords?.postMessage(
     (self.fakeVault?.records ?? []).map(({ value: _value, ...record }) => record)
   );
@@ -599,7 +612,8 @@ async function* chunks(body) {
     yield value;
   }
 }
-const MODEL_HOST = 'model.test';
+const presto = params.has('presto');
+const MODEL_HOST = presto ? 'presto.aem.new' : 'model.test';
 const scripted = params.getAll('e2e-call').map((spec) => JSON.parse(spec));
 const json = (body) => ({
   status: 200,
@@ -623,6 +637,28 @@ const holdModel = (request) =>
     if (request.signal?.aborted) done();
     request.signal?.addEventListener('abort', done, { once: true });
   });
+const clefRun = ({ input }) => ({
+  success: true,
+  result: {
+    answers: Object.fromEntries(
+      Object.entries(input.questions).map(([id, question]) => {
+        if (question.type !== 'choice') return [id, { type: 'noul', noul: 0.95 }];
+        const keys = Object.keys(question.criteria);
+        const rest = 0.05 / Math.max(1, keys.length - 1);
+        return [
+          id,
+          {
+            type: 'choice',
+            choice: keys[0],
+            confidence: 0.95,
+            probabilities: Object.fromEntries(keys.map((key, at) => [key, at === 0 ? 0.95 : rest])),
+          },
+        ];
+      })
+    ),
+    usage: { input_tokens: 100, output_tokens: 0 },
+  },
+});
 function model(request) {
   const path = new URL(request.url).pathname;
   if (path === '/v1/config')
@@ -634,6 +670,8 @@ function model(request) {
     });
   if (path === '/v1/usage' && params.has('resets'))
     return json({ usage: { weekly: { percent: 40, resetsAt: params.get('resets') } } });
+  if (path === '/v1/ai/run' && presto)
+    return json(clefRun(JSON.parse(new TextDecoder().decode(request.body))));
   if (path !== '/v1/chat/completions')
     return { status: 404, headers: [], body: (async function* () {})() };
   const authorization =
@@ -914,7 +952,7 @@ const bootAs = (client) =>
     },
   });
 const relayedAttach =
-  relayed || params.has('gateway') || registry.length || params.has('xai')
+  relayed || params.has('gateway') || registry.length || params.has('xai') || presto
     ? async (port) => Object.assign(await attachKernel(port), { transport: relay, ...routed })
     : params.has('no-sudo-run')
       ? async (port) => olderKernel(await attachKernel(port))
@@ -973,7 +1011,7 @@ const attach = params.has('runs-seen')
   ? async (port) => seenRuns(await (chosen ?? attachKernel)(port))
   : chosen;
 const e2e = params.has('e2e')
-  ? [adobeProvider({ endpoint: `https://${MODEL_HOST}`, session: 'e2e' })]
+  ? [adobeProvider({ ...(presto ? {} : { endpoint: `https://${MODEL_HOST}` }), session: 'e2e' })]
   : [];
 const judged = [];
 const judgedWakes = [];
