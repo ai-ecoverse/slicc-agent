@@ -30,6 +30,7 @@ async function boot(
       const replies = [];
       const held = {};
       const runs = [];
+      const late = [];
       for (const name of ['slicc-test-sudo-runs', 'held-sudo-run'])
         new BroadcastChannel(name).onmessage = ({ data }) => runs.push(data);
       const kernel = await bootKernel(
@@ -146,11 +147,12 @@ async function boot(
       const decideAs = (id, answer, by) => call((reply) => ({ decide: { id, answer, by }, reply }));
       const judged = () => call((port) => ({ judged: port }));
       const setTable = (judgeTable) => running.postMessage({ judgeTable });
-      const timeOut = async (local, argv, extra = {}) => {
+      const timeOut = async (local, argv, extra = {}, change = {}) => {
         held.late = (req) => {
+          late.push(structuredClone(req));
           const stop = new AbortController();
           const reply = owner.approve(
-            { ...req, expiresAt: Date.now() + 1500 },
+            { ...req, ...change, expiresAt: Date.now() + 1500 },
             { signal: stop.signal }
           );
           setTimeout(() => stop.abort('expired'), 1200);
@@ -183,6 +185,7 @@ async function boot(
         tags,
         client,
         runs,
+        late,
         tagged,
       };
     },
@@ -1155,6 +1158,85 @@ test('a replay whose script changed since the request is refused by the kernel, 
   assert.equal(seen.licks, 0);
 });
 
+const SUDO_REPLAY = [
+  'id',
+  'user',
+  'uid',
+  'target',
+  'argv',
+  'path',
+  'cwd',
+  'stdin',
+  'rootOnly',
+  'userWritable',
+  'routeSha256',
+  'chainSha256',
+  'tag',
+  'tags',
+  'validate',
+];
+
+for (const [name, link, argv, digests] of [
+  ['an interpreted user-writable script', '', ['/home/cone/job.sh'], ['chainSha256']],
+  [
+    'a user-writable script reached through a symlink',
+    'ln -s /home/cone/job.sh /home/cone/link.sh',
+    ['/home/cone/link.sh'],
+    ['routeSha256', 'chainSha256'],
+  ],
+]) {
+  test(`Run now hands the kernel the request approve got, unchanged, so ${name} runs`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(page, { worker: 'main-worker.js', query: '?answer=Noted.&answer=Noted.&runs-seen' });
+    const seen = await staged(
+      page,
+      'a late user-writable sudo',
+      async ({ link, argv }) => {
+        const { owner, until, kernel, timeOut, runs, late } = globalThis.t;
+        const made = await kernel.run(
+          [
+            'bash',
+            '-c',
+            `printf '#!/bin/bash\\necho ran-late\\n' > /home/cone/job.sh && chmod 755 /home/cone/job.sh${link ? ` && ${link}` : ''}`,
+          ],
+          { user: 'cone' }
+        );
+        const local = await owner.connect();
+        const model = createAgentModel(local);
+        const { id } = await timeOut(local, argv);
+        const record = () => model.approvals.history().find((entry) => entry.approval.id === id);
+        await until(() => record()?.runnable === true, 'Run now to be offered');
+        await model.approvals.run(id);
+        await until(() => record()?.run?.endedAt, 'the run to end');
+        const out = await kernel.run(['cat', record().run.stdout]);
+        const result = {
+          made: made.status,
+          asked: late.at(-1),
+          replays: runs
+            .filter((seen) => seen.called === `sudo-run:${id}`)
+            .map((seen) => seen.replay),
+          run: record().run,
+          out: out.stdout,
+        };
+        await local.close();
+        await owner.release();
+        return result;
+      },
+      { link, argv }
+    );
+    assert.equal(seen.made, 0);
+    for (const digest of digests) assert.equal(typeof seen.asked[digest], 'string', digest);
+    assert.equal(seen.run.error, undefined);
+    assert.equal(seen.run.state, 'done');
+    assert.equal(seen.run.status, 0);
+    assert.equal(seen.out, 'ran-late\n');
+    const asked = Object.fromEntries(
+      SUDO_REPLAY.filter((key) => key in seen.asked).map((key) => [key, seen.asked[key]])
+    );
+    assert.deepEqual(seen.replays, [asked]);
+  });
+}
+
 const GATED = (end) => ['bash', '-c', `while [ ! -e "$0" ]; do sleep 0.1; done; ${end}`];
 
 async function lateRun(
@@ -1370,7 +1452,7 @@ for (const [name, after] of [
   });
 }
 
-async function interruptedCall(t, how) {
+async function interruptedCall(t, how, change = {}) {
   const page = await chrome.page(t);
   const at = Date.now();
   const query = `?answer=Noted.&answer=Noted.&answer=Noted.&persist=/.slicc/run-call-${at}&runs-seen`;
@@ -1390,12 +1472,12 @@ async function interruptedCall(t, how) {
   return staged(
     page,
     'a late run whose call a restart interrupts',
-    async ({ how, query, gate, argv }) => {
+    async ({ how, query, gate, argv, change }) => {
       const { owner, until, kernel, timeOut, runs, tagged, setQuery } = globalThis.t;
       const sh = (script) => kernel.run(['bash', '-c', script]);
       let local = await owner.connect();
       let model = createAgentModel(local);
-      const { id } = await timeOut(local, argv);
+      const { id } = await timeOut(local, argv, {}, change);
       const tag = `sudo-run:${id}`;
       const record = () => model.approvals.history().find((entry) => entry.approval.id === id);
       await until(() => record()?.runnable === true, 'Run now to be offered');
@@ -1458,7 +1540,7 @@ async function interruptedCall(t, how) {
       await owner.release();
       return result;
     },
-    { how, query, gate, argv }
+    { how, query, gate, argv, change }
   );
 }
 
@@ -1496,6 +1578,19 @@ test('a late run whose call a worker restart interrupts before it reached the ke
   assert.equal(seen.left, 0);
   assert.equal(seen.run.state, 'failed');
   assert.equal(seen.run.error, 'interrupted before it started');
+  assert.equal(seen.run.pid, undefined);
+  assert.equal(seen.starts, 0);
+  assert.deepEqual(seen.ends, []);
+});
+
+test('a late run whose replay names a target that is not a string is never adopted as root after a restart, and ends failed at once', async (t) => {
+  const seen = await interruptedCall(t, 'unsent', { target: ['root'] });
+  assert.equal(seen.before.state, 'starting');
+  assert.deepEqual(seen.calls, [true]);
+  assert.equal(seen.accepted, 0);
+  assert.equal(seen.ran, '');
+  assert.equal(seen.run.state, 'failed');
+  assert.equal(seen.run.error, "its target isn't a user name, so it can't be adopted");
   assert.equal(seen.run.pid, undefined);
   assert.equal(seen.starts, 0);
   assert.deepEqual(seen.ends, []);
@@ -1593,7 +1688,7 @@ test('late run output is removed as the requester once kept long enough, but nev
   assert.deepEqual(seen.stops.slice(2), [null, null], JSON.stringify(seen.stops));
 });
 
-test('a view seat gets the approvals without the replay and without the output paths, while the owner sees the paths', async (t) => {
+test('a view seat gets the approvals without the replay and without the output paths, while the owner sees the paths, and the sudo link sends no replay either', async (t) => {
   const seen = await lateRuns(t, '', async (tools) => {
     const { until, item, start, record } = tools;
     const id = await start(['ls', '/']);
@@ -1601,10 +1696,23 @@ test('a view seat gets the approvals without the replay and without the output p
     const viewer = await globalThis.t.follow('phone-9', true);
     const shown = () => viewer.approvals.value?.find((entry) => entry.id === id);
     await until(() => shown()?.run?.state === 'done', 'the viewer copy');
-    const result = { owner: item(id), viewer: shown() };
+    const raw = await openRawLink(await globalThis.t.owner.port());
+    const sudo = await raw.hold('sudo');
+    const sent = () =>
+      JSON.stringify(raw.received, (_key, value) =>
+        value instanceof Uint8Array ? partText(value) : value
+      ).replaceAll('\\"', '"');
+    await until(() => sent().includes(id) && sent().includes('sudo-runs'), 'the sudo link copy');
+    const result = {
+      owner: item(id),
+      viewer: shown(),
+      link: { variant: sudo.variant, replay: sent().includes('"replay"') },
+    };
+    raw.close();
     await viewer.close();
     return result;
   });
+  assert.deepEqual(seen.link, { variant: 'sudo', replay: false });
   assert.equal(seen.owner.replay, undefined);
   assert.match(seen.owner.run.stdout, /\.slicc\/sudo-runs\/apr-.+\.out$/);
   assert.equal(seen.viewer.replay, undefined);

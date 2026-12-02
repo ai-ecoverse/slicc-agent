@@ -6,6 +6,7 @@ import type { Licks } from '../licks/licks.ts';
 import { sprinklesOf } from '../sprinkles/cgi.ts';
 import type { State } from '../state.ts';
 import type { Approvals } from './index.ts';
+import { publishedApprovals } from './published.ts';
 import {
   type Approval,
   type ApprovalRequester,
@@ -44,6 +45,8 @@ export interface SudoRequest {
   stdin?: SudoStdin;
   rootOnly?: Record<string, boolean>;
   userWritable?: SudoFile[];
+  routeSha256?: string;
+  chainSha256?: string;
   timestamp?: boolean;
   validate?: boolean;
 }
@@ -164,35 +167,29 @@ export function sudoDetail(request: SudoRequest): SudoDetail {
   };
 }
 
-function filesOf(value: unknown): SudoFile[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value
-    .filter(
-      (file): file is SudoFile =>
-        typeof file === 'object' && file !== null && text(file.path) && text(file.sha256)
-    )
-    .map(({ path, sha256 }) => ({ path, sha256 }));
-}
+const REPLAYED: Record<keyof SudoReplay, true> = {
+  id: true,
+  user: true,
+  uid: true,
+  target: true,
+  argv: true,
+  path: true,
+  cwd: true,
+  stdin: true,
+  rootOnly: true,
+  userWritable: true,
+  routeSha256: true,
+  chainSha256: true,
+  tag: true,
+  tags: true,
+  validate: true,
+};
 
 export function sudoReplay(request: SudoRequest): SudoReplay {
-  const rootOnly = rootOnlyOf(request.rootOnly);
-  const userWritable = filesOf(request.userWritable);
-  const tags = Array.isArray(request.tags) ? request.tags.filter(text) : undefined;
-  return {
-    id: request.id,
-    user: request.user,
-    ...(typeof request.uid === 'number' ? { uid: request.uid } : {}),
-    ...(text(request.target) ? { target: request.target } : {}),
-    argv: [...request.argv],
-    ...(text(request.path) ? { path: request.path } : {}),
-    ...(text(request.cwd) ? { cwd: request.cwd } : {}),
-    ...(STDIN.includes(request.stdin) ? { stdin: request.stdin } : {}),
-    ...(rootOnly ? { rootOnly } : {}),
-    ...(userWritable ? { userWritable } : {}),
-    ...(text(request.tag) ? { tag: request.tag } : {}),
-    ...(tags ? { tags } : {}),
-    ...(validating(request) ? { validate: true } : {}),
-  };
+  const given = (Object.keys(REPLAYED) as (keyof SudoReplay)[])
+    .filter((key) => request[key] !== undefined)
+    .map((key) => [key, request[key]]);
+  return JSON.parse(JSON.stringify(Object.fromEntries(given)));
 }
 
 function scoopLick(
@@ -242,7 +239,7 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
   };
   const off = approvals.state.subscribe((items) => watch(items));
   return {
-    approvals: approvals.state,
+    approvals: publishedApprovals(approvals.state, false),
     capture: (request, where, context) => options.capture.capture(request, where, context),
     async request(value, where, context) {
       const request = sudoRequest(value);

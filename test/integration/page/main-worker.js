@@ -961,7 +961,7 @@ const seenRuns = (client) =>
         };
       if (key !== 'sudoRun') return value.bind(target);
       return async (replay, options) => {
-        runs.postMessage({ runner, called: options?.tag });
+        runs.postMessage({ runner, called: options?.tag, replay });
         if (heldRun === 'unsent') return never();
         const started = await value.call(target, replay, options);
         runs.postMessage({ runner, accepted: options?.tag, pid: started.pid });

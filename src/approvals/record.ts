@@ -76,6 +76,8 @@ export type SudoReplay = {
   stdin?: SudoStdin;
   rootOnly?: Record<string, boolean>;
   userWritable?: SudoFile[];
+  routeSha256?: string;
+  chainSha256?: string;
   tag?: string;
   tags?: string[];
   validate?: boolean;
