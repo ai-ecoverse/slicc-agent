@@ -307,7 +307,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
   const watch = taskWatcher(harness);
   const remember = (seat: string, rule: AlwaysTool) =>
     (harness() as Held).commit(async (tx) => {
-      const record = (await tx.doc(GuestsDoc)).seats[seat];
+      const record = seatIn((await tx.doc(GuestsDoc)).seats, seat);
       if (!record || record.revoked !== null) return;
       const kept = (record.alwaysTools ?? []).filter(
         (entry) => entry.tool !== rule.tool || entry.argumentsHash !== rule.argumentsHash
@@ -356,7 +356,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
     );
     watch(host, id, task);
     const live = async () =>
-      liveSeat((await api.snapshot(GuestsDoc, context))?.seats[seat.id], now());
+      liveSeat(seatIn((await api.snapshot(GuestsDoc, context))?.seats, seat.id), now());
     if (!(await live())) {
       await host.approvals.withdraw(id, REASONS.revoked, BACKGROUND_CONTEXT);
       return GATE_REASONS.ended;

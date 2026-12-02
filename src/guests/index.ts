@@ -140,7 +140,7 @@ async function deliver(
   );
   const id = String(submitted.id);
   await options.harness.commit(async (tx) => {
-    const kept = (await tx.doc(GuestsDoc)).seats[record.id];
+    const kept = seatIn((await tx.doc(GuestsDoc)).seats, record.id);
     if (!kept || kept.submissions?.some((entry) => entry.id === id)) return;
     kept.submissions = [
       ...(kept.submissions ?? []),
@@ -231,7 +231,7 @@ function forgotten(
   using: Context
 ): Promise<{ removed: boolean }> {
   return harness.commit(async (tx) => {
-    const record = (await tx.doc(GuestsDoc)).seats[id];
+    const record = seatIn((await tx.doc(GuestsDoc)).seats, id);
     if (!record) return { removed: false };
     const tools = record.alwaysTools ?? [];
     const captures = record.alwaysCaptures ?? [];
@@ -436,7 +436,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     async revoke(id, using) {
       const at = now();
       const changed = await write((all) => {
-        const record = all[id];
+        const record = seatIn(all, id);
         if (!record || record.revoked !== null) return undefined;
         return revokedAt(record, at);
       });

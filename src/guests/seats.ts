@@ -121,10 +121,10 @@ export function checkDraft(
 }
 
 export function seatIn(
-  seats: Readonly<Record<string, SeatRecord>>,
+  seats: Readonly<Record<string, SeatRecord>> | undefined,
   id: string
 ): SeatRecord | undefined {
-  return Object.hasOwn(seats, id) ? seats[id] : undefined;
+  return seats && Object.hasOwn(seats, id) ? seats[id] : undefined;
 }
 
 export function liveSeat(seat: SeatRecord | undefined, now: number): boolean {
