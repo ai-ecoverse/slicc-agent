@@ -54,6 +54,7 @@ export const KEEP_MS = KEEP_HOURS * 3_600_000;
 
 export const RUN_ERRORS = {
   interrupted: 'interrupted before it started',
+  target: "its target isn't a user name, so it can't be adopted",
   reloaded: 'the page reloaded while it ran',
   idle: "This request isn't running.",
   gone: 'Its processes are already gone.',
@@ -212,7 +213,16 @@ function starting(lookup: Lookup, mem: Memory) {
   async function adopt(id: string, boot: string | null, runtime: Runtime, context: Context) {
     const host = await lookup();
     const item = await itemOf(runtime, id, context);
-    const target = item?.replay?.target ?? 'root';
+    const named = item?.replay?.target;
+    if (named !== undefined && typeof named !== 'string')
+      return edit(
+        runtime,
+        id,
+        (kept) => ended(kept, 'failed', now(host), RUN_ERRORS.target),
+        DONE,
+        context
+      );
+    const target = named ?? 'root';
     let lead = await adoptable(host.kernel, runTag(id), target);
     for (let attempt = 0; !lead && attempt < ADOPT_TRIES - 1; attempt++) {
       await sleep((host.adoptMs ?? ADOPT_MS) * 2 ** attempt, context.abortSignal);

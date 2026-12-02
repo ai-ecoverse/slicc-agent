@@ -6,6 +6,7 @@ import type { Licks } from '../licks/licks.ts';
 import { sprinklesOf } from '../sprinkles/cgi.ts';
 import type { State } from '../state.ts';
 import type { Approvals } from './index.ts';
+import { publishedApprovals } from './published.ts';
 import {
   type Approval,
   type ApprovalRequester,
@@ -238,7 +239,7 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
   };
   const off = approvals.state.subscribe((items) => watch(items));
   return {
-    approvals: approvals.state,
+    approvals: publishedApprovals(approvals.state, false),
     capture: (request, where, context) => options.capture.capture(request, where, context),
     async request(value, where, context) {
       const request = sudoRequest(value);
