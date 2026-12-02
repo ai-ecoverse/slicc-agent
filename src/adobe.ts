@@ -11,7 +11,7 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
 import { createProvider } from '@earendil-works/pi-ai/models';
 
 export const ADOBE = 'adobe';
-export const ADOBE_PROXY = 'https://adobe-llm-proxy.paolo-moz.workers.dev';
+export const ADOBE_PROXY = 'https://presto.aem.new';
 
 export interface AdobeModelInfo {
   id: string;
