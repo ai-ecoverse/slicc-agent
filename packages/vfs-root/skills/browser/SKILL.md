@@ -86,6 +86,8 @@ A CLI whose OAuth login redirects to `http://localhost:<port>/...` can't finish 
 3. Else `jerk intercept --authorize-url <url> --redirect <loopback url> [--pkce --exchange --token-url <url> --client-id <id>]`. It opens its own tab, reads the redirect, closes the tab and prints only a placeholder (`JERK_INTERCEPT_TOKEN`), never the code or token. With `--pkce --exchange` jerk keeps the verifier and swaps the code for tokens itself; the verifier is what makes a leaked code harmless. Without `--exchange`, pass the placeholder to the command that needs it.
 4. Fallback: `playwright-cli open` the authorize URL, wait for the tab to reach the redirect, and have the user copy the `code` into `sealed ask NAME --reveal`, piped into the exchange. Don't read it with `eval`. Then `tab-close` your tab.
 
+Steps 2 and 3 need `jerk`: check `command -v jerk`. If it is missing, `pnpm add -g @ai-ecoverse/slicc-jerk`; outside SLICC, see [Install](https://github.com/ai-ecoverse/slicc-jerk#install). If jerk lacks the provider, a newer jerk may have it.
+
 Never print a code, verifier or token.
 
 ## Tabs
