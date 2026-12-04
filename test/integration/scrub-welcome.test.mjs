@@ -359,3 +359,58 @@ for (const [label, floor] of floors)
     assert.ok(result.after.entries.includes(`probe=${secret.placeholder}`));
     assert.ok(result.after.requests.some((request) => request.includes(secret.placeholder)));
   });
+
+const raised = [
+  ['a plain post', 'posted'],
+  ['a scrub receipt', 'receipt'],
+];
+
+for (const [label, kind] of raised)
+  test(`scrub welcome: a newer empty pair the host sends by ${label} can't clear the scrubbing a welcome turned on`, async (t) => {
+    const page = await chrome.page(t);
+    await page.init(helpers);
+    await page.goto('/');
+    const result = await staged(
+      page,
+      'a host pair after a welcome that needs scrubbing',
+      async ({ secret, steps, kind }) => {
+        const { owner, worker, connection, fakeVault, seen } = await boot(steps);
+        const vault = fakeVault([secret], 1);
+        worker.postMessage({ vault: vault.port, scrub: null }, [vault.port]);
+        vault.welcome({ scrub: { needed: true, version: 1, ready: true }, locked: false });
+        const ready = await connection.prompt('Say ready.');
+        const empty = { needed: false, version: 5 };
+        let receipt = null;
+        if (kind === 'posted') worker.postMessage({ scrub: empty });
+        if (kind === 'receipt') {
+          const { port1, port2 } = new MessageChannel();
+          const nonce = crypto.randomUUID().replaceAll('-', '');
+          const answered = new Promise((resolve) => {
+            port1.onmessage = ({ data }) => {
+              port1.close();
+              resolve(data);
+            };
+          });
+          worker.postMessage({ scrub: empty, scrubReceipt: { v: 1, nonce, version: 5 } }, [port2]);
+          receipt = { expected: { v: 1, nonce, version: 5 }, actual: await answered };
+        }
+        await when([connection.vault], () => connection.vault.value.version === 5, 'the host pair');
+        const floor = { ...connection.vault.value };
+        stage('the probe');
+        const answer = await connection.prompt('Run the probe.');
+        const after = await seen();
+        await owner.release();
+        return { ready, floor, receipt, answer, after };
+      },
+      { secret, steps, kind }
+    );
+    assert.equal(result.ready, 'Ready.');
+    if (kind === 'receipt') assert.deepEqual(result.receipt.actual, result.receipt.expected);
+    assert.equal(result.answer, 'Scrubbed.');
+    unscrubbed(result.after, 'after the host pair');
+    assert.ok(result.after.entries.includes(`probe=${secret.placeholder}`));
+    assert.ok(result.after.requests.some((request) => request.includes(secret.placeholder)));
+    assert.equal(result.floor.needed, true);
+    assert.equal(result.after.state.needed, true);
+    assert.equal(result.after.state.version, 5);
+  });

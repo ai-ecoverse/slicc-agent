@@ -334,7 +334,7 @@ export class Vault implements Scrub {
     if (!pair) return;
     const newer = pair.version > this.#pair.version;
     this.#pair = {
-      needed: pair.needed || (!newer && this.#pair.needed),
+      needed: pair.needed || (!(live && newer) && this.#pair.needed),
       version: newer ? pair.version : this.#pair.version,
     };
     if (live && this.#confirmed !== undefined)
