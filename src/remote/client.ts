@@ -102,23 +102,42 @@ function events(remote: AgentRemote, stream: string): AsyncIterable<RemoteEvent>
   };
 }
 
-function current<T>(state: State<T>, ready: (value: T) => boolean): Promise<T> {
-  if (state.value && ready(state.value)) return Promise.resolve(state.value);
+function settled<T>(
+  sources: readonly Pick<State<unknown>, 'subscribe'>[],
+  compute: () => T | undefined
+): Promise<T> {
+  const now = compute();
+  if (now !== undefined) return Promise.resolve(now);
   return new Promise((resolve) => {
-    let off: (() => void) | undefined;
     let done = false;
-    off = state.subscribe((value) => {
-      if (!value || !ready(value) || done) return;
+    const offs: (() => void)[] = [];
+    const look = () => {
+      if (done) return;
+      const value = compute();
+      if (value === undefined) return;
       done = true;
-      off?.();
+      for (const off of offs.splice(0)) off();
       resolve(value);
-    });
-    if (done) off();
+    };
+    for (const source of sources) offs.push(source.subscribe(look));
+    if (done) for (const off of offs.splice(0)) off();
+    else look();
   });
 }
 
-const counted = (value: InventoryState) => Boolean(value.seq);
-const listed = (value: AgentsSummary) => Array.isArray(value.agents);
+const coneIds = (ids: string[]) => ids.sort().join('\n');
+
+function agreed(
+  state: InventoryState | undefined,
+  summary: AgentsSummary | undefined
+): RemoteCones | undefined {
+  if (!state?.seq || !Array.isArray(summary?.agents)) return undefined;
+  const rows = state.agents.filter((row) => row.kind === 'cone').map((row) => row.id);
+  const named = summary.agents.filter((row) => row.kind === 'cone').map((row) => row.id);
+  if (state.active !== summary.active || !rows.includes(state.active)) return undefined;
+  if (coneIds(rows) !== coneIds(named)) return undefined;
+  return conesOf(state, summary);
+}
 
 function following<T>(
   sources: readonly Pick<State<unknown>, 'subscribe'>[],
@@ -217,14 +236,19 @@ export function remoteControl(
       return { events: result.events, before: result.before, more: result.more };
     },
     async abort() {
-      const result = await need().abort(agent(), BACKGROUND_CONTEXT);
-      if ('ok' in result) throw failure(result.code, result.message);
-      return { aborted: result.aborted };
+      try {
+        return await need().abort(agent(), BACKGROUND_CONTEXT);
+      } catch (error) {
+        const { code, message } = error as { code?: unknown; message?: string };
+        if (code === 'ENOENT') throw failure(code, message ?? '');
+        throw error;
+      }
     },
     async inventory({ watch = false } = {}) {
       const state = connection.inventory;
       if (!state) throw failure('EOPNOTSUPP', 'this agent has no inventory');
-      const snapshot = narrowInventory(await current(state, counted), agent());
+      const ready = await settled([state], () => (state.value?.seq ? state.value : undefined));
+      const snapshot = narrowInventory(ready, agent());
       if (!watch) return { snapshot };
       const compute = () => (state.value?.seq ? narrowInventory(state.value, agent()) : undefined);
       const key = (next: InventorySnapshot) => JSON.stringify(next.agents);
@@ -233,11 +257,7 @@ export function remoteControl(
     async cones() {
       const { inventory, agents } = connection;
       if (!inventory || !agents) throw failure('EOPNOTSUPP', 'this agent has no inventory');
-      const [state, summary] = await Promise.all([
-        current(inventory, counted),
-        current(agents, listed),
-      ]);
-      return conesOf(state, summary);
+      return settled([inventory, agents], () => agreed(inventory.value, agents.value));
     },
     async approvals({ watch = false } = {}) {
       const items = connection.approvals;

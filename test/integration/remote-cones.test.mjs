@@ -41,6 +41,7 @@ test('remote control reaches a cone that is not the current one, by its id, and 
       const current = remoteControl(connection);
       const other = remoteControl(connection, { agent: () => b });
       const unknown = remoteControl(connection, { agent: () => 'cone-99' });
+      const empty = remoteControl(connection, { agent: () => '' });
       const prompted = await current.prompt({ text: 'A1' });
       const inventory = () => connection.inventory.value;
       const row = (id) => inventory().agents.find((agent) => agent.id === id);
@@ -92,6 +93,24 @@ test('remote control reaches a cone that is not the current one, by its id, and 
         history: await window.failed(unknown.history({ before: null })),
         abort: await window.failed(unknown.abort()),
       };
+      const empties = {
+        prompt: await window.failed(empty.prompt({ text: 'EMPTY-ID-SENTINEL' })),
+        watch: await window.failed(empty.watch()),
+        history: await window.failed(empty.history({ before: null })),
+        abort: await window.failed(empty.abort()),
+      };
+      const emptyA = {
+        status: row('cone').status,
+        texts: JSON.stringify(connection.transcript.value.entries).includes('EMPTY-ID-SENTINEL'),
+      };
+      const raw = await openRawLink(await window.owner.port());
+      const held = await raw.hold('remote');
+      const rawAborts = {
+        unknown: await held.call('abort', ['cone-99']),
+        empty: await held.call('abort', ['']),
+        idle: await held.call('abort', [b]),
+      };
+      raw.close();
       window.worker.postMessage({ gate: 'a' });
       const eventsA = [];
       for await (const event of prompted.events) eventsA.push(event);
@@ -126,6 +145,9 @@ test('remote control reaches a cone that is not the current one, by its id, and 
         stillA,
         transcriptBefore,
         unknowns,
+        empties,
+        emptyA,
+        rawAborts,
         eventsA,
         frozen: frozen.id,
         afterFreeze,
@@ -180,6 +202,16 @@ test('remote control reaches a cone that is not the current one, by its id, and 
       { code: 'ENOENT', message: 'ENOENT: There is no agent cone-99.' },
       op
     );
+  for (const [op, refused] of Object.entries(seen.empties))
+    assert.deepEqual(refused, { code: 'ENOENT', message: 'ENOENT: There is no agent .' }, op);
+  assert.deepEqual(seen.emptyA, { status: 'running', texts: false });
+  assert.deepEqual(seen.rawAborts.unknown, {
+    error: { code: 'ENOENT', message: 'There is no agent cone-99.' },
+  });
+  assert.deepEqual(seen.rawAborts.empty, {
+    error: { code: 'ENOENT', message: 'There is no agent .' },
+  });
+  assert.deepEqual(seen.rawAborts.idle, { value: { aborted: false } });
   assert.deepEqual(
     seen.eventsA.filter((event) => event.t === 'user').map((event) => event.text),
     ['A1']
@@ -194,7 +226,7 @@ test('remote control reaches a cone that is not the current one, by its id, and 
     assert.deepEqual(refused, { code: 'ENOENT', message: 'ENOENT: There is no agent cone-2.' }, op);
 });
 
-test('cones are listed only on the owner seat', async (t) => {
+test('cones are listed only on the owner seat, and the list always holds the cone it shows', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await page.evaluate(async () => {
@@ -222,14 +254,105 @@ test('cones are listed only on the owner seat', async (t) => {
     };
     await view.close();
     await control.close();
+    const remote = remoteControl(owned);
+    const lists = [];
+    for (const name of ['third', 'fourth']) {
+      const made = (await owned.control.createCone(name, BACKGROUND_CONTEXT)).id;
+      lists.push(await remote.cones());
+      const selecting = owned.control.selectCone(made, BACKGROUND_CONTEXT);
+      lists.push(await remote.cones());
+      await selecting;
+      lists.push(await remote.cones());
+    }
+    await when(
+      [owned.inventory, owned.agents, every(100)],
+      async () => {
+        const last = await remote.cones();
+        lists.push(last);
+        return last.shown === 'cone-3' && last.cones.length === 3;
+      },
+      'the last cone listed'
+    );
     await owner.release();
-    return seats;
+    return { seats, lists };
   });
-  assert.deepEqual(seen.owner.shown, 'cone');
+  assert.deepEqual(seen.seats.owner.shown, 'cone');
   assert.deepEqual(
-    seen.owner.cones.map(({ id, status }) => [id, status]),
+    seen.seats.owner.cones.map(({ id, status }) => [id, status]),
     [['cone', 'idle']]
   );
-  assert.equal(seen.view, 'EOPNOTSUPP');
-  assert.equal(seen.control, 'EOPNOTSUPP');
+  assert.equal(seen.seats.view, 'EOPNOTSUPP');
+  assert.equal(seen.seats.control, 'EOPNOTSUPP');
+  for (const list of seen.lists) {
+    assert.ok(
+      list.cones.some((cone) => cone.id === list.shown),
+      JSON.stringify(list)
+    );
+    assert.ok(
+      list.cones.every((cone) => typeof cone.name === 'string'),
+      JSON.stringify(list)
+    );
+  }
+  assert.deepEqual(
+    seen.lists.at(-1).cones.map((cone) => cone.name),
+    [seen.seats.owner.cones[0].name, 'third', 'fourth']
+  );
+});
+
+test('a prompt to a cone that moves to another conversation before it is placed is refused, not lost', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const seen = await page.evaluate(async () => {
+    const { bootKernel } = await import('/kernel.js');
+    await import('/dist-test/page.js');
+    const kernel = await bootKernel();
+    const answers = new URLSearchParams([
+      ['answer', 'First.'],
+      ['answer', 'Second.'],
+    ]);
+    const owner = await startAgent({
+      worker: () => new Worker(`/dist-test/main-worker.js?${answers}`, { type: 'module' }),
+      kernel: { connect: () => kernel.connect() },
+    });
+    const connection = await owner.connect();
+    const b = (await connection.control.createCone('second', BACKGROUND_CONTEXT)).id;
+    const other = remoteControl(connection, { agent: () => b });
+    const first = await other.prompt({ text: 'MOVE-FIRST' });
+    for await (const _ of first.events);
+    const answered = () => {
+      const entries = connection.views.value[b]?.entries ?? [];
+      const user = entries.findIndex((entry) => entry.kind === 'pi.user');
+      return user >= 0 && entries[user + 1] ? `e${entries[user + 1].id}` : undefined;
+    };
+    const message = await when([connection.views, every(100)], answered, 'the first answer');
+    const rewinding = connection.control.rewindAgent(b, message, BACKGROUND_CONTEXT);
+    const sent = await other.prompt({ text: 'MOVE-SECOND' }).then(
+      async (prompted) => {
+        const events = [];
+        for await (const event of prompted.events) events.push(event);
+        return { events: events.map((event) => event.t) };
+      },
+      (error) => ({ code: error.code, message: error.message })
+    );
+    const rewound = await rewinding;
+    const history = await other.history({ before: null });
+    await owner.release();
+    return {
+      sent,
+      rewound: rewound.done || rewound.reason,
+      texts: history.events.filter((event) => event.t === 'user').map((event) => event.text),
+    };
+  });
+  assert.equal(seen.rewound, true);
+  if (seen.sent.code) {
+    assert.deepEqual(seen.sent, {
+      code: 'EAGAIN',
+      message:
+        'EAGAIN: That agent moved to another conversation before the prompt reached it, so nothing was sent.',
+    });
+    assert.deepEqual(seen.texts, []);
+  } else {
+    assert.deepEqual(seen.sent.events, ['user', 'run', 'text', 'run', 'end']);
+    assert.deepEqual(seen.texts, ['MOVE-SECOND']);
+  }
 });
