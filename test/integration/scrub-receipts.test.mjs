@@ -129,7 +129,7 @@ test('scrub receipts: an empty vault installs protection before receipt and imme
   }
 });
 
-test('scrub receipts: malformed requests never acknowledge or downgrade, and ready false and strictly newer empty pairs remain valid', async (t) => {
+test('scrub receipts: malformed requests never acknowledge or downgrade, ready false stays valid, and a strictly newer empty pair is acknowledged without clearing scrubbing', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -193,5 +193,5 @@ test('scrub receipts: malformed requests never acknowledge or downgrade, and rea
   assert.equal(seen.held.needed, true);
   assert.deepEqual(seen.newer.actual, seen.newer.expected);
   assert.equal(seen.empty.version, 9);
-  assert.equal(seen.empty.needed, false);
+  assert.equal(seen.empty.needed, true);
 });
