@@ -463,10 +463,9 @@ async function setupApprovals(
   home: SliccKernelEnv,
   at: { home: string; agentDir?: string },
   agent: Agent,
-  stored: { readonly value: readonly MemoryEntry[] | undefined },
+  memories: () => readonly MemoryEntry[],
   options: Pick<AgentWorkerOptions, 'approvalMs'>
 ) {
-  const memories = () => stored.value;
   const { approvalMs } = options;
   await seedPolicy(home, BACKGROUND_CONTEXT).catch(() => false);
   const settings = settingsText(home, HOME, at.agentDir);
@@ -667,6 +666,7 @@ export async function start(
       ...(people ? { home: ROOT_HOME } : {}),
       reloadMs: RELOAD_MS,
       roles: async (using) => roles?.roles(using),
+      floor: vault.state,
     },
     BACKGROUND_CONTEXT
   );
@@ -712,7 +712,7 @@ export async function start(
   const staging = workerStaging(serverId, { maxAgeMs: options.stagedMs });
   const host = await hostAgent(agent, {
     serverId,
-    ...(await setupApprovals(models, home, at, agent, memoryRuntime.memories, options)),
+    ...(await setupApprovals(models, home, at, agent, memoryRuntime.originals, options)),
     settings,
     licks: { licks: licks.licks, sources },
     scoops: { scoops: scoops.scoops, runtime },
@@ -720,7 +720,12 @@ export async function start(
     sprinkles,
     memory: memoryRuntime,
     freezer,
-    changes: attachChanges({ agents: agent.agents, env: home, reloadMs: CHANGES_MS }),
+    changes: attachChanges({
+      agents: agent.agents,
+      env: home,
+      reloadMs: CHANGES_MS,
+      floor: vault.state,
+    }),
     pages,
     labels: await attachLabels({ ...agent, label: titles.label, vault: vault.state, intents }),
     mcp: mcpRuntime,

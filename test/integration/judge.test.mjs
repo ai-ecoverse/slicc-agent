@@ -156,7 +156,7 @@ test("the judge approves a routine request that serves the owner's intent and, w
     await local.prompt('Only fix typos in the docs today.');
     await local.control.memorySave(
       {
-        scope: 'global',
+        scope: local.memoryScopes.value.find((row) => row.name === 'global').id,
         section: 'About the owner',
         title: 'Release',
         body: 'The docs ship with 2.0.',

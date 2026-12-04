@@ -182,7 +182,7 @@ function memoryControl(
     async memorySave(draft, context) {
       if (!memory) throw new Error('This agent has no memory.');
       const { id, ...rest } = draft;
-      return memory.save({ ...rest, ...(id ? { id } : {}) }, context);
+      return memory.save({ ...rest, ...(id !== null ? { id } : {}) }, context);
     },
     async memoryRemove(id, context) {
       return { removed: memory ? await memory.remove(id, context) : false };

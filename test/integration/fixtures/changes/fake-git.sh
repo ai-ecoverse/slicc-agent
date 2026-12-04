@@ -13,11 +13,11 @@ case "$1" in
   rev-parse) echo "$root" ;;
   status) if [ -f "$root/.git/status" ]; then tr '\n' '\000' < "$root/.git/status"; fi ;;
   show) cat "$root/.git/index-files/${2#:}" 2>/dev/null || exit 128 ;;
-  add) drop="$4" ;;
+  add) drop="${4#:(literal)}" ;;
   restore)
-    if [ "$3" = "locked.txt" ]; then echo "error: unable to restore $3" >&2; exit 1; fi
-    cp "$root/.git/index-files/$3" "$root/$3"
-    drop="$3" ;;
+    drop="${3#:(literal)}"
+    if [ "$drop" = "locked.txt" ] || [ -f "$root/.git/locked" ]; then echo "error: unable to restore $drop" >&2; exit 1; fi
+    cp "$root/.git/index-files/$drop" "$root/$drop" ;;
   *) exit 1 ;;
 esac
 if [ -n "$drop" ]; then

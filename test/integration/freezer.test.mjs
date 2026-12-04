@@ -140,8 +140,15 @@ async function restartable(
       f.memory = (scope) =>
         Object.fromEntries(
           (f.local.memories.value ?? [])
-            .filter((entry) => entry.id.startsWith(`${scope}/`))
-            .map((entry) => [entry.id, `${entry.origin ?? null}: ${entry.body}`])
+            .filter((entry) =>
+              f.local.memoryScopes.value.some(
+                (place) => place.id === entry.scope && place.name === scope
+              )
+            )
+            .map((entry) => [
+              `${scope}/${entry.section}/${entry.title}`.toLowerCase(),
+              `${entry.origin ?? null}: ${entry.body}`,
+            ])
         );
       f.unattached = async () => {
         const { items, agents } = await f.ask('conversations');
@@ -669,7 +676,11 @@ test('a freeze’s extraction that gets a model error keeps its cursor and runs 
     }, 'the entries after the retry');
     out.retried = (await globalThis.f.ask('extractions')).map((item) => item.memory);
     out.titles = (globalThis.f.local.memories.value ?? [])
-      .filter((entry) => entry.scope === 'cone')
+      .filter((entry) =>
+        globalThis.f.local.memoryScopes.value.some(
+          (scope) => scope.name === 'cone' && scope.id === entry.scope
+        )
+      )
       .map((entry) => entry.title)
       .sort();
     return out;
@@ -764,8 +775,7 @@ test('a retry of a failed extraction leaves an entry the owner edited since the 
     }, 'the entry saved before the error');
     stage('the owner’s edit');
     globalThis.f.model.memory.save({
-      id: 'cone/colors/door',
-      scope: 'cone',
+      ...globalThis.f.model.memory.list().find((entry) => entry.title === 'door'),
       section: 'colors',
       title: 'door',
       body: 'navy',

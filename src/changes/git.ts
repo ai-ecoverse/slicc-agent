@@ -27,7 +27,7 @@ export interface FileChange {
 
 export interface ChangesView {
   unavailable: string | null;
-  changes: FileChange[];
+  changes: (FileChange & { handle: string })[];
 }
 
 export interface Pending {

@@ -5,9 +5,19 @@ import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
 import type { Agents } from '../agents.ts';
 import type { Role } from '../roles/roles.ts';
 import { workspace } from '../scoops/service.ts';
-import { createState, type MutableState, type State } from '../state.ts';
-import { MEMORY_FILE, type MemoryEntry, type MemoryScope, type MemoryTag } from './format.ts';
+import { displayError, type Floor } from '../secrets/projection.ts';
+import { scrubText } from '../secrets/scrub.ts';
+import type { State } from '../state.ts';
+import {
+  MEMORY_FILE,
+  type MemoryEntry,
+  type MemoryScope,
+  type MemoryTag,
+  memoryEntries,
+  parseMemory,
+} from './format.ts';
 import { MemoryOriginDoc, withOrigins } from './origin.ts';
+import { type Listed, MemoryPanel, type ScopeFile } from './panel.ts';
 import type { Host } from './prompt.ts';
 import { MEMORY_WRITE } from './prompt.ts';
 import {
@@ -34,6 +44,7 @@ export interface MemoryDraft {
 
 export interface MemoryRuntime {
   readonly memories: State<MemoryEntry[]>;
+  originals(): readonly MemoryEntry[];
   readonly scopes: State<MemoryScope[]>;
   save(draft: MemoryDraft, context: Context): Promise<MemoryEntry>;
   remove(id: string, context: Context): Promise<boolean>;
@@ -49,6 +60,7 @@ export interface MemoryAttach {
   home: string;
   agentDir?: string;
   reloadMs: number;
+  floor?: Floor;
   roles?: (context: Context) => Promise<{ roles: readonly Role[] } | undefined>;
 }
 
@@ -59,8 +71,6 @@ export const USAGE = `usage:
 Scopes: global (everyone), a cone's id, or role:<path> for a role's memory.
 Agents write memory with the ${MEMORY_WRITE} tool; the files are plain markdown you can edit.
 `;
-
-type Listed = Place & { group?: 'cones' | 'roles'; name: string };
 
 async function roleDirs(
   env: ExecutionEnv,
@@ -121,47 +131,9 @@ async function callerPlace(
 type Parts = {
   options: MemoryAttach;
   files: MemoryFiles;
-  memories: MutableState<MemoryEntry[]>;
-  scopes: MutableState<MemoryScope[]>;
+  panel: MemoryPanel;
   reload: (context: Context) => Promise<void>;
 };
-
-function placeFor(home: string, scope: string): Place {
-  const place = placeOf(home, scope);
-  if (!place) throw new Error(`there is no memory scope ${scope}`);
-  return place;
-}
-
-async function save(parts: Parts, draft: MemoryDraft, context: Context): Promise<MemoryEntry> {
-  const { files, memories, options } = parts;
-  const place = placeFor(options.home, draft.scope);
-  const previous = draft.id ? memories.value.find((item) => item.id === draft.id) : undefined;
-  const moved = previous && previous.scope !== draft.scope;
-  try {
-    const written = await files.change(
-      place,
-      {
-        kind: 'save',
-        ...(previous && !moved ? { id: previous.id } : {}),
-        section: draft.section,
-        title: draft.title,
-        body: draft.body,
-        tag: draft.tag,
-        origin: 'owner',
-      },
-      context
-    );
-    if (previous && moved)
-      await files.change(
-        placeFor(options.home, previous.scope),
-        { kind: 'remove', id: previous.id },
-        context
-      );
-    return written.entry as MemoryEntry;
-  } finally {
-    await parts.reload(context).catch(() => undefined);
-  }
-}
 
 async function command(
   parts: Parts,
@@ -169,14 +141,14 @@ async function command(
   caller: string | null,
   context: Context
 ): Promise<Answer> {
-  const { files, memories, scopes, options } = parts;
+  const { files, panel, options } = parts;
   const verb = argv[0] ?? 'help';
   if (verb === 'scopes') {
     await parts.reload(context);
-    const rows = scopes.value.map((scope) => {
-      const count = memories.value.filter((item) => item.scope === scope.id).length;
-      const file = placeFor(options.home, scope.id).file;
-      return `${scope.id}\t${scope.label}\t${count} entr${count === 1 ? 'y' : 'ies'}\t${file}`;
+    const contents = panel.contents;
+    const rows = contents.files.map(({ place }) => {
+      const count = contents.entries.filter((item) => item.scope === place.scope).length;
+      return `${place.scope}\t${place.name}\t${count} entr${count === 1 ? 'y' : 'ies'}\t${place.file}`;
     });
     return { code: 0, out: `${rows.join('\n')}\n` };
   }
@@ -201,24 +173,19 @@ export async function attachMemory(
 ): Promise<MemoryRuntime> {
   const { agents, env, home } = options;
   const files = new MemoryFiles(env, options.harness);
-  const memories = createState<MemoryEntry[]>([]);
-  const scopes = createState<MemoryScope[]>([]);
+  const panel = new MemoryPanel(files, options.floor);
   const load = async (using: Context) => {
     const found = await listPlaces(options, using);
+    const inputs: ScopeFile[] = [];
     const entries: MemoryEntry[] = [];
-    for (const place of found) entries.push(...(await files.entries(place, using)));
+    for (const place of found) {
+      const read = await files.read(place.file, using);
+      inputs.push({ place, text: read?.text ?? null });
+      if (read) entries.push(...memoryEntries(parseMemory(read.text), place.scope, read.updatedAt));
+    }
     const origins = await options.harness.snapshot(MemoryOriginDoc, using);
     const known = await withOrigins(entries, origins);
-    if (using.abortSignal?.aborted) return;
-    scopes.replace(
-      using,
-      found.map((place) => ({
-        id: place.scope,
-        label: place.name,
-        ...(place.group ? { group: place.group } : {}),
-      }))
-    );
-    memories.replace(using, known);
+    if (!using.abortSignal?.aborted) panel.load({ files: inputs, entries: known });
   };
   const life = withCancel(context);
   let latest: Promise<void> = Promise.resolve();
@@ -234,7 +201,7 @@ export async function attachMemory(
     latest = loading;
     return awaitWithContext(loading, using);
   };
-  const parts: Parts = { options, files, memories, scopes, reload };
+  const parts: Parts = { options, files, panel, reload };
   connect({
     harness: options.harness,
     agents,
@@ -269,26 +236,25 @@ export async function attachMemory(
   );
   const watcher: FileWatcher | undefined = watched.ok ? watched.value : undefined;
   return {
-    memories,
-    scopes,
-    save: (draft, using) => save(parts, draft, using),
-    async remove(id, using) {
-      const entry = memories.value.find((item) => item.id === id);
-      if (!entry) return false;
-      const written = await files.change(
-        placeFor(home, entry.scope),
-        { kind: 'remove', id },
-        using
-      );
-      await reload(using);
-      return written.found;
+    memories: panel.memories,
+    scopes: panel.scopes,
+    originals: () => panel.contents.entries,
+    save: (draft, using) => panel.save(draft, () => reload(using), using),
+    remove: (id, using) => panel.remove(id, () => reload(using), using),
+    async command(argv, caller, using) {
+      try {
+        const result = await command(parts, argv, caller, using);
+        return { ...result, out: await scrubText(result.out, { signal: using.abortSignal }) };
+      } catch (error) {
+        return { code: 1, out: `${(await displayError(error)).message}\n` };
+      }
     },
-    command: (argv, caller, using) => command(parts, argv, caller, using),
     reload,
     async close(using) {
       offCones();
       clearTimeout(timer);
       life.cancel();
+      panel.close();
       await watcher?.stop(using);
     },
   };
