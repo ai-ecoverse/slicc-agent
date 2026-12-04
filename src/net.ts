@@ -168,6 +168,7 @@ async function carried(
   const body = ['GET', 'HEAD'].includes(request.method)
     ? undefined
     : new Uint8Array(await request.arrayBuffer());
+  request.signal.throwIfAborted();
   const response = await transport.fetch({
     url: request.url,
     method: request.method,
@@ -199,6 +200,20 @@ async function carried(
   return answer;
 }
 
+export function latched(signal: AbortSignal): AbortSignal {
+  return new Proxy(signal, {
+    get(target, key) {
+      if (key === 'addEventListener')
+        return (type: string, listener: EventListener, options?: AddEventListenerOptions) => {
+          if (type === 'abort' && target.aborted) listener.call(target, new Event('abort'));
+          else target.addEventListener(type, listener, options);
+        };
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 async function unredirected(request: Request, response: Response): Promise<Response> {
   if (request.redirect !== 'error' || !redirects.has(response.status)) return response;
   await response.body?.cancel().catch(() => undefined);
@@ -217,7 +232,10 @@ export function transportFetch(
     const request = new Request(given, { headers });
     const port = kernelPort(request.url);
     if (loopback && port)
-      return unredirected(request, await loopback(request, { port, signal: request.signal }));
+      return unredirected(
+        request,
+        await loopback(request, { port, signal: latched(request.signal) })
+      );
     if (
       request.redirect !== 'manual' &&
       (new URL(request.url).origin === origin ||

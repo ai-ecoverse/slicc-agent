@@ -7,7 +7,7 @@ import type { State } from '../state.ts';
 import type { PortEndpoint } from '../wire.ts';
 import { attributed, UNATTRIBUTED } from './attributed.ts';
 import { personal } from './people.ts';
-import { REASONS } from './reasons.ts';
+import { EXPIRED, REASONS } from './reasons.ts';
 import type { Approval } from './record.ts';
 import type { AgentSudo, SudoAnswer, SudoDenial, SudoReply, SudoRequest } from './sudo.ts';
 
@@ -207,11 +207,19 @@ export async function askSudo(
         if (ending.signal.aborted) return null;
         throw error;
       });
-    if (!asked) return 'deny';
+    if (!asked) {
+      const key = typeof request.id === 'string' ? request.id : '';
+      if (key && !stop?.aborted)
+        await Promise.race([
+          link.sudo.withdraw(key, String(signal?.reason ?? 'withdrawn'), BACKGROUND_CONTEXT),
+          delay(WITHDRAW_MS),
+        ]);
+      return 'deny';
+    }
     if (asked.id === null) throw new Error(asked.error);
     const signals = { signal, stop, stamps: request.timestamp === true };
     const { answer, aborted } = await settled(link.approvals, asked.id, signals, link.ended);
-    if (aborted === 'expired') await timedOut(link, asked.id, request.expiresAt);
+    if (aborted === EXPIRED) await timedOut(link, asked.id, request.expiresAt);
     else if (aborted)
       await Promise.race([
         link.sudo.withdraw(asked.id, String(aborted), BACKGROUND_CONTEXT),

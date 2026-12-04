@@ -24,6 +24,7 @@ import {
   type CaptureDetail,
   vetoed,
 } from './record.ts';
+import { commandOf, shownWords } from './words.ts';
 
 export const JUDGE_KIND = 'slicc.approval-verdict';
 export const JUDGE_MODEL: ModelRef = { provider: 'adobe', modelId: 'clef' };
@@ -38,6 +39,29 @@ export const UNTRUSTED_LIMIT = 4000;
 export const JUDGE_TOKENS = 600;
 export const INTENTS_KEPT = 16;
 export const JUDGE_LATE = "the check didn't answer in time";
+export const NO_WORDS = "the request's words couldn't be scrubbed for the judge";
+
+type SudoItem = Extract<Approval, { kind: 'sudo' }>;
+
+const rendered = (item: Approval, signal: AbortSignal): Promise<Approval | null> =>
+  item.kind === 'sudo' ? freshSudo(item, signal) : Promise.resolve(item);
+
+export async function freshSudo(item: SudoItem, signal?: AbortSignal): Promise<SudoItem | null> {
+  if (!item.replay) return item;
+  const shown = await shownWords(item.replay, signal ? { signal } : {}).catch(() => null);
+  if (!shown) return null;
+  const { target, cwd, rootOnly } = shown;
+  return {
+    ...item,
+    detail: {
+      ...item.detail,
+      command: commandOf(shown),
+      ...(typeof target === 'string' ? { target } : {}),
+      ...(typeof cwd === 'string' ? { cwd } : {}),
+      ...(rootOnly ? { rootOnly } : {}),
+    },
+  };
+}
 export const JUDGE_RESTARTED = 'the agent restarted before the check answered';
 
 export interface Judgement {
@@ -827,12 +851,19 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
       sudo: [SUDO_QUESTIONS, judgePrompt(item)],
       forbidden: [FORBID_QUESTIONS, FORBID_PROMPT],
     } as const;
-    const ask = (state: JsonObject, kind: keyof typeof asking) =>
-      classifier
+    const ask = async (
+      build: (shown: Approval) => JsonObject,
+      kind: keyof typeof asking
+    ): Promise<Classified> => {
+      const shown = await rendered(item, clock.signal);
+      if (!shown) return { error: NO_WORDS };
+      const state = build(shown);
+      return classifier
         ? classify(item, classifier, state, asking[kind][0], clock)
         : chatAsk(item, chat as Model<Api>, asking[kind][1], state, CHAT_QUESTIONS[kind], clock);
+    };
     if (item.kind !== 'sudo') {
-      const got = await ask(judgeState(item, intent, nonce()), guestAsk(item));
+      const got = await ask((shown) => judgeState(shown, intent, nonce()), guestAsk(item));
       if ('error' in got) return got;
       const verdict = guestVerdict(got.answers, model, via);
       return verdict
@@ -841,7 +872,7 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     }
     const owner = ownerAnswers(item, prepared);
     const [actions, wanted] = await Promise.all([
-      ask(actionState(item, nonce()), 'sudo'),
+      ask((shown) => actionState(shown, nonce()), 'sudo'),
       owner.asked,
     ]);
     const cost = sum(actions.cost, owner.cached ? null : wanted.cost);
@@ -851,7 +882,7 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     if (!verdict) return { error: 'the judge gave no usable answer', cost };
     if (!approvable(verdict)) return { verdict, cost };
     const asks = Array.from({ length: classifier ? VETO_ASKS : 1 }, () =>
-      ask(judgeState(item, intent, nonce()), 'forbidden')
+      ask((shown) => judgeState(shown, intent, nonce()), 'forbidden')
     );
     return vetoOf(verdict, await Promise.all(asks), cost);
   };

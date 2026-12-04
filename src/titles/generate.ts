@@ -115,7 +115,8 @@ function smallModel(models: Models, settings: Settings, key: Switch, prompt: str
     const ref = chosen ?? (provider && rest.length ? { provider, modelId: rest.join('/') } : null);
     const found = ref ? models.getModel(ref.provider, ref.modelId) : undefined;
     if (!found || !transcript || !admit()) return undefined;
-    return completeText(models, found, `${asked}\n\n${transcript}`, max);
+    const signal = context.abortSignal;
+    return completeText(models, found, `${asked}\n\n${transcript}`, max, signal ? { signal } : {});
   };
 }
 

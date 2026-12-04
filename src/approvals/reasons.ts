@@ -1,3 +1,5 @@
+export const EXPIRED = 'expired';
+
 export const REASONS = {
   timeout: 'timeout',
   unknownTier: 'unknown-tier',
@@ -6,6 +8,7 @@ export const REASONS = {
   restart: 'restart',
   revoked: 'revoked',
   aborted: 'aborted',
+  withdrawn: 'withdrawn',
   disconnected: 'disconnected',
   noScoop: 'no-scoop',
   scoopStopped: 'scoop-stopped',

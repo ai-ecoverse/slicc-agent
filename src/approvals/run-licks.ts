@@ -25,11 +25,10 @@ export const sized = (bytes: number): string =>
 const placed = (command: string, target: unknown, cwd: unknown) =>
   `${command} as ${target ?? 'root'}${cwd ? ` in ${cwd}` : ''}`;
 
-async function rendered(item: SudoApproval): Promise<{ typed: string; where: string }> {
-  if (!item.replay) {
-    const { command, target, cwd } = item.detail;
-    return { typed: '', where: placed(command, target, cwd) };
-  }
+async function rendered(
+  item: SudoApproval
+): Promise<{ typed: string | null; where: string | null }> {
+  if (!item.replay) return { typed: null, where: null };
   const shown = await shownWords(item.replay);
   const typed = shown.argv
     .map((word) => shellWord(word))

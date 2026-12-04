@@ -461,14 +461,19 @@ export function grokBudgets(
 export async function probeLocal(
   { records, fields, httpKeys = () => false }: SettingsSources,
   given: Record<string, string> | null,
-  reread: () => Promise<unknown>
+  reread: () => Promise<unknown>,
+  signal?: AbortSignal
 ): Promise<void> {
   const base = localBase(given?.endpoint?.trim() || fields.get(LOCAL)?.endpoint || '');
   if (typeof base !== 'string') throw new Error(base.problem);
   await reread();
   const key = records.model(LOCAL)?.placeholder;
   if (key && base.startsWith('http:') && !httpKeys()) throw new Error(KEY_OVER_HTTP);
-  await listLocal(base, { ...(key ? { key } : {}), fetch: keylessFetch() });
+  await listLocal(base, {
+    ...(key ? { key } : {}),
+    ...(signal ? { signal } : {}),
+    fetch: keylessFetch(),
+  });
 }
 
 export interface SettingsSources {
@@ -611,7 +616,8 @@ export async function createAgentSettings(
       if (secret !== null)
         throw new Error(signIn.has(providerId) ? SIGN_IN_NEEDS_VAULT : KEY_NEEDS_VAULT);
       if (flows.has(providerId)) await flows.finish(providerId, context);
-      if (providerId === LOCAL) await probeLocal(sources, given, () => reread(context));
+      if (providerId === LOCAL)
+        await probeLocal(sources, given, () => reread(context), context.abortSignal);
       if (given !== null) await fields.set(providerId, given);
       if (LISTINGS.has(providerId)) await fields.add(providerId);
       records.reconnected(providerId);
