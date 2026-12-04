@@ -3,6 +3,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { AgentsState } from '../agents.ts';
 import type { AgentCapture } from '../guests/capture.ts';
 import type { Licks } from '../licks/licks.ts';
+import { scrubTexts } from '../secrets/scrub.ts';
 import { sprinklesOf } from '../sprinkles/cgi.ts';
 import type { State } from '../state.ts';
 import type { Approvals } from './index.ts';
@@ -152,14 +153,47 @@ export const validating = (request: Pick<SudoRequest, 'validate'>): boolean =>
 export const timestampFor = (user: string): string =>
   `start a sudo timestamp for ${user} (no command)`;
 
+type Words = { path?: unknown; argv: readonly unknown[]; target?: unknown; cwd?: unknown };
+
+export function commandOf(request: Words): string {
+  return [request.path || request.argv[0], ...request.argv.slice(1)]
+    .map((word) => shellWord(String(word)))
+    .join(' ');
+}
+
+export async function shownWords<T extends Words & { rootOnly?: unknown }>(request: T): Promise<T> {
+  const facts = rootOnlyOf(request.rootOnly);
+  const paths = Object.keys(facts ?? {});
+  const named = [request.path, request.target, request.cwd].map((value) =>
+    text(value) ? value : ''
+  );
+  const argv = request.argv.map((word) => String(word));
+  const shown = await scrubTexts([...named, ...argv, ...paths]);
+  const [path, target, cwd] = shown as [string, string, string];
+  const words = shown.slice(3, 3 + argv.length);
+  const merged = new Map<string, boolean>();
+  paths.forEach((key, at) => {
+    const seen = shown[3 + argv.length + at] as string;
+    merged.set(
+      seen,
+      (merged.get(seen) ?? true) && (facts as Record<string, boolean>)[key] === true
+    );
+  });
+  return {
+    ...request,
+    argv: words,
+    ...(text(request.path) ? { path } : {}),
+    ...(text(request.target) ? { target } : {}),
+    ...(text(request.cwd) ? { cwd } : {}),
+    ...(facts ? { rootOnly: Object.fromEntries(merged) } : {}),
+  };
+}
+
 export function sudoDetail(request: SudoRequest): SudoDetail {
   if (validating(request))
     return { command: timestampFor(request.user), validate: true, writable: false };
-  const command = [request.path || request.argv[0], ...request.argv.slice(1)]
-    .map((word) => shellWord(String(word)))
-    .join(' ');
   return {
-    command,
+    command: commandOf(request),
     ...(text(request.target) ? { target: request.target } : {}),
     ...(text(request.cwd) ? { cwd: request.cwd } : {}),
     ...(request.always === true ? { alwaysScope: 'cwd' as const } : {}),
@@ -245,7 +279,7 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
       const request = sudoRequest(value);
       if (!request) return { id: null, error: 'This is not a sudo request.' };
       const { requester, agentId } = sudoRequester(request, agents(), where);
-      const detail = sudoDetail(request);
+      const detail = sudoDetail(await shownWords(request));
       const item = await approvals.request(
         {
           kind: 'sudo',

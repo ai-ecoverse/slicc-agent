@@ -54,6 +54,11 @@ export interface ModelBases {
   urls: readonly string[];
 }
 
+export function basesMatch(bases: () => readonly ModelBases[]): (request: Request) => boolean {
+  return (request) =>
+    bases().some(({ urls }) => urls.some((base) => pattern(base).test(request.url)));
+}
+
 export function modelRoute(
   bases: () => readonly ModelBases[],
   records: () => readonly AgentRecord[]

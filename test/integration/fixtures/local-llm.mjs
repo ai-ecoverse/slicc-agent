@@ -61,9 +61,12 @@ async function reply(writer, status, body, type = 'application/json') {
 const chunk = (delta, finish) =>
   `data: ${JSON.stringify({ id: 'local', object: 'chat.completion.chunk', created: 1, model: 'chat-1', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 
-function completion(message) {
+function completion(message, say) {
   const tool = message.messages.find((entry) => entry.role === 'tool');
   const asked = JSON.stringify(message.messages).includes('Run the local tool.');
+  const last = JSON.stringify(message.messages.at(-1) ?? null);
+  if (say && last.includes('Say it.'))
+    return `${chunk({ role: 'assistant', content: `Said ${say}.` }, null)}${chunk({}, 'stop')}data: [DONE]\n\n`;
   if (tool)
     return `${chunk({ role: 'assistant', content: `From the local server: ${String(tool.content).trim()}` }, null)}${chunk({}, 'stop')}data: [DONE]\n\n`;
   if (asked && message.tools?.some((entry) => entry.function?.name === 'bash'))
@@ -97,22 +100,31 @@ function decided(message) {
   return { answers };
 }
 
+function parsed(body) {
+  try {
+    return body ? JSON.parse(body) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function answer(request, writer, ctx) {
-  const message = request.body ? JSON.parse(request.body) : null;
+  const message = parsed(request.body);
   const seen = {
     method: request.method,
     target: request.target,
     authorization: request.headers.authorization ?? null,
     model: message?.model ?? null,
     maxTokens: message?.max_tokens ?? null,
+    ...(ctx.argv[2] === 'bodies' ? { body: request.body } : {}),
   };
   await ctx.write(1, `seen ${JSON.stringify(seen)}\n`);
   if (request.method === 'GET' && request.target === '/v1/models')
     return reply(writer, 200, MODELS);
   if (request.method === 'POST' && request.target === '/v1/systemone')
     return reply(writer, 200, decided(message));
-  if (request.method === 'POST' && request.target === '/v1/chat/completions')
-    return reply(writer, 200, completion(message), 'text/event-stream');
+  if (request.method === 'POST' && request.target === '/v1/chat/completions' && message)
+    return reply(writer, 200, completion(message, ctx.argv[3]), 'text/event-stream');
   return reply(writer, 404, { error: 'not found' });
 }
 

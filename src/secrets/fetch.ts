@@ -1,10 +1,18 @@
+import {
+  awaitWithContext,
+  BACKGROUND_CONTEXT,
+  withAbortSignal,
+} from '@earendil-works/chord/context';
 import { type HeaderList, headerList } from '../net.ts';
+import { scrubValues } from './scrub.ts';
 import { type RefreshTarget, type Vault, VaultRefusal } from './vault.ts';
 import type { OAuthConfig, OutgoingRequest } from './vault-types.ts';
 
 type Fetch = typeof fetch;
 
 type Port = Pick<Vault, 'connected' | 'model' | 'mcp' | 'refresh' | 'grant'>;
+
+type Hold = Pick<Vault, 'ready'>;
 
 export type ModelRoute = (request: Request) => string | null | undefined;
 
@@ -187,17 +195,61 @@ async function through(
   }
 }
 
+export const NOT_JSON = "isn't JSON, so it can't be scrubbed, and it wasn't sent";
+
+const until = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> =>
+  awaitWithContext(work, withAbortSignal(signal, BACKGROUND_CONTEXT));
+
+export async function keylessFetch(
+  vault: Hold,
+  inner: Fetch,
+  request: Request,
+  headers: HeaderList
+): Promise<Response> {
+  if (BODYLESS.has(request.method)) return inner(request, { headers });
+  const { signal } = request;
+  const raw = await request.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    const { origin } = new URL(request.url);
+    return refusal(new VaultRefusal('EINVAL', `A request to ${origin} ${NOT_JSON}`));
+  }
+  let shown: unknown;
+  try {
+    await until(vault.ready(), signal);
+    shown = await until(scrubValues(body, true), signal);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return refusal(error);
+  }
+  signal.throwIfAborted();
+  return inner(request.url, {
+    method: request.method,
+    headers: headers.filter(([name]) => name.toLowerCase() !== 'content-length'),
+    body: JSON.stringify(shown),
+    signal,
+    redirect: request.redirect,
+    credentials: request.credentials,
+  });
+}
+
 export function vaultFetch(
-  vault: Port,
+  vault: Port & Hold,
   inner: Fetch,
   route: ModelRoute,
-  rejecting: (provider: string) => () => void = () => () => undefined
+  rejecting: (provider: string) => () => void = () => () => undefined,
+  keyless: (request: Request) => boolean = () => false
 ): Fetch {
   return async (input, init) => {
     const request = new Request(input, init);
     const headers = headerList(request, input, init);
     const provider = route(request);
-    if (provider === undefined) return inner(request, { headers });
+    if (provider === undefined)
+      return keyless(request)
+        ? keylessFetch(vault, inner, request, headers)
+        : inner(request, { headers });
     const target: RefreshTarget | undefined = provider === null ? undefined : { provider };
     const rejected = provider === null ? undefined : rejecting(provider);
     const response = await through(
