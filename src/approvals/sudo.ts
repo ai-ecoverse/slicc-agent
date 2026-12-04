@@ -1,5 +1,5 @@
 import type { Context } from '@earendil-works/chord/context';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { awaitWithContext, BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { AgentsState } from '../agents.ts';
 import type { AgentCapture } from '../guests/capture.ts';
 import type { Licks } from '../licks/licks.ts';
@@ -17,6 +17,7 @@ import {
   type SudoReplay,
   type SudoStdin,
 } from './record.ts';
+import { commandOf, rootOnlyOf, shownWords } from './words.ts';
 
 export type SudoAnswer = 'once' | 'always' | 'deny';
 
@@ -58,11 +59,6 @@ export interface AgentSudo extends AgentCapture {
   request(request: SudoRequest, where: string | null, context: Context): Promise<SudoAsked>;
   withdraw(id: string, reason: string | null, context: Context): Promise<void>;
 }
-
-const SAFE = /^[\w@%+=:,./-]+$/;
-
-export const shellWord = (word: string): string =>
-  SAFE.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 
 const text = (value: unknown): value is string => typeof value === 'string';
 
@@ -129,14 +125,6 @@ export function sudoRequester(
 
 const STDIN: readonly unknown[] = ['tty', 'none', 'pipe', 'file'];
 
-function rootOnlyOf(value: unknown): Record<string, boolean> | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const kept = Object.entries(value).filter(
-    (entry): entry is [string, boolean] => typeof entry[1] === 'boolean'
-  );
-  return Object.fromEntries(kept);
-}
-
 function kernelFacts(request: SudoRequest): Partial<SudoDetail> {
   const rootOnly = rootOnlyOf(request.rootOnly);
   return {
@@ -155,11 +143,8 @@ export const timestampFor = (user: string): string =>
 export function sudoDetail(request: SudoRequest): SudoDetail {
   if (validating(request))
     return { command: timestampFor(request.user), validate: true, writable: false };
-  const command = [request.path || request.argv[0], ...request.argv.slice(1)]
-    .map((word) => shellWord(String(word)))
-    .join(' ');
   return {
-    command,
+    command: commandOf(request),
     ...(text(request.target) ? { target: request.target } : {}),
     ...(text(request.cwd) ? { cwd: request.cwd } : {}),
     ...(request.always === true ? { alwaysScope: 'cwd' as const } : {}),
@@ -245,7 +230,10 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
       const request = sudoRequest(value);
       if (!request) return { id: null, error: 'This is not a sudo request.' };
       const { requester, agentId } = sudoRequester(request, agents(), where);
-      const detail = sudoDetail(request);
+      const signal = context.abortSignal;
+      const shown = await awaitWithContext(shownWords(request, signal), context);
+      signal?.throwIfAborted();
+      const detail = sudoDetail(shown);
       const item = await approvals.request(
         {
           kind: 'sudo',
@@ -259,6 +247,10 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
         },
         context
       );
+      if (signal?.aborted) {
+        await approvals.withdraw(item.id, REASONS.aborted, BACKGROUND_CONTEXT);
+        signal.throwIfAborted();
+      }
       const lick = scoopLick(item.id, agentId, detail, agents());
       if (lick) {
         waiting.set(item.id, lick);

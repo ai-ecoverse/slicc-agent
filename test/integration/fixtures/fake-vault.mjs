@@ -348,6 +348,7 @@ export function serveVault(port, values, version = 1, options = {}) {
     return found;
   };
   let chain = Promise.resolve();
+  const held = { match: null, replies: [] };
   const answerOne = async (message) => {
     const { id, op } = message;
     try {
@@ -359,7 +360,10 @@ export function serveVault(port, values, version = 1, options = {}) {
       }
       const handler = ops[op];
       if (!handler) throw new Refused('ENOTSUP', `this vault has no op ${op}`);
-      port.postMessage({ v: 1, id, op, ...(await handler(message)) });
+      const reply = { v: 1, id, op, ...(await handler(message)) };
+      if (op === 'redact' && held.match && JSON.stringify(message.texts).includes(held.match))
+        held.replies.push(reply);
+      else port.postMessage(reply);
     } catch (error) {
       errors.push({ op, code: error.code ?? null, message: error.message, stack: error.stack });
       port.postMessage({
@@ -394,6 +398,16 @@ export function serveVault(port, values, version = 1, options = {}) {
     resume() {
       paused = false;
       for (const message of queue.splice(0)) answer(message);
+    },
+    holdReplies(match) {
+      held.match = match;
+    },
+    releaseReplies() {
+      held.match = null;
+      for (const reply of held.replies.splice(0)) port.postMessage(reply);
+    },
+    get heldReplies() {
+      return held.replies.length;
     },
     publish(pair) {
       port.postMessage({ scrub: pair });

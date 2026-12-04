@@ -1,4 +1,10 @@
+import {
+  awaitWithContext,
+  BACKGROUND_CONTEXT,
+  withAbortSignal,
+} from '@earendil-works/chord/context';
 import { type HeaderList, headerList } from '../net.ts';
+import { KEY_COLLISION, scrubHold, scrubText, scrubTexts, scrubValues } from './scrub.ts';
 import { type RefreshTarget, type Vault, VaultRefusal } from './vault.ts';
 import type { OAuthConfig, OutgoingRequest } from './vault-types.ts';
 
@@ -187,17 +193,115 @@ async function through(
   }
 }
 
+export const NOT_JSON = "isn't JSON, so it can't be scrubbed, and it wasn't sent";
+export const HEAD_HIT = "carries a value in its address or headers, so it wasn't sent";
+export const BODY_HIT = "still holds a value once scrubbed, so it wasn't sent";
+export const UNSCRUBBED =
+  "is a keyless model request that didn't go through the scrub, so it wasn't sent";
+export const KEYLESS_KEY = 'local';
+
+const SCRUBBED = 'x-slicc-scrubbed';
+const NONCE = crypto.randomUUID();
+const MARK = new RegExp(`^bearer\\s+${KEYLESS_KEY}$`, 'i');
+
+const until = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> =>
+  awaitWithContext(work, withAbortSignal(signal, BACKGROUND_CONTEXT));
+
+const refused = (request: Request, code: 'EACCES' | 'EINVAL', why: string) =>
+  refusal(new VaultRefusal(code, `A request to ${new URL(request.url).origin} ${why}`));
+
+const unmarked = (headers: HeaderList): HeaderList =>
+  headers.filter(([name]) => name.toLowerCase() !== SCRUBBED);
+
+const carriesKey = (headers: HeaderList) =>
+  headers.some(
+    ([name, value]) => name.toLowerCase() === 'authorization' && MARK.test(value.trim())
+  );
+
+async function parsedBody(request: Request): Promise<{ raw?: string; body?: unknown } | null> {
+  if (BODYLESS.has(request.method)) return {};
+  const raw = await request.clone().text();
+  try {
+    return { raw, body: JSON.parse(raw) };
+  } catch {
+    return null;
+  }
+}
+
+async function cleaned(
+  request: Request,
+  parsed: { raw?: string; body?: unknown }
+): Promise<Request | Response> {
+  const { signal } = request;
+  const hold = scrubHold();
+  const head = [request.url, ...unmarked([...request.headers]).map(([, value]) => value)];
+  for (;;) {
+    await until(hold.ready(), signal);
+    const at = hold.stamp();
+    const moved = () => hold.stamp() !== at;
+    const shown = await until(scrubTexts(head, { signal }), signal);
+    if (shown.some((text, index) => text !== head[index])) {
+      if (moved()) continue;
+      return refused(request, 'EACCES', HEAD_HIT);
+    }
+    let body: string | undefined;
+    if (parsed.raw !== undefined) {
+      body = JSON.stringify(await until(scrubValues(parsed.body, { keys: true, signal }), signal));
+      if ((await until(scrubText(body, { signal }), signal)) !== body) {
+        if (moved()) continue;
+        return refused(request, 'EINVAL', BODY_HIT);
+      }
+    }
+    await until(hold.ready(), signal);
+    if (moved()) continue;
+    signal.throwIfAborted();
+    const headers = new Headers(request.headers);
+    headers.set(SCRUBBED, NONCE);
+    return new Request(request, { headers, ...(body === undefined ? {} : { body }) });
+  }
+}
+
+export async function keylessRequest(request: Request): Promise<Request | Response> {
+  const parsed = await parsedBody(request);
+  if (!parsed) return refused(request, 'EINVAL', NOT_JSON);
+  try {
+    return await cleaned(request, parsed);
+  } catch (error) {
+    if (request.signal.aborted) throw error;
+    if (error instanceof Error && error.message === KEY_COLLISION)
+      return refused(request, 'EINVAL', BODY_HIT);
+    return refusal(error);
+  }
+}
+
+export function keylessFetch(inner: Fetch = (input, init) => globalThis.fetch(input, init)): Fetch {
+  return async (input, init) => {
+    const ready = await keylessRequest(new Request(input, init));
+    return ready instanceof Response ? ready : inner(ready);
+  };
+}
+
+async function unrouted(inner: Fetch, request: Request, headers: HeaderList, keyless: boolean) {
+  if (request.headers.get(SCRUBBED) === NONCE) return inner(request, { headers });
+  if (carriesKey(headers)) return refused(request, 'EACCES', UNSCRUBBED);
+  if (!keyless) return inner(request, { headers });
+  const ready = await keylessRequest(request);
+  if (ready instanceof Response) return ready;
+  return inner(ready, { headers: unmarked([...ready.headers]) });
+}
+
 export function vaultFetch(
   vault: Port,
   inner: Fetch,
   route: ModelRoute,
-  rejecting: (provider: string) => () => void = () => () => undefined
+  rejecting: (provider: string) => () => void = () => () => undefined,
+  keyless: (request: Request) => boolean = () => false
 ): Fetch {
   return async (input, init) => {
     const request = new Request(input, init);
-    const headers = headerList(request, input, init);
+    const headers = unmarked(headerList(request, input, init));
     const provider = route(request);
-    if (provider === undefined) return inner(request, { headers });
+    if (provider === undefined) return unrouted(inner, request, headers, keyless(request));
     const target: RefreshTarget | undefined = provider === null ? undefined : { provider };
     const rejected = provider === null ? undefined : rejecting(provider);
     const response = await through(

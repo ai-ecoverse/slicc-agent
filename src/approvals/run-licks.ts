@@ -6,7 +6,7 @@ import type { LickEvent } from '../licks/licks.ts';
 import { redactSecrets } from '../memory/format.ts';
 import type { SudoApproval, SudoRun } from './record.ts';
 import { agentTarget } from './runnable.ts';
-import { shellWord } from './sudo.ts';
+import { commandOf, shellWord, shownWords } from './words.ts';
 
 export const KEEP_HOURS = 24;
 export const MIB = 1024 * 1024;
@@ -22,16 +22,20 @@ const redacted = (text: string) => redactSecrets(text).text;
 export const sized = (bytes: number): string =>
   bytes % MIB === 0 ? `${bytes / MIB} MiB` : `${Math.round(bytes / 1024)} KiB`;
 
-function typed(item: SudoApproval): string {
-  return (item.replay?.argv ?? [])
-    .map((word) => shellWord(String(word)))
+const placed = (command: string, target: unknown, cwd: unknown) =>
+  `${command} as ${target ?? 'root'}${cwd ? ` in ${cwd}` : ''}`;
+
+async function rendered(item: SudoApproval): Promise<{ typed: string; where: string }> {
+  if (!item.replay) {
+    const { command, target, cwd } = item.detail;
+    return { typed: '', where: placed(command, target, cwd) };
+  }
+  const shown = await shownWords(item.replay);
+  const typed = shown.argv
+    .map((word) => shellWord(word))
     .join(' ')
     .trim();
-}
-
-function where(item: SudoApproval): string {
-  const { command, target, cwd } = item.detail;
-  return `${command} as ${target ?? 'root'}${cwd ? ` in ${cwd}` : ''}`;
+  return { typed, where: placed(commandOf(shown), shown.target, shown.cwd) };
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');
@@ -95,8 +99,8 @@ function handedOn(state: Readonly<AgentsState>, agentId: string): string[] {
 export type RunFacts = {
   id: string;
   agentId: string;
-  typed: string;
-  where: string;
+  typed: string | null;
+  where: string | null;
   requestedAt: number;
   run: SudoRun;
   tags: readonly string[];
@@ -104,14 +108,13 @@ export type RunFacts = {
   ended: string;
 };
 
-export function itemFacts(item: SudoApproval): RunFacts {
+export async function itemFacts(item: SudoApproval): Promise<RunFacts> {
   const run = item.run as SudoRun;
   const replay = item.replay;
   return {
     id: item.id,
     agentId: item.requester.agentId as string,
-    typed: typed(item),
-    where: where(item),
+    ...(await rendered(item)),
     requestedAt: item.createdAt,
     run,
     tags: [
@@ -143,21 +146,21 @@ function clean(event: LickEvent): LickEvent {
   };
 }
 
-const factsOf = (from: SudoApproval | RunFacts): RunFacts =>
+const factsOf = async (from: SudoApproval | RunFacts): Promise<RunFacts> =>
   'kind' in from ? itemFacts(from) : from;
 
 export async function startLick(host: LickHost, from: SudoApproval | RunFacts): Promise<LickEvent> {
-  const facts = factsOf(from);
+  const facts = await factsOf(from);
   const { run } = facts;
   const now = host.now?.() ?? Date.now();
   const pid = run.pid !== undefined ? ` (pid ${run.pid})` : '';
   return clean({
     ...(await lickBase(host, facts)),
     eventId: `${facts.id}:start`,
-    title: `sudo runs now: ${facts.typed}`,
+    title: facts.typed ? `sudo runs now: ${facts.typed}` : 'sudo runs now',
     text: '[the owner ran your timed-out sudo request]',
     body: [
-      `Your sudo request from ${clock(facts.requestedAt, now)} (${facts.where}) timed out.`,
+      `Your sudo request from ${clock(facts.requestedAt, now)}${facts.where ? ` (${facts.where})` : ''} timed out.`,
       `The owner ran it at ${clock(run.at, now)} with Run now. It runs in the background${pid}, with no terminal and no input.`,
       `Its result follows as another sudo-run lick.${facts.started}`,
       ...handedOn(host.agents.state(), facts.agentId),
@@ -166,7 +169,7 @@ export async function startLick(host: LickHost, from: SudoApproval | RunFacts): 
 }
 
 export async function endLick(host: LickHost, from: SudoApproval | RunFacts): Promise<LickEvent> {
-  const facts = factsOf(from);
+  const facts = await factsOf(from);
   const { run } = facts;
   const ran = outcome(run);
   const took = run.endedAt !== undefined ? ` after ${duration(run.endedAt - run.at)}` : '';
@@ -178,10 +181,10 @@ export async function endLick(host: LickHost, from: SudoApproval | RunFacts): Pr
   return clean({
     ...(await lickBase(host, facts)),
     eventId: `${facts.id}:end`,
-    title: `sudo run ended: ${facts.typed}`,
+    title: facts.typed ? `sudo run ended: ${facts.typed}` : 'sudo run ended',
     text: `[your late sudo run ended: ${ran.text}]`,
     body: [
-      `${facts.where} ${ran.sentence}${took}.`,
+      `${facts.where ?? 'Your sudo request'} ${ran.sentence}${took}.`,
       ...left,
       `Its output isn't shown here.${facts.ended}`,
       ...handedOn(host.agents.state(), facts.agentId),

@@ -1,7 +1,7 @@
 import type { Hit } from '@ai-ecoverse/slicc-scrub';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createState, type MutableState } from '../state.ts';
-import type { Scrub, Scrubbable, ScrubStream } from './scrub.ts';
+import type { Scrub, Scrubbable, ScrubOptions, ScrubStream } from './scrub.ts';
 import type {
   AgentRecord,
   ErrorCode,
@@ -170,9 +170,9 @@ export class Vault implements Scrub {
     return new Promise((resolve) => this.#waiters.add(resolve));
   }
 
-  async texts<T extends Scrubbable>(texts: readonly T[]): Promise<T[]> {
+  async texts<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<T[]> {
     if (!this.needed) return [...texts];
-    const answer = (await this.#call('redact', { texts: [...texts] })) as {
+    const answer = (await this.#call('redact', { texts: [...texts] }, options?.signal)) as {
       texts: T[];
       hits: Hit[];
       version: number;
@@ -257,10 +257,29 @@ export class Vault implements Scrub {
     };
   }
 
-  #call(op: string, fields: Record<string, unknown>): Promise<unknown> {
+  #call(op: string, fields: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const message: Message = { v: 1, id: ++this.#serial, op, ...fields };
     const result = new Promise((resolve, reject) => {
-      this.#pending.set(message.id, { message, at: this.#now(), resolve, reject });
+      const drop = () => {
+        if (!this.#pending.delete(message.id)) return;
+        this.#refresh();
+        reject(signal?.reason);
+      };
+      const off = () => signal?.removeEventListener('abort', drop);
+      signal?.addEventListener('abort', drop, { once: true });
+      this.#pending.set(message.id, {
+        message,
+        at: this.#now(),
+        resolve: (value) => {
+          off();
+          resolve(value);
+        },
+        reject: (error) => {
+          off();
+          reject(error);
+        },
+      });
     });
     if (this.#confirmed !== undefined) this.#port?.postMessage(message);
     setTimeout(() => this.#refresh(), WAITING_MS);

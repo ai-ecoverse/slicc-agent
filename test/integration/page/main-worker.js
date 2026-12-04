@@ -213,6 +213,11 @@ self.addEventListener('message', ({ data }) => {
   if (data?.device) device.mode = data.device;
   if (data?.revoke) device.revoked.add(data.revoke);
   if (data?.killGrant) self.fakeVault?.killGrant(data.killGrant);
+  if (data?.vaultPause) self.fakeVault?.pause();
+  if (data?.vaultResume) self.fakeVault?.resume();
+  if (data?.vaultHoldReplies) self.fakeVault?.holdReplies(data.vaultHoldReplies);
+  if (data?.vaultReleaseReplies) self.fakeVault?.releaseReplies();
+  data?.vaultHeld?.postMessage(self.fakeVault?.heldReplies ?? 0);
   data?.deviced?.postMessage({ polls: device.polls, issued: device.issued });
   data?.logged?.postMessage([...logged]);
   data?.vaultUrls?.postMessage(

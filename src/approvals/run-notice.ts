@@ -4,12 +4,14 @@ import { type Licks, LicksOutbox } from '../licks/licks.ts';
 import type { SudoRun } from './record.ts';
 import { endLick, type LickHost, type RunFacts, startLick } from './run-licks.ts';
 import { frozenOf, goneOf } from './runnable.ts';
+import { shellWord, shownWords } from './words.ts';
 
 export type RunNotice = {
   id: string;
   phase: 'start' | 'end';
   agentId: string;
   command: string;
+  argv?: string[];
   requestedAt: number;
   at: number;
   pid?: number;
@@ -32,6 +34,7 @@ export const NOTICE_LIMITS = {
   id: 128,
   agentId: 256,
   command: 1024,
+  argv: 256,
   path: 1024,
   tag: 256,
   tags: 16,
@@ -44,6 +47,7 @@ export const NOTICE_REASONS = {
   phase: 'A run notice phase is start or end.',
   agentId: 'A run notice needs the agentId of the cone or scoop that asked.',
   command: `A run notice needs its command, at most ${NOTICE_LIMITS.command} characters.`,
+  argv: `argv is a list of at most ${NOTICE_LIMITS.argv} words of at most ${NOTICE_LIMITS.command} characters.`,
   time: 'A run notice needs requestedAt and at as times.',
   endedAt: 'endedAt is a time, no earlier than at.',
   pid: 'pid is a process id.',
@@ -72,6 +76,7 @@ const KEYS = new Set([
   'phase',
   'agentId',
   'command',
+  'argv',
   'requestedAt',
   'at',
   'pid',
@@ -113,6 +118,15 @@ const list = (value: unknown, max: number, each: (one: unknown) => boolean) =>
 const path = (value: unknown) => text(value, NOTICE_LIMITS.path) && PATH.test(value as string);
 
 const CHECKS: [keyof RunNotice, (value: unknown, notice: Record<string, unknown>) => boolean][] = [
+  [
+    'argv',
+    (value) =>
+      list(
+        value,
+        NOTICE_LIMITS.argv,
+        (one) => typeof one === 'string' && one.length <= NOTICE_LIMITS.command
+      ),
+  ],
   ['pid', (value) => whole(value, 1)],
   ['endedAt', (value, notice) => time(value) && value >= (notice.at as number)],
   ['status', (value) => whole(value, 0) && value <= 255],
@@ -157,7 +171,13 @@ export function checkNotice(raw: unknown): RunNotice | string {
   return optional(notice) ?? (notice as RunNotice);
 }
 
-function factsOf(notice: RunNotice, agentId: string): RunFacts {
+async function typedOf(notice: RunNotice): Promise<string | null> {
+  if (!notice.argv) return null;
+  const { argv } = await shownWords({ argv: notice.argv });
+  return shown(argv.map((word) => shellWord(word)).join(' ')) || null;
+}
+
+async function factsOf(notice: RunNotice, agentId: string): Promise<RunFacts> {
   const paths = [notice.stdout, notice.stderr].filter((path): path is string => !!path);
   const run: SudoRun = {
     state: notice.stopped ? 'stopped' : 'done',
@@ -170,12 +190,12 @@ function factsOf(notice: RunNotice, agentId: string): RunFacts {
     ...(notice.survivors?.length ? { survivors: notice.survivors } : {}),
     ...(notice.capped ? { capped: notice.capped } : {}),
   };
-  const command = shown(notice.command);
+  const typed = await typedOf(notice);
   return {
     id: notice.id,
     agentId,
-    typed: command,
-    where: command,
+    typed,
+    where: typed,
     requestedAt: notice.requestedAt,
     run,
     tags: notice.tags,
@@ -210,7 +230,7 @@ export async function deliverNotice(host: NoticeHost, raw: unknown): Promise<Not
       return { delivered: false, reason: NOTICE_REASONS.ended };
     if (await seen(host, notice.id, eventId, BACKGROUND_CONTEXT))
       return { delivered: false, reason: NOTICE_REASONS.seen };
-    const facts = factsOf(notice, agentId);
+    const facts = await factsOf(notice, agentId);
     const event = await (notice.phase === 'start' ? startLick : endLick)(host, facts);
     await licks.deliver(event, BACKGROUND_CONTEXT);
   } catch {

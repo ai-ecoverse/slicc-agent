@@ -51,9 +51,9 @@ async function readRequest(reader) {
   return { method, target, headers, body: decoder.decode(buffer.slice(start, start + length)) };
 }
 
-async function reply(writer, status, body, type = 'application/json') {
+async function reply(writer, status, body, type = 'application/json', extra = '') {
   const bytes = encoder.encode(typeof body === 'string' ? body : JSON.stringify(body));
-  const head = `HTTP/1.1 ${status} ${status === 200 ? 'OK' : 'Not Found'}\r\ncontent-type: ${type}\r\ncontent-length: ${bytes.length}\r\n\r\n`;
+  const head = `HTTP/1.1 ${status} ${status === 200 ? 'OK' : 'Not Found'}\r\ncontent-type: ${type}\r\ncontent-length: ${bytes.length}\r\n${extra}\r\n`;
   await writer.write(encoder.encode(head));
   await writer.write(bytes);
 }
@@ -61,9 +61,12 @@ async function reply(writer, status, body, type = 'application/json') {
 const chunk = (delta, finish) =>
   `data: ${JSON.stringify({ id: 'local', object: 'chat.completion.chunk', created: 1, model: 'chat-1', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 
-function completion(message) {
+function completion(message, say) {
   const tool = message.messages.find((entry) => entry.role === 'tool');
   const asked = JSON.stringify(message.messages).includes('Run the local tool.');
+  const last = JSON.stringify(message.messages.at(-1) ?? null);
+  if (say && last.includes('Say it.'))
+    return `${chunk({ role: 'assistant', content: `Said ${say}.` }, null)}${chunk({}, 'stop')}data: [DONE]\n\n`;
   if (tool)
     return `${chunk({ role: 'assistant', content: `From the local server: ${String(tool.content).trim()}` }, null)}${chunk({}, 'stop')}data: [DONE]\n\n`;
   if (asked && message.tools?.some((entry) => entry.function?.name === 'bash'))
@@ -97,22 +100,44 @@ function decided(message) {
   return { answers };
 }
 
+function parsed(body) {
+  try {
+    return body ? JSON.parse(body) : null;
+  } catch {
+    return null;
+  }
+}
+
+const flagged = { flaky: true };
+
 async function answer(request, writer, ctx) {
-  const message = request.body ? JSON.parse(request.body) : null;
+  const message = parsed(request.body);
+  const flags = ctx.argv.slice(2);
+  const say = flags.find((flag) => flag.startsWith('say='))?.slice(4);
   const seen = {
     method: request.method,
     target: request.target,
     authorization: request.headers.authorization ?? null,
     model: message?.model ?? null,
     maxTokens: message?.max_tokens ?? null,
+    ...(flags.includes('bodies') ? { port: Number(ctx.argv[1]), body: request.body } : {}),
   };
   await ctx.write(1, `seen ${JSON.stringify(seen)}\n`);
   if (request.method === 'GET' && request.target === '/v1/models')
     return reply(writer, 200, MODELS);
+  if (
+    request.method === 'POST' &&
+    request.target === '/v1/systemone' &&
+    flags.includes('flaky') &&
+    flagged.flaky
+  ) {
+    flagged.flaky = false;
+    return reply(writer, 429, { error: 'busy' }, 'application/json', 'retry-after-ms: 4000\r\n');
+  }
   if (request.method === 'POST' && request.target === '/v1/systemone')
     return reply(writer, 200, decided(message));
-  if (request.method === 'POST' && request.target === '/v1/chat/completions')
-    return reply(writer, 200, completion(message), 'text/event-stream');
+  if (request.method === 'POST' && request.target === '/v1/chat/completions' && message)
+    return reply(writer, 200, completion(message, say), 'text/event-stream');
   return reply(writer, 404, { error: 'not found' });
 }
 

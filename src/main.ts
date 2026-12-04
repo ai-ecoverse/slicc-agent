@@ -79,6 +79,7 @@ import { type Assets, packageAssets, type ScoopsRuntime, setupScoops } from './s
 import { vaultCredentials } from './secrets/credentials.ts';
 import {
   BEDROCK_ENDPOINTS,
+  basesMatch,
   type ModelBases,
   modelRoute,
   vaultEndpoints,
@@ -338,12 +339,15 @@ export async function modelsOf(
   await models.refresh({ allowNetwork: false }).catch(() => undefined);
   const bases = () =>
     modelBases(providers, models, fields.env).filter((entry) => !keyless(entry.provider));
+  const loose = () =>
+    modelBases(providers, models, fields.env).filter((entry) => keyless(entry.provider));
   scope.fetch = codexFetch(
     vaultFetch(
       vault,
       transport,
       modelRoute(bases, () => records.state.value),
-      records.rejecting
+      records.rejecting,
+      basesMatch(loose)
     )
   );
   scope.fetch = copilotFetch(scope.fetch, transport);

@@ -29,7 +29,7 @@ import {
   LISTINGS,
   type Listing,
 } from './providers.ts';
-import { absent } from './secrets/fetch.ts';
+import { absent, keylessFetch } from './secrets/fetch.ts';
 import type { KeysMoved } from './secrets/legacy.ts';
 import type { VaultRecords } from './secrets/records.ts';
 import type { PlainStore } from './secrets/store.ts';
@@ -458,7 +458,7 @@ export function grokBudgets(
   };
 }
 
-async function probeLocal(
+export async function probeLocal(
   { records, fields, httpKeys = () => false }: SettingsSources,
   given: Record<string, string> | null,
   reread: () => Promise<unknown>
@@ -468,10 +468,7 @@ async function probeLocal(
   await reread();
   const key = records.model(LOCAL)?.placeholder;
   if (key && base.startsWith('http:') && !httpKeys()) throw new Error(KEY_OVER_HTTP);
-  await listLocal(base, {
-    ...(key ? { key } : {}),
-    fetch: (input, init) => globalThis.fetch(input, init),
-  });
+  await listLocal(base, { ...(key ? { key } : {}), fetch: keylessFetch() });
 }
 
 export interface SettingsSources {
