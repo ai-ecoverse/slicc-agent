@@ -4,9 +4,9 @@ import {
   withAbortSignal,
 } from '@earendil-works/chord/context';
 import { type HeaderList, headerList } from '../net.ts';
-import { KEY_COLLISION, scrubHold, scrubText, scrubTexts, scrubValues } from './scrub.ts';
+import { KEY_COLLISION, scrubHold, scrubTexts, scrubValues } from './scrub.ts';
 import { type RefreshTarget, type Vault, VaultRefusal } from './vault.ts';
-import type { OAuthConfig, OutgoingRequest } from './vault-types.ts';
+import type { ErrorCode, OAuthConfig, OutgoingRequest } from './vault-types.ts';
 
 type Fetch = typeof fetch;
 
@@ -157,7 +157,8 @@ async function through(
   op: Op,
   inner: Fetch,
   request: Request,
-  headers: HeaderList
+  headers: HeaderList,
+  loose = false
 ): Promise<Response> {
   let current = await outgoing(request, headers);
   let refreshed = false;
@@ -169,10 +170,11 @@ async function through(
     } catch (error) {
       return refusal(error);
     }
-    const held =
-      request.redirect === 'manual' || ready.url !== current.url || !!added(current, ready).length;
+    const filled = ready.url !== current.url || !!added(current, ready).length;
+    const held = loose || request.redirect === 'manual' || filled;
     const response = await sent(inner, request, current, ready, held ? 'manual' : request.redirect);
     if (held && moved(response)) {
+      if (loose && !filled) return response;
       await response.body?.cancel().catch(() => undefined);
       const next = hops < HOPS ? followed(current, response) : undefined;
       if (!next) return unfollowed(current.url);
@@ -193,34 +195,100 @@ async function through(
   }
 }
 
-export const NOT_JSON = "isn't JSON, so it can't be scrubbed, and it wasn't sent";
-export const HEAD_HIT = "carries a value in its address or headers, so it wasn't sent";
-export const BODY_HIT = "still holds a value once scrubbed, so it wasn't sent";
-export const UNSCRUBBED =
-  "is a keyless model request that didn't go through the scrub, so it wasn't sent";
+export const NOT_JSON =
+  "A keyless model request isn't JSON, so it can't be scrubbed, and it wasn't sent";
+export const HEAD_HIT =
+  "A keyless model request carries a value in its method, address or headers, so it wasn't sent";
+export const BODY_HIT =
+  "A keyless model request still holds a value once scrubbed, so it wasn't sent";
+export const UNDECODABLE =
+  "A keyless model request has an address that can't be decoded, so it can't be scrubbed, and it wasn't sent";
+export const WIDE =
+  "A keyless model request has a header value that isn't ASCII, so it can't be scrubbed, and it wasn't sent";
+export const UNSCRUBBABLE = "A keyless model request couldn't be scrubbed, so it wasn't sent";
+export const UNSCRUBBED = "A keyless model request didn't go through the scrub, so it wasn't sent";
+export const REDIRECTED = "A keyless model request was redirected, so it wasn't followed";
 export const KEYLESS_KEY = 'local';
 
-const SCRUBBED = 'x-slicc-scrubbed';
-const NONCE = crypto.randomUUID();
+type Send = (request: Request) => Promise<Response>;
+
 const MARK = new RegExp(`^bearer\\s+${KEYLESS_KEY}$`, 'i');
+const REFUSALS = new WeakSet<Response>();
+
+let dispatch: Send | undefined;
+
+export const keylessRefused = (response: Response): boolean => REFUSALS.has(response);
 
 const until = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> =>
   awaitWithContext(work, withAbortSignal(signal, BACKGROUND_CONTEXT));
 
-const refused = (request: Request, code: 'EACCES' | 'EINVAL', why: string) =>
-  refusal(new VaultRefusal(code, `A request to ${new URL(request.url).origin} ${why}`));
-
-const unmarked = (headers: HeaderList): HeaderList =>
-  headers.filter(([name]) => name.toLowerCase() !== SCRUBBED);
+function refused(code: ErrorCode | undefined, text: string): Response {
+  const response = refusal(new VaultRefusal(code, text));
+  REFUSALS.add(response);
+  return response;
+}
 
 const carriesKey = (headers: HeaderList) =>
   headers.some(
     ([name, value]) => name.toLowerCase() === 'authorization' && MARK.test(value.trim())
   );
 
-async function parsedBody(request: Request): Promise<{ raw?: string; body?: unknown } | null> {
-  if (BODYLESS.has(request.method)) return {};
-  const raw = await request.clone().text();
+function rawOf(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  return input instanceof URL ? input.href : input.url;
+}
+
+function namesOf(given: HeadersInit | undefined): string[] {
+  if (!given || given instanceof Headers) return [];
+  return Array.isArray(given) ? given.map((entry) => String(entry[0])) : Object.keys(given);
+}
+
+function headOf(request: Request, raw: string, names: readonly string[]): string[] | null {
+  const url = new URL(request.url);
+  const coded = [url.pathname, ...url.pathname.split('/'), url.search.slice(1), url.hash.slice(1)];
+  const decoded: string[] = [];
+  for (const text of coded) {
+    try {
+      decoded.push(decodeURIComponent(text));
+    } catch {
+      return null;
+    }
+  }
+  return [
+    request.method,
+    raw,
+    request.url,
+    ...decoded,
+    ...[...url.searchParams].flat(),
+    ...names,
+    ...[...request.headers].flat(),
+  ].filter((text) => text !== '');
+}
+
+type Parsed = { raw?: string; body?: unknown };
+
+async function bodyText(request: Request): Promise<string> {
+  const { signal } = request;
+  const reader = (request.body as ReadableStream<Uint8Array>).getReader();
+  const stop = () => void reader.cancel(signal.reason).catch(() => undefined);
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    const decoder = new TextDecoder();
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return text + decoder.decode();
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
+async function parsedBody(request: Request): Promise<Parsed | null> {
+  if (BODYLESS.has(request.method) || !request.body) return {};
+  const raw = await bodyText(request);
   try {
     return { raw, body: JSON.parse(raw) };
   } catch {
@@ -228,66 +296,63 @@ async function parsedBody(request: Request): Promise<{ raw?: string; body?: unkn
   }
 }
 
-async function cleaned(
+async function scrubbed(
   request: Request,
-  parsed: { raw?: string; body?: unknown }
-): Promise<Request | Response> {
+  head: readonly string[],
+  parsed: Parsed
+): Promise<{ body?: string } | Response> {
   const { signal } = request;
-  const hold = scrubHold();
-  const head = [request.url, ...unmarked([...request.headers]).map(([, value]) => value)];
-  for (;;) {
-    await until(hold.ready(), signal);
-    const at = hold.stamp();
-    const moved = () => hold.stamp() !== at;
-    const shown = await until(scrubTexts(head, { signal }), signal);
-    if (shown.some((text, index) => text !== head[index])) {
-      if (moved()) continue;
-      return refused(request, 'EACCES', HEAD_HIT);
-    }
-    let body: string | undefined;
-    if (parsed.raw !== undefined) {
-      body = JSON.stringify(await until(scrubValues(parsed.body, { keys: true, signal }), signal));
-      if ((await until(scrubText(body, { signal }), signal)) !== body) {
-        if (moved()) continue;
-        return refused(request, 'EINVAL', BODY_HIT);
-      }
-    }
-    await until(hold.ready(), signal);
-    if (moved()) continue;
-    signal.throwIfAborted();
-    const headers = new Headers(request.headers);
-    headers.set(SCRUBBED, NONCE);
-    return new Request(request, { headers, ...(body === undefined ? {} : { body }) });
-  }
-}
-
-export async function keylessRequest(request: Request): Promise<Request | Response> {
-  const parsed = await parsedBody(request);
-  if (!parsed) return refused(request, 'EINVAL', NOT_JSON);
   try {
-    return await cleaned(request, parsed);
+    await until(scrubHold().ready(signal), signal);
+    const [shown, values] = await until(
+      scrubValues([head, parsed.body], { keys: true, signal }),
+      signal
+    );
+    if (shown.some((text, index) => text !== head[index])) return refused('EACCES', HEAD_HIT);
+    const body = parsed.raw === undefined ? undefined : JSON.stringify(values);
+    const sent = body === undefined ? [...head] : [...head, body];
+    const left = await until(scrubTexts(sent, { signal }), signal);
+    if (head.some((text, index) => text !== left[index])) return refused('EACCES', HEAD_HIT);
+    if (body === undefined) return {};
+    return left[head.length] === body ? { body } : refused('EINVAL', BODY_HIT);
   } catch (error) {
-    if (request.signal.aborted) throw error;
+    if (signal.aborted) throw error;
     if (error instanceof Error && error.message === KEY_COLLISION)
-      return refused(request, 'EINVAL', BODY_HIT);
-    return refusal(error);
+      return refused('EINVAL', BODY_HIT);
+    return refused(error instanceof VaultRefusal ? error.code : undefined, UNSCRUBBABLE);
   }
 }
 
-export function keylessFetch(inner: Fetch = (input, init) => globalThis.fetch(input, init)): Fetch {
-  return async (input, init) => {
-    const ready = await keylessRequest(new Request(input, init));
-    return ready instanceof Response ? ready : inner(ready);
-  };
+async function kept(response: Response): Promise<Response> {
+  if (!moved(response)) return response;
+  await response.body?.cancel().catch(() => undefined);
+  return refused('EACCES', REDIRECTED);
 }
 
-async function unrouted(inner: Fetch, request: Request, headers: HeaderList, keyless: boolean) {
-  if (request.headers.get(SCRUBBED) === NONCE) return inner(request, { headers });
-  if (carriesKey(headers)) return refused(request, 'EACCES', UNSCRUBBED);
-  if (!keyless) return inner(request, { headers });
-  const ready = await keylessRequest(request);
-  if (ready instanceof Response) return ready;
-  return inner(ready, { headers: unmarked([...ready.headers]) });
+async function keylessSend(
+  request: Request,
+  head: readonly string[] | null,
+  send: Send
+): Promise<Response> {
+  if (!head) return refused('EINVAL', UNDECODABLE);
+  if ([...request.headers].some(([, value]) => /[\u0080-\uffff]/.test(value)))
+    return refused('EINVAL', WIDE);
+  const parsed = await parsedBody(request);
+  if (!parsed) return refused('EINVAL', NOT_JSON);
+  const done = await scrubbed(request, head, parsed);
+  if (done instanceof Response) return done;
+  request.signal.throwIfAborted();
+  const body = done.body === undefined ? {} : { body: new TextEncoder().encode(done.body) };
+  return kept(await send(new Request(request, { redirect: 'error', ...body })));
+}
+
+export function keylessFetch(given?: Fetch): Fetch {
+  return (input, init) => {
+    const request = new Request(input, init);
+    const head = headOf(request, rawOf(input), namesOf(init?.headers));
+    const send: Send = given ?? dispatch ?? ((ready) => globalThis.fetch(ready));
+    return keylessSend(request, head, send);
+  };
 }
 
 export function vaultFetch(
@@ -297,11 +362,12 @@ export function vaultFetch(
   rejecting: (provider: string) => () => void = () => () => undefined,
   keyless: (request: Request) => boolean = () => false
 ): Fetch {
-  return async (input, init) => {
-    const request = new Request(input, init);
-    const headers = unmarked(headerList(request, input, init));
-    const provider = route(request);
-    if (provider === undefined) return unrouted(inner, request, headers, keyless(request));
+  const prepared = async (
+    request: Request,
+    headers: HeaderList,
+    provider: string | null,
+    loose: boolean
+  ) => {
     const target: RefreshTarget | undefined = provider === null ? undefined : { provider };
     const rejected = provider === null ? undefined : rejecting(provider);
     const response = await through(
@@ -311,10 +377,32 @@ export function vaultFetch(
       },
       inner,
       request,
-      headers
+      headers,
+      loose
     );
     if (response.status === 401) rejected?.();
     return response;
+  };
+  dispatch = (request) => {
+    const headers: HeaderList = [...request.headers];
+    if (carriesKey(headers)) return inner(request, { headers });
+    const provider = route(request);
+    if (provider === undefined) return inner(request, { headers });
+    return prepared(request, headers, provider, false);
+  };
+  return async (input, init) => {
+    const request = new Request(input, init);
+    const headers = headerList(request, input, init);
+    if (carriesKey(headers)) return refused('EACCES', UNSCRUBBED);
+    const provider = route(request);
+    const loose = keyless(request);
+    if (provider !== undefined)
+      return loose
+        ? kept(await prepared(request, headers, provider, true))
+        : prepared(request, headers, provider, false);
+    if (!loose) return inner(request, { headers });
+    const head = headOf(request, rawOf(input), namesOf(init?.headers));
+    return keylessSend(request, head, (ready) => inner(ready));
   };
 }
 

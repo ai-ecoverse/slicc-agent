@@ -7,6 +7,7 @@ import { sprinklesOf } from '../sprinkles/cgi.ts';
 import type { State } from '../state.ts';
 import type { Approvals } from './index.ts';
 import { publishedApprovals } from './published.ts';
+import { EXPIRED } from './reasons.ts';
 import {
   type Approval,
   type ApprovalRequester,
@@ -177,10 +178,23 @@ export function sudoReplay(request: SudoRequest): SudoReplay {
   return JSON.parse(JSON.stringify(Object.fromEntries(given)));
 }
 
+type LickDetail = Partial<Pick<SudoDetail, 'command' | 'target' | 'cwd' | 'validate'>>;
+
+async function lickDetail(request: SudoRequest): Promise<LickDetail> {
+  if (validating(request)) return { command: timestampFor(request.user), validate: true };
+  const shown = await shownWords(request).catch(() => null);
+  if (!shown) return {};
+  return {
+    command: commandOf(shown),
+    ...(text(shown.target) ? { target: shown.target } : {}),
+    ...(text(shown.cwd) ? { cwd: shown.cwd } : {}),
+  };
+}
+
 function scoopLick(
   id: string,
   agentId: string,
-  detail: SudoDetail,
+  detail: LickDetail,
   agents: Readonly<AgentsState> | undefined
 ) {
   const scoop = agents?.scoops[agentId];
@@ -188,7 +202,8 @@ function scoopLick(
   const { command, target, cwd, validate } = detail;
   const as = target ? ` as ${target}` : '';
   const at = cwd ? ` in ${cwd}` : '';
-  const asked = validate ? 'to start a sudo timestamp' : `to run ${command}${as}${at}`;
+  const named = command ? `to run ${command}${as}${at}` : 'to run a command with sudo';
+  const asked = validate ? 'to start a sudo timestamp' : named;
   return {
     channel: 'sudo-request' as const,
     source: id,
@@ -206,20 +221,23 @@ export interface SudoAttach {
   licks?: Pick<Licks, 'deliver'>;
 }
 
-type SudoLick = NonNullable<ReturnType<typeof scoopLick>>;
+type Waiting = { agentId: string; request: SudoRequest };
 
 export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
   const { approvals } = options;
   const agents = () => options.agents?.();
-  const waiting = new Map<string, SudoLick>();
-  const send = (lick: SudoLick) =>
-    void options.licks?.deliver(lick, BACKGROUND_CONTEXT).catch(() => undefined);
+  const waiting = new Map<string, Waiting>();
+  const send = (id: string, { agentId, request }: Waiting) =>
+    void (async () => {
+      const lick = scoopLick(id, agentId, await lickDetail(request), agents());
+      if (lick) await options.licks?.deliver(lick, BACKGROUND_CONTEXT);
+    })().catch(() => undefined);
   const watch = (items: readonly Approval[]) => {
-    for (const [id, lick] of waiting) {
+    for (const [id, wait] of waiting) {
       const item = items.find((entry) => entry.id === id);
       if (item?.state === 'pending' && item.tier !== 'user') continue;
       waiting.delete(id);
-      if (item?.state === 'pending') send(lick);
+      if (item?.state === 'pending') send(id, wait);
     }
   };
   const off = approvals.state.subscribe((items) => watch(items));
@@ -231,7 +249,7 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
       if (!request) return { id: null, error: 'This is not a sudo request.' };
       const { requester, agentId } = sudoRequester(request, agents(), where);
       const signal = context.abortSignal;
-      const shown = await awaitWithContext(shownWords(request, signal), context);
+      const shown = await awaitWithContext(shownWords(request, signal ? { signal } : {}), context);
       signal?.throwIfAborted();
       const detail = sudoDetail(shown);
       const item = await approvals.request(
@@ -248,12 +266,11 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
         context
       );
       if (signal?.aborted) {
-        await approvals.withdraw(item.id, REASONS.aborted, BACKGROUND_CONTEXT);
+        await approvals.withdraw(item.id, REASONS.withdrawn, BACKGROUND_CONTEXT);
         signal.throwIfAborted();
       }
-      const lick = scoopLick(item.id, agentId, detail, agents());
-      if (lick) {
-        waiting.set(item.id, lick);
+      if (agents()?.scoops[agentId]) {
+        waiting.set(item.id, { agentId, request });
         watch(approvals.state.value as Approval[]);
       }
       return { id: item.id, error: null };
@@ -268,32 +285,42 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
   };
 }
 
+const keyOf = (request: unknown): string | null => {
+  const id = (request as { id?: unknown } | null)?.id;
+  return typeof id === 'string' && id ? id : null;
+};
+
 export function ownedSudo(sudo: AgentSudo): AgentSudo & { release(): void } {
-  const mine = new Set<string>();
+  const mine = new Map<string, string | null>();
   const forget = () => {
     const open = new Set(
       (sudo.approvals.value as Approval[])
         .filter((item) => item.state === 'pending')
         .map(({ id }) => id)
     );
-    for (const id of mine) if (!open.has(id)) mine.delete(id);
+    for (const id of mine.keys()) if (!open.has(id)) mine.delete(id);
   };
+  const filed = (id: string): string | undefined =>
+    mine.has(id) ? id : [...mine].find(([, key]) => key === id)?.[0];
   return {
     approvals: sudo.approvals,
     capture: (request, where, context) => sudo.capture(request, where, context),
     async request(request, where, context) {
       forget();
       const asked = await sudo.request(request, where, context);
-      if (asked.id) mine.add(asked.id);
+      if (asked.id) mine.set(asked.id, keyOf(request));
       return asked;
     },
     async withdraw(id, reason, context) {
-      if (!mine.delete(id)) return;
-      await sudo.withdraw(id, reason, context);
+      const found = filed(id);
+      if (found === undefined) return;
+      mine.delete(found);
+      if (reason === EXPIRED) return;
+      await sudo.withdraw(found, reason, context);
     },
     release() {
       forget();
-      for (const id of mine)
+      for (const id of mine.keys())
         void sudo.withdraw(id, REASONS.disconnected, BACKGROUND_CONTEXT).catch(() => undefined);
       mine.clear();
     },

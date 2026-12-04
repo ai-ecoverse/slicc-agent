@@ -35,7 +35,7 @@ const helpers = () => {
     await writable.close();
   };
   window.seen = [];
-  window.boot = async ({ files, args, query, spare }) => {
+  window.boot = async ({ files, args, query, spare, endpoint, chat, register }) => {
     for (const [path, text] of Object.entries(files)) await window.write(path, text);
     const { bootKernel } = await import('/kernel.js');
     const { attachKernel } = await import('/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js');
@@ -82,14 +82,12 @@ const helpers = () => {
     await model.agent.ready();
     const { settings, agent } = model;
     await until(() => settings.providers().some((entry) => entry.id === 'local'), 'the providers');
-    await settings.connect('local', undefined, { endpoint: 'http://8830.kernel.localhost/' });
+    if (register) await call('sealed', { register });
+    await settings.connect('local', undefined, { endpoint });
+    await until(() => settings.models().some((entry) => entry.id === chat), 'the local models');
+    agent.setModel(agent.active(), chat);
     await until(
-      () => settings.models().some((entry) => entry.id === 'local/chat-1'),
-      'the local models'
-    );
-    agent.setModel(agent.active(), 'local/chat-1');
-    await until(
-      () => agent.list().find((row) => row.id === agent.active())?.model === 'local/chat-1',
+      () => agent.list().find((row) => row.id === agent.active())?.model === chat,
       'the cone on the local model'
     );
     const send = async (text) => {
@@ -111,11 +109,31 @@ const helpers = () => {
         () => local.transcript.value.entries.some((entry) => entry.kind === 'pi.compaction'),
         'the compaction entry'
       );
-    return { owner, local, model, call, post, until, send, chats, compacted };
+    const ask = async (text) => {
+      const before = local.transcript.value.entries.length;
+      await local.control.send({ text, whenBusy: 'followUp', requestId: null }, BACKGROUND_CONTEXT);
+      const answered = () =>
+        local.transcript.value.entries.slice(before).find((entry) => entry.kind === 'pi.assistant');
+      await until(answered, `an answer to ${text.slice(0, 20)}`);
+      const [message] = answered().model ?? [];
+      return { stopReason: message?.stopReason ?? null, error: message?.errorMessage ?? null };
+    };
+    return { owner, local, model, call, post, until, send, ask, chats, compacted };
   };
 };
 
-async function boot(t, { files = {}, args = [], query = [], spare = false } = {}) {
+async function boot(
+  t,
+  {
+    files = {},
+    args = [],
+    query = [],
+    spare = false,
+    endpoint = 'http://8830.kernel.localhost/',
+    chat = 'local/chat-1',
+    register = null,
+  } = {}
+) {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -127,6 +145,9 @@ async function boot(t, { files = {}, args = [], query = [], spare = false } = {}
     },
     args,
     spare,
+    endpoint,
+    chat,
+    register,
     query: new URLSearchParams([
       ['registry', ''],
       ['vault', ''],
@@ -186,17 +207,23 @@ test('keyless scrub: memory extraction sends the memory file to a keyless model 
   const seen = await staged(
     page,
     'memory extraction',
-    async (long) => {
+    async ({ long, line }) => {
       await k.send('Remember that I use vim.');
       await k.send(long);
       await k.local.control.compact(null, BACKGROUND_CONTEXT);
       await k.until(
-        () => k.chats().some((entry) => entry.body?.includes('You keep the long-term memory')),
-        'the extraction request'
+        () =>
+          k
+            .chats()
+            .some(
+              (entry) =>
+                entry.body?.includes('You keep the long-term memory') && entry.body.includes(line)
+            ),
+        'the extraction request with the memory file'
       );
       return k.chats().map((entry) => entry.body ?? '');
     },
-    LONG
+    { long: LONG, line: `The deploy key is ${uni.placeholder}.` }
   );
   clean(seen);
   const extractions = seen.filter((body) => body.includes('You keep the long-term memory'));
@@ -450,35 +477,41 @@ test('keyless scrub: a local classifier retry to an address the account no longe
   assert.ok(seen[1].includes(`Never print ${gh.placeholder}.`));
 });
 
-test('keyless scrub: a scrub answered under an older scrub version is scrubbed again before it is sent', async (t) => {
+test('keyless scrub: a value sealed while a keyless request is scrubbed is caught in its body before it is sent', async (t) => {
   const fresh = 'zq-fresh-secret-7f3a91c2';
   const placeholder = 'fnox_proxy_fresh000000000001';
   const page = await boot(t, { args: [`say=${fresh}`] });
   const seen = await staged(
     page,
-    'a version bump mid-redact',
+    'a seal while the body is scrubbed',
     async ({ fresh, placeholder }) => {
       await k.send('Say it.');
+      await new Promise((resolve) => setTimeout(resolve, 1000));
       k.post({ vaultHoldReplies: 'You are sliccy' });
       const before = k.chats().length;
-      const asked = k.send('Next.');
+      const asked = k.ask('Next.');
       await k.until(async () => (await k.call('vaultHeld')) > 0, 'the held redact');
       await k.call('sealed', {
         seal: { kind: 'secret', name: 'FRESH', placeholder, value: fresh },
       });
       await k.until(() => (k.local.vault.value?.version ?? 0) > 1, 'the newer scrub version');
       k.post({ vaultReleaseReplies: true });
-      await asked;
-      return k
+      const answer = await asked;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const bodies = k
         .chats()
         .slice(before)
         .map((entry) => entry.body ?? '');
+      return { answer, bodies };
     },
     { fresh, placeholder }
   );
-  assert.ok(seen.length > 0);
-  for (const body of seen) assert.ok(!body.includes(fresh), 'the fresh value went out');
-  assert.ok(seen.some((body) => body.includes(`Said ${placeholder}.`)));
+  for (const body of seen.bodies) assert.ok(!body.includes(fresh), 'the fresh value went out');
+  assert.equal(seen.answer.stopReason, 'error');
+  assert.match(
+    seen.answer.error,
+    /A keyless model request still holds a value once scrubbed, so it wasn't sent/
+  );
 });
 
 test('keyless scrub: a run notice names its command only from scrubbed words, and leaves a bare command string out', async (t) => {
@@ -537,7 +570,11 @@ test('keyless scrub: a local endpoint whose address holds a value is refused bef
     },
     npm.value
   );
-  assert.match(seen.refused ?? '', /403/);
+  assert.equal(
+    seen.refused,
+    "A keyless model request carries a value in its method, address or headers, so it wasn't sent"
+  );
+  assert.ok(!seen.refused.includes(npm.value));
   assert.ok(
     seen.targets.every((target) => !target.includes(npm.value)),
     seen.targets.join(' ')
@@ -568,4 +605,318 @@ test('keyless scrub: a sudo request cancelled while its words wait on the vault 
     sudo(pass.value)
   );
   assert.deepEqual(seen, { answer: 'deny', items: 0 });
+});
+
+test('keyless scrub: a value sealed while a keyless request is scrubbed, with no newer scrub pair yet, is caught in its head before it is sent', async (t) => {
+  const fresh = 'zq-fresh-route-7f3a91c2d4';
+  const placeholder = 'fnox_proxy_route00000000001';
+  const page = await boot(t, { endpoint: `http://8830.kernel.localhost/${fresh}/` });
+  const seen = await staged(
+    page,
+    'a head under an older scrub',
+    async ({ fresh, placeholder }) => {
+      await k.send('Start.');
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      k.post({ vaultHoldReplies: '/chat/completions' });
+      const before = window.seen.length;
+      const asked = k.ask('Next.');
+      await k.until(async () => (await k.call('vaultHeld')) > 0, 'the held head');
+      await k.call('sealed', {
+        seal: { kind: 'secret', name: 'ROUTE', placeholder, value: fresh },
+        quiet: true,
+      });
+      k.post({ vaultReleaseReplies: true });
+      const answer = await asked;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return {
+        answer,
+        version: k.local.vault.value?.version ?? null,
+        sent: window.seen.slice(before).map((entry) => entry.target),
+      };
+    },
+    { fresh, placeholder }
+  );
+  assert.equal(seen.version, 1);
+  assert.equal(seen.answer.stopReason, 'error');
+  assert.match(
+    seen.answer.error,
+    /A keyless model request carries a value in its method, address or headers, so it wasn't sent/
+  );
+  assert.deepEqual(
+    seen.sent.filter((target) => target.includes(fresh)),
+    []
+  );
+});
+
+test('keyless scrub: a keyless model request that is redirected is refused, and the redirect is never followed', async (t) => {
+  const page = await boot(t, {
+    endpoint: 'https://llm.test/',
+    chat: 'local/hosted-1',
+    query: [
+      [
+        'moved',
+        JSON.stringify({
+          '/v1/chat/completions': {
+            status: 307,
+            location: 'https://other.test/moved/chat/completions',
+          },
+        }),
+      ],
+      ['follows', ''],
+    ],
+  });
+  const seen = await staged(page, 'a redirect', async () => {
+    const answer = await k.ask('Hello.');
+    const { upstream } = await k.call('upstream');
+    const hops = upstream
+      .filter((entry) => entry.method)
+      .map(({ url, method, redirect }) => ({ url, method, redirect }));
+    return { answer, hops };
+  });
+  const chats = seen.hops.filter((hop) => hop.url === 'https://llm.test/v1/chat/completions');
+  assert.ok(chats.length > 0, JSON.stringify(seen.hops));
+  for (const hop of chats) assert.deepEqual(hop, { ...hop, method: 'POST', redirect: 'error' });
+  assert.equal(seen.answer.stopReason, 'error');
+  assert.deepEqual(
+    seen.hops.filter((hop) => new URL(hop.url).host !== 'llm.test'),
+    []
+  );
+});
+
+test('keyless scrub: a keyless request whose method or header name is a value is refused', async (t) => {
+  const page = await boot(t);
+  const seen = await staged(
+    page,
+    'a method and a header name',
+    async ({ value, name }) => {
+      const url = 'http://8830.kernel.localhost/v1/chat/completions';
+      const json = { 'content-type': 'application/json' };
+      const method = await k.call('fetched', {
+        url,
+        init: { method: value, headers: json, body: '{}' },
+      });
+      const named = await k.call('fetched', {
+        url,
+        init: { method: 'POST', headers: { ...json, [`x-${name}`]: '1' }, body: '{}' },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return {
+        method,
+        named,
+        sent: window.seen.filter((entry) => entry.target === '/v1/chat/completions').length,
+      };
+    },
+    { value: gh.value, name: byName.INNER.value }
+  );
+  assert.deepEqual(seen, { method: { status: 403 }, named: { status: 403 }, sent: 0 });
+});
+
+test("keyless scrub: a sudo command whose value is sealed while its words are scrubbed for filing reaches the judge and the scoop's lick as placeholders", async (t) => {
+  const fresh = `zq'late"value-5b1c`;
+  const placeholder = 'fnox_proxy_late000000000001';
+  const page = await boot(t, { files: settings({ approvals: { judgeModel: 'local/chat-1' } }) });
+  const seen = await staged(
+    page,
+    'a value sealed after filing',
+    async ({ request, fresh, placeholder }) => {
+      await k.local.control.createScoop('cone', 'helper', BACKGROUND_CONTEXT);
+      k.post({ vaultHoldReplies: '/bin/echo' });
+      const controller = new AbortController();
+      const asked = k.owner.approve(request, { signal: controller.signal }).catch(() => null);
+      await k.until(async () => (await k.call('vaultHeld')) > 0, 'the held words');
+      await k.call('sealed', { seal: { kind: 'secret', name: 'LATE', placeholder, value: fresh } });
+      await k.until(() => (k.local.vault.value?.version ?? 0) > 1, 'the newer scrub version');
+      k.post({ vaultReleaseReplies: true });
+      const has = (text) => k.chats().some((entry) => entry.body?.includes(text));
+      await k.until(
+        () => has('You review a request') && has('waits for a person to approve sudo'),
+        'the judge and the lick'
+      );
+      controller.abort('withdrawn');
+      await asked;
+      return k.chats().map((entry) => entry.body ?? '');
+    },
+    {
+      request: sudo(fresh, JSON.stringify({ kind: 'agent', agentId: 'scoop:helper' })),
+      fresh,
+      placeholder,
+    }
+  );
+  for (const body of seen) assert.ok(!body.includes('value-5b1c'), 'a piece of the sealed value');
+  const judged = seen.filter((body) => body.includes('You review a request'));
+  assert.ok(judged.some((body) => body.includes(`/bin/echo ${placeholder}`)));
+  const lick = seen.find((body) => body.includes('waits for a person to approve sudo'));
+  assert.ok(lick.includes(`/bin/echo ${placeholder}`));
+});
+
+test('keyless scrub: keyless requests go out scrubbed when a cached scrub pair is newer than the live welcome', async (t) => {
+  const page = await boot(t, {
+    files: { '/home/AGENTS.md': `Deploy with ${gh.value}.\n` },
+    query: [['cached-pair', JSON.stringify({ needed: false, version: 5 })]],
+  });
+  const seen = await staged(page, 'a newer cached pair', async () => {
+    await k.send('Hello.');
+    return {
+      version: k.local.vault.value?.version ?? null,
+      bodies: k.chats().map((entry) => entry.body ?? ''),
+    };
+  });
+  assert.equal(seen.version, 5);
+  clean(seen.bodies);
+  assert.ok(seen.bodies.some((body) => body.includes(`Deploy with ${gh.placeholder}.`)));
+});
+
+test('keyless scrub: a request with the keyless key is refused before it is routed to a provider', async (t) => {
+  const page = await boot(t);
+  const seen = await staged(page, 'the keyless key on a provider base', async () => {
+    const answer = await k.call('fetched', {
+      url: 'https://api.groq.com/openai/v1/chat/completions',
+      init: {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer local' },
+        body: '{}',
+      },
+    });
+    const { upstream, vault } = await k.call('upstream');
+    return {
+      answer,
+      sent: upstream.filter((entry) => entry.url?.includes('api.groq.com')).length,
+      prepared: vault.filter((entry) => entry.op === 'model').length,
+    };
+  });
+  assert.deepEqual(seen, { answer: { status: 403 }, sent: 0, prepared: 0 });
+});
+
+test('keyless scrub: a keyed local endpoint follows a same-origin redirect through the vault, which prepares each hop again', async (t) => {
+  const record = {
+    kind: 'model',
+    name: 'LOCAL_API_KEY',
+    provider: 'local',
+    placeholder: 'fnox_proxy_localkey00000001',
+    value: 'sk-local-redirect-key-1234',
+  };
+  const page = await boot(t, {
+    endpoint: 'https://llm.test/',
+    chat: 'local/hosted-1',
+    register: { provider: 'local', url: 'https://llm.test/v1' },
+    query: [
+      ['record', JSON.stringify(record)],
+      [
+        'moved',
+        JSON.stringify({
+          '/v1/models': { status: 307, location: 'https://llm.test/v1/moved/models' },
+          '/v1/chat/completions': {
+            status: 307,
+            location: 'https://llm.test/v1/moved/chat/completions',
+          },
+        }),
+      ],
+    ],
+  });
+  const seen = await staged(page, 'a same-origin redirect', async () => {
+    const answer = await k.ask('Hello.');
+    const { upstream, vault } = await k.call('upstream');
+    const keyed = upstream.filter((entry) => entry.method);
+    return {
+      answer,
+      paths: keyed.map((entry) => new URL(entry.url).pathname),
+      keys: keyed.map((entry) => entry.headers?.authorization ?? null),
+      prepared: vault.filter((entry) => entry.op === 'model').length,
+    };
+  });
+  assert.ok(seen.paths.includes('/v1/moved/models'), seen.paths.join(' '));
+  assert.ok(seen.paths.includes('/v1/moved/chat/completions'), seen.paths.join(' '));
+  assert.ok(
+    seen.keys.every((key) => key === `Bearer ${record.value}`),
+    seen.keys.join(' ')
+  );
+  assert.ok(seen.prepared >= 4);
+  assert.equal(seen.answer.stopReason, 'stop');
+});
+
+test('keyless scrub: a sudo request that expires while its words wait on the vault is never filed or judged', async (t) => {
+  const page = await boot(t, { files: settings({ approvals: { judgeModel: 'local/chat-1' } }) });
+  const seen = await staged(
+    page,
+    'an expiry while the words are held',
+    async (request) => {
+      k.post({ vaultHoldReplies: '/bin/echo' });
+      const controller = new AbortController();
+      const asked = k.owner.approve(request, { signal: controller.signal });
+      await k.until(async () => (await k.call('vaultHeld')) > 0, 'the held words');
+      controller.abort('expired');
+      const answer = await asked;
+      k.post({ vaultReleaseReplies: true });
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return {
+        answer,
+        items: (k.local.approvals.value ?? []).filter((item) => item.kind === 'sudo').length,
+        judged: k.chats().filter((entry) => entry.body?.includes('You review a request')).length,
+      };
+    },
+    sudo(pass.value)
+  );
+  assert.deepEqual(seen, { answer: 'deny', items: 0, judged: 0 });
+});
+
+test('keyless scrub: a sudo request that expires once its held words are released and its item is published times out', async (t) => {
+  const page = await boot(t);
+  const seen = await staged(
+    page,
+    'an expiry after publication',
+    async (request) => {
+      k.post({ vaultHoldReplies: '/bin/echo' });
+      const controller = new AbortController();
+      const off = k.local.approvals.subscribe((items) => {
+        if (items?.some((item) => item.kind === 'sudo' && item.state === 'pending'))
+          controller.abort('expired');
+      });
+      const asked = k.owner.approve(
+        { ...request, expiresAt: Date.now() + 4000 },
+        { signal: controller.signal }
+      );
+      await k.until(async () => (await k.call('vaultHeld')) > 0, 'the held words');
+      k.post({ vaultReleaseReplies: true });
+      const answer = await asked;
+      off();
+      await k.until(
+        () =>
+          (k.local.approvals.value ?? []).some(
+            (item) => item.kind === 'sudo' && item.state !== 'pending'
+          ),
+        'the item to end'
+      );
+      const { state, reason } = k.local.approvals.value.find((item) => item.kind === 'sudo');
+      return { answer, state, reason };
+    },
+    sudo(pass.value)
+  );
+  assert.deepEqual(seen, { answer: 'deny', state: 'unanswered', reason: 'timeout' });
+});
+
+test('keyless scrub: a probe the vault refuses to scrub fails with a fixed sentence that never names the endpoint', async (t) => {
+  const page = await boot(t);
+  const seen = await staged(page, 'a refused scrub', async () => {
+    k.post({ vaultFail: { op: 'redact', code: 'EINVAL' } });
+    return k.model.settings
+      .connect('local', undefined, { endpoint: 'http://8830.kernel.localhost/zq-named-endpoint/' })
+      .then(
+        () => null,
+        (error) => error.message
+      );
+  });
+  assert.equal(seen, "A keyless model request couldn't be scrubbed, so it wasn't sent");
+});
+
+test('keyless scrub: a keyless request whose address cannot be decoded is refused and never sent', async (t) => {
+  const page = await boot(t);
+  const seen = await staged(page, 'an undecodable address', async () => {
+    const answer = await k.call('fetched', {
+      url: 'http://8830.kernel.localhost/v1/chat/completions?a=%E0%A4%A',
+      init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return { answer, sent: window.seen.filter((entry) => entry.target.includes('a=%E0')).length };
+  });
+  assert.deepEqual(seen, { answer: { status: 400 }, sent: 0 });
 });

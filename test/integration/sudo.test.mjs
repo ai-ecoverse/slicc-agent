@@ -363,6 +363,72 @@ test('a sudo whose requester gives up is withdrawn, and a reload of the agent wi
   assert.equal(seen.reloaded.reason, 'restart');
 });
 
+test('a sudo whose requester gives up as soon as the page sees its item is withdrawn, not left for the closing link', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { query: `?directory=/sudo-${Date.now()}` });
+  const seen = await staged(page, 'a requester that gives up as it is filed', async () => {
+    const { owner, until, sudoItems } = globalThis.t;
+    const local = await owner.connect();
+    const controller = new AbortController();
+    const off = local.approvals.subscribe((items) => {
+      if (items?.some((item) => item.kind === 'sudo' && item.state === 'pending'))
+        controller.abort('withdrawn');
+    });
+    const answer = await owner.approve(
+      {
+        id: 'gave-up-1',
+        kind: 'sudo',
+        user: 'cone',
+        argv: ['ls', '/root'],
+        path: '/bin/ls',
+        cwd: '/',
+        expiresAt: Date.now() + 60_000,
+      },
+      { signal: controller.signal }
+    );
+    off();
+    await until(() => sudoItems(local).some((item) => item.state !== 'pending'), 'the item to end');
+    const { state, reason } = sudoItems(local).at(-1);
+    await local.close();
+    await owner.release();
+    return { answer, state, reason };
+  });
+  assert.deepEqual(seen, { answer: 'deny', state: 'withdrawn', reason: 'withdrawn' });
+});
+
+test('a sudo that expires as soon as the page sees its item times out rather than being withdrawn', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { query: `?directory=/sudo-${Date.now()}` });
+  const seen = await staged(page, 'an expiry as it is filed', async () => {
+    const { owner, until, sudoItems } = globalThis.t;
+    const local = await owner.connect();
+    const controller = new AbortController();
+    const off = local.approvals.subscribe((items) => {
+      if (items?.some((item) => item.kind === 'sudo' && item.state === 'pending'))
+        controller.abort('expired');
+    });
+    const answer = await owner.approve(
+      {
+        id: 'expired-1',
+        kind: 'sudo',
+        user: 'cone',
+        argv: ['ls', '/root'],
+        path: '/bin/ls',
+        cwd: '/',
+        expiresAt: Date.now() + 1500,
+      },
+      { signal: controller.signal }
+    );
+    off();
+    await until(() => sudoItems(local).some((item) => item.state !== 'pending'), 'the item to end');
+    const { state, reason } = sudoItems(local).at(-1);
+    await local.close();
+    await owner.release();
+    return { answer, state, reason };
+  });
+  assert.deepEqual(seen, { answer: 'deny', state: 'unanswered', reason: 'timeout' });
+});
+
 test('without a running agent, owner.approve refuses with EAGAIN before anything is recorded, so bios can ask in its own dialog', async (t) => {
   const page = await chrome.page(t);
   await boot(page);

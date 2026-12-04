@@ -217,6 +217,7 @@ self.addEventListener('message', ({ data }) => {
   if (data?.vaultResume) self.fakeVault?.resume();
   if (data?.vaultHoldReplies) self.fakeVault?.holdReplies(data.vaultHoldReplies);
   if (data?.vaultReleaseReplies) self.fakeVault?.releaseReplies();
+  if (data?.vaultFail) self.fakeVault?.fail(data.vaultFail.op, data.vaultFail.code);
   data?.vaultHeld?.postMessage(self.fakeVault?.heldReplies ?? 0);
   data?.deviced?.postMessage({ polls: device.polls, issued: device.issued });
   data?.logged?.postMessage([...logged]);
@@ -290,7 +291,7 @@ self.addEventListener('message', ({ data }) => {
   if (data?.seal && self.fakeVault) {
     self.fakeVault.remove(data.seal.name);
     self.fakeVault.add(data.seal);
-    self.fakeVault.publish({ needed: true, version: self.fakeVault.version });
+    if (!data.quiet) self.fakeVault.publish({ needed: true, version: self.fakeVault.version });
     data.sealed?.postMessage(true);
   }
 });
@@ -1364,7 +1365,8 @@ if (!params.has('novault')) {
     ...(params.has('vault') ? {} : { httpMcp: true }),
   });
   self.fakeVault = fake;
-  self.dispatchEvent(new MessageEvent('message', { data: { vault: fake.port, scrub: fake.pair } }));
+  const cached = params.has('cached-pair') ? JSON.parse(params.get('cached-pair')) : fake.pair;
+  self.dispatchEvent(new MessageEvent('message', { data: { vault: fake.port, scrub: cached } }));
   fake.welcome({
     ...(params.has('vault-release') ? { version: params.get('vault-release') } : {}),
     scrub: fake.pair,

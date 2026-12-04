@@ -1,4 +1,4 @@
-import { scrubTexts } from '../secrets/scrub.ts';
+import { type ScrubOptions, scrubTexts } from '../secrets/scrub.ts';
 
 const SAFE = /^[\w@%+=:,./-]+$/;
 
@@ -23,17 +23,16 @@ export function commandOf(request: Words): string {
     .join(' ');
 }
 
-export async function shownWords<T extends Words & { rootOnly?: unknown }>(
-  request: T,
-  signal?: AbortSignal
-): Promise<T> {
+type Shown = Words & { rootOnly?: unknown };
+
+export async function shownWords<T extends Shown>(request: T, options?: ScrubOptions): Promise<T> {
   const facts = rootOnlyOf(request.rootOnly);
   const paths = Object.keys(facts ?? {});
   const named = [request.path, request.target, request.cwd].map((value) =>
     text(value) ? value : ''
   );
   const argv = request.argv.map((word) => String(word));
-  const shown = await scrubTexts([...named, ...argv, ...paths], signal ? { signal } : undefined);
+  const shown = await scrubTexts([...named, ...argv, ...paths], options);
   const [path, target, cwd] = shown as [string, string, string];
   const words = shown.slice(3, 3 + argv.length);
   const merged = new Map<string, boolean>();

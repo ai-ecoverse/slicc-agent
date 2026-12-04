@@ -123,20 +123,20 @@ async function answer(request, writer, ctx) {
     ...(flags.includes('bodies') ? { port: Number(ctx.argv[1]), body: request.body } : {}),
   };
   await ctx.write(1, `seen ${JSON.stringify(seen)}\n`);
-  if (request.method === 'GET' && request.target === '/v1/models')
-    return reply(writer, 200, MODELS);
+  const target = request.target.slice(Math.max(0, request.target.indexOf('/v1/')));
+  if (request.method === 'GET' && target === '/v1/models') return reply(writer, 200, MODELS);
   if (
     request.method === 'POST' &&
-    request.target === '/v1/systemone' &&
+    target === '/v1/systemone' &&
     flags.includes('flaky') &&
     flagged.flaky
   ) {
     flagged.flaky = false;
     return reply(writer, 429, { error: 'busy' }, 'application/json', 'retry-after-ms: 4000\r\n');
   }
-  if (request.method === 'POST' && request.target === '/v1/systemone')
+  if (request.method === 'POST' && target === '/v1/systemone')
     return reply(writer, 200, decided(message));
-  if (request.method === 'POST' && request.target === '/v1/chat/completions' && message)
+  if (request.method === 'POST' && target === '/v1/chat/completions' && message)
     return reply(writer, 200, completion(message, say), 'text/event-stream');
   return reply(writer, 404, { error: 'not found' });
 }

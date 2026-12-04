@@ -11,8 +11,7 @@ export type ScrubOptions = { signal?: AbortSignal };
 export interface Scrub {
   texts<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<T[]>;
   stream(): ScrubStream;
-  ready?(): Promise<void>;
-  readonly state?: { readonly value: { readonly version: number; readonly needed: boolean } };
+  ready?(signal?: AbortSignal): Promise<void>;
 }
 
 const EMPTY = new Uint8Array();
@@ -41,19 +40,12 @@ export async function scrubText(text: string, options?: ScrubOptions): Promise<s
 }
 
 export interface ScrubHold {
-  ready(): Promise<void>;
-  stamp(): string;
+  ready(signal?: AbortSignal): Promise<void>;
 }
 
 export function scrubHold(): ScrubHold {
   const scrub = current;
-  return {
-    ready: () => scrub.ready?.() ?? Promise.resolve(),
-    stamp: () => {
-      const state = scrub.state?.value;
-      return state ? `${state.version}:${state.needed}` : '';
-    },
-  };
+  return { ready: (signal) => scrub.ready?.(signal) ?? Promise.resolve() };
 }
 
 export const KEY_COLLISION = 'two keys scrub to the same name';
@@ -89,7 +81,8 @@ export async function scrubValues<T>(value: T, options: ValuesOptions = {}): Pro
   const keys = options.keys === true;
   const found: string[] = [];
   strings(value, found, keys);
-  const texts = await scrubTexts(found, options.signal ? { signal: options.signal } : undefined);
+  const { keys: _keys, ...given } = options;
+  const texts = await scrubTexts(found, given);
   return rebuilt(value, { texts, next: 0, keys }) as T;
 }
 

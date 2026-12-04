@@ -165,9 +165,22 @@ export class Vault implements Scrub {
     this.#refresh();
   }
 
-  ready(): Promise<void> {
+  ready(signal?: AbortSignal): Promise<void> {
     if (!this.#holding()) return Promise.resolve();
-    return new Promise((resolve) => this.#waiters.add(resolve));
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        this.#waiters.delete(done);
+        signal?.removeEventListener('abort', stop);
+        resolve();
+      };
+      const stop = () => {
+        this.#waiters.delete(done);
+        reject(signal?.reason);
+      };
+      this.#waiters.add(done);
+      signal?.addEventListener('abort', stop, { once: true });
+    });
   }
 
   async texts<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<T[]> {
@@ -370,8 +383,7 @@ export class Vault implements Scrub {
     if (Object.entries(next).some(([key, value]) => before[key as keyof VaultState] !== value))
       this.state.replace(BACKGROUND_CONTEXT, next);
     if (this.#holding()) return;
-    for (const resolve of this.#waiters) resolve();
-    this.#waiters.clear();
+    for (const done of [...this.#waiters]) done();
   }
 }
 

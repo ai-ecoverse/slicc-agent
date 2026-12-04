@@ -9,7 +9,7 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
 import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
 import { createProvider } from '@earendil-works/pi-ai/models';
 import { FACADE_PORT, kernelHost, ownKernelServer } from './kernel/loopback.ts';
-import { KEYLESS_KEY, keylessFetch } from './secrets/fetch.ts';
+import { KEYLESS_KEY, keylessFetch, keylessRefused } from './secrets/fetch.ts';
 
 export const LOCAL = 'local';
 export const LOCAL_BASE = 'LOCAL_BASE_URL';
@@ -161,6 +161,7 @@ export async function listLocal(
     if (signal?.aborted) throw error;
     throw failed(base, error instanceof Error ? error.message : String(error));
   }
+  if (keylessRefused(response)) throw new Error(await response.text());
   if (!response.ok) throw failed(base, `it answered ${response.status}`);
   const body = (await response.json().catch(() => null)) as { data?: unknown } | null;
   if (!Array.isArray(body?.data)) throw failed(base, 'it sent no model list');
@@ -170,9 +171,9 @@ export async function listLocal(
   );
 }
 
-export function scrubbedStreams(streams: ProviderStreams, inner: Fetch): ProviderStreams {
+export function scrubbedStreams(streams: ProviderStreams, inner?: Fetch): ProviderStreams {
   const fetching = <O extends { fetch?: Fetch }>(options: O | undefined): O =>
-    ({ ...options, fetch: keylessFetch(options?.fetch ?? inner) }) as O;
+    ({ ...options, fetch: keylessFetch(inner) }) as O;
   return {
     stream: (model, context, options) => streams.stream(model, context, fetching(options)),
     streamSimple: (model, context, options) =>
@@ -182,22 +183,15 @@ export function scrubbedStreams(streams: ProviderStreams, inner: Fetch): Provide
 
 export function scrubbedClassifier(
   classifier: ProviderClassifier,
-  inner: Fetch
+  inner?: Fetch
 ): ProviderClassifier {
   return {
     classify: (model, context, options) =>
-      classifier.classify(model, context, {
-        ...options,
-        fetch: keylessFetch(options?.fetch ?? inner),
-      }),
+      classifier.classify(model, context, { ...options, fetch: keylessFetch(inner) }),
   };
 }
 
-export function localProvider({
-  fetch: given = (input, init) => globalThis.fetch(input, init),
-}: {
-  fetch?: Fetch;
-} = {}): Provider {
+export function localProvider({ fetch: given }: { fetch?: Fetch } = {}): Provider {
   const fetcher = keylessFetch(given);
   return createProvider({
     id: LOCAL,
