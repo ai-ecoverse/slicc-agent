@@ -1924,6 +1924,7 @@ const biosHelpers = () => {
     phase,
     agentId: 'cone',
     command: 'ls /root',
+    argv: ['ls', '/root'],
     requestedAt: now - 120_000,
     at: now,
     stdout: '/home/cone/.slicc/sudo-runs/k-7.out',

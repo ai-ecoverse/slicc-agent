@@ -6,7 +6,7 @@ import type { LickEvent } from '../licks/licks.ts';
 import { redactSecrets } from '../memory/format.ts';
 import type { SudoApproval, SudoRun } from './record.ts';
 import { agentTarget } from './runnable.ts';
-import { commandOf, shellWord, shownWords } from './sudo.ts';
+import { commandOf, shellWord, shownWords } from './words.ts';
 
 export const KEEP_HOURS = 24;
 export const MIB = 1024 * 1024;
@@ -99,8 +99,8 @@ function handedOn(state: Readonly<AgentsState>, agentId: string): string[] {
 export type RunFacts = {
   id: string;
   agentId: string;
-  typed: string;
-  where: string;
+  typed: string | null;
+  where: string | null;
   requestedAt: number;
   run: SudoRun;
   tags: readonly string[];
@@ -157,10 +157,10 @@ export async function startLick(host: LickHost, from: SudoApproval | RunFacts): 
   return clean({
     ...(await lickBase(host, facts)),
     eventId: `${facts.id}:start`,
-    title: `sudo runs now: ${facts.typed}`,
+    title: facts.typed ? `sudo runs now: ${facts.typed}` : 'sudo runs now',
     text: '[the owner ran your timed-out sudo request]',
     body: [
-      `Your sudo request from ${clock(facts.requestedAt, now)} (${facts.where}) timed out.`,
+      `Your sudo request from ${clock(facts.requestedAt, now)}${facts.where ? ` (${facts.where})` : ''} timed out.`,
       `The owner ran it at ${clock(run.at, now)} with Run now. It runs in the background${pid}, with no terminal and no input.`,
       `Its result follows as another sudo-run lick.${facts.started}`,
       ...handedOn(host.agents.state(), facts.agentId),
@@ -181,10 +181,10 @@ export async function endLick(host: LickHost, from: SudoApproval | RunFacts): Pr
   return clean({
     ...(await lickBase(host, facts)),
     eventId: `${facts.id}:end`,
-    title: `sudo run ended: ${facts.typed}`,
+    title: facts.typed ? `sudo run ended: ${facts.typed}` : 'sudo run ended',
     text: `[your late sudo run ended: ${ran.text}]`,
     body: [
-      `${facts.where} ${ran.sentence}${took}.`,
+      `${facts.where ?? 'Your sudo request'} ${ran.sentence}${took}.`,
       ...left,
       `Its output isn't shown here.${facts.ended}`,
       ...handedOn(host.agents.state(), facts.agentId),

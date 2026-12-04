@@ -35,7 +35,7 @@ const helpers = () => {
     await writable.close();
   };
   window.seen = [];
-  window.boot = async ({ files, args, query }) => {
+  window.boot = async ({ files, args, query, spare }) => {
     for (const [path, text] of Object.entries(files)) await window.write(path, text);
     const { bootKernel } = await import('/kernel.js');
     const { attachKernel } = await import('/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js');
@@ -43,20 +43,24 @@ const helpers = () => {
     const kernel = await bootKernel();
     const client = await attachKernel(await kernel.connect());
     const decoder = new TextDecoder();
-    let out = '';
-    await new Promise((resolve) => {
-      client.spawn(['local-llm', '8830', 'bodies', ...args], {
-        onStdout: (bytes) => {
-          out += decoder.decode(bytes);
-          const lines = out.split('\n');
-          out = lines.pop();
-          for (const line of lines) {
-            if (line.startsWith('listening')) resolve();
-            if (line.startsWith('seen ')) window.seen.push(JSON.parse(line.slice(5)));
-          }
-        },
+    const serve = (port, flags) => {
+      let out = '';
+      return new Promise((resolve) => {
+        client.spawn(['local-llm', String(port), 'bodies', ...flags], {
+          onStdout: (bytes) => {
+            out += decoder.decode(bytes);
+            const lines = out.split('\n');
+            out = lines.pop();
+            for (const line of lines) {
+              if (line.startsWith('listening')) resolve();
+              if (line.startsWith('seen ')) window.seen.push(JSON.parse(line.slice(5)));
+            }
+          },
+        });
       });
-    });
+    };
+    await serve(8830, args);
+    if (spare) await serve(8831, []);
     let worker;
     const owner = await startTracked({
       worker: () => {
@@ -111,7 +115,7 @@ const helpers = () => {
   };
 };
 
-async function boot(t, { files = {}, args = [], query = [] } = {}) {
+async function boot(t, { files = {}, args = [], query = [], spare = false } = {}) {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -122,6 +126,7 @@ async function boot(t, { files = {}, args = [], query = [] } = {}) {
       ...files,
     },
     args,
+    spare,
     query: new URLSearchParams([
       ['registry', ''],
       ['vault', ''],
@@ -162,7 +167,7 @@ test('keyless scrub: AGENTS.md reaches a keyless model as its placeholder', asyn
 });
 
 test('keyless scrub: a value in the history reaches the next keyless request as its placeholder', async (t) => {
-  const page = await boot(t, { args: [gh.value] });
+  const page = await boot(t, { args: [`say=${gh.value}`] });
   const seen = await staged(page, 'the history', async () => {
     await k.send('Say it.');
     await k.send('Next.');
@@ -359,8 +364,8 @@ test('keyless scrub: a scoop reviewer on a keyless model gets the policy file an
   assert.ok(review.includes(`Deploy with ${gh.placeholder}.`), review.slice(0, 3000));
 });
 
-test('keyless scrub: a keyless request aborted while the vault holds it is never sent', async (t) => {
-  const page = await boot(t);
+test('keyless scrub: a keyless request aborted while the vault holds it is never sent, and the vault forgets its redact', async (t) => {
+  const page = await boot(t, { files: settings({ memory: { extract: false } }) });
   const seen = await staged(
     page,
     'an abort during the hold',
@@ -378,13 +383,15 @@ test('keyless scrub: a keyless request aborted while the vault holds it is never
       await new Promise((resolve) => setTimeout(resolve, 1000));
       const early = summarized();
       await k.local.control.abort(BACKGROUND_CONTEXT);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const held = k.local.vault.value?.held ?? null;
       k.post({ vaultResume: true });
       await new Promise((resolve) => setTimeout(resolve, 1500));
-      return { early, late: summarized() };
+      return { early, held, late: summarized() };
     },
     LONG
   );
-  assert.deepEqual(seen, { early: false, late: false });
+  assert.deepEqual(seen, { early: false, held: 0, late: false });
 });
 
 test('keyless scrub: a body that is not JSON is refused and never sent', async (t) => {
@@ -398,4 +405,167 @@ test('keyless scrub: a body that is not JSON is refused and never sent', async (
     return { answer, sent: window.seen.filter((entry) => entry.body === 'not json').length };
   });
   assert.deepEqual(seen, { answer: { status: 400 }, sent: 0 });
+});
+
+test('keyless scrub: a local classifier retry to an address the account no longer has is still scrubbed', async (t) => {
+  const page = await boot(t, {
+    args: ['flaky'],
+    spare: true,
+    files: {
+      ...settings({ approvals: { judgeModel: 'local/judge-1' } }),
+      '/etc/slicc/APPROVALS.md': `# Approvals\n\nNever print ${gh.value}.\n`,
+    },
+  });
+  const seen = await staged(page, 'a retry after the base changed', async () => {
+    const decided = () =>
+      window.seen.filter((entry) => entry.port === 8830 && entry.target === '/v1/systemone');
+    await k.call('reply', {
+      approve: {
+        kind: 'guest-message',
+        seat: 'seat-1',
+        agentId: 'cone',
+        requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+        tier: 'agent',
+        detail: { text: 'Fix the typo, please.', attachments: [] },
+      },
+    });
+    await k.until(() => decided().length >= 1, 'the first classifier request');
+    await k.model.settings.connect('local', undefined, {
+      endpoint: 'http://8831.kernel.localhost/',
+    });
+    await k.until(
+      () =>
+        k.model.settings
+          .accounts()
+          .find((entry) => entry.id === 'local')
+          ?.fields.find((field) => field.name === 'endpoint')?.value ===
+        'http://8831.kernel.localhost/',
+      'the moved account'
+    );
+    await k.until(() => decided().length >= 2, 'the retry to the old address');
+    return decided().map((entry) => entry.body ?? '');
+  });
+  assert.equal(seen.length, 2);
+  clean(seen);
+  assert.ok(seen[1].includes(`Never print ${gh.placeholder}.`));
+});
+
+test('keyless scrub: a scrub answered under an older scrub version is scrubbed again before it is sent', async (t) => {
+  const fresh = 'zq-fresh-secret-7f3a91c2';
+  const placeholder = 'fnox_proxy_fresh000000000001';
+  const page = await boot(t, { args: [`say=${fresh}`] });
+  const seen = await staged(
+    page,
+    'a version bump mid-redact',
+    async ({ fresh, placeholder }) => {
+      await k.send('Say it.');
+      k.post({ vaultHoldReplies: 'You are sliccy' });
+      const before = k.chats().length;
+      const asked = k.send('Next.');
+      await k.until(async () => (await k.call('vaultHeld')) > 0, 'the held redact');
+      await k.call('sealed', {
+        seal: { kind: 'secret', name: 'FRESH', placeholder, value: fresh },
+      });
+      await k.until(() => (k.local.vault.value?.version ?? 0) > 1, 'the newer scrub version');
+      k.post({ vaultReleaseReplies: true });
+      await asked;
+      return k
+        .chats()
+        .slice(before)
+        .map((entry) => entry.body ?? '');
+    },
+    { fresh, placeholder }
+  );
+  assert.ok(seen.length > 0);
+  for (const body of seen) assert.ok(!body.includes(fresh), 'the fresh value went out');
+  assert.ok(seen.some((body) => body.includes(`Said ${placeholder}.`)));
+});
+
+test('keyless scrub: a run notice names its command only from scrubbed words, and leaves a bare command string out', async (t) => {
+  const page = await boot(t);
+  const typed = `echo '${pass.value.replaceAll("'", "'\\''")}'`;
+  const seen = await staged(
+    page,
+    'run notices',
+    async ({ typed, value }) => {
+      const notice = (id, extra) => ({
+        id,
+        phase: 'start',
+        agentId: 'cone',
+        command: typed,
+        requestedAt: Date.now() - 60_000,
+        at: Date.now(),
+        tags: [],
+        ...extra,
+      });
+      const bare = await k.local.approvalRunNotice(notice('bios:bare', {}));
+      await k.until(
+        () => k.chats().some((entry) => entry.body?.includes('sudo runs now')),
+        'the bare notice turn'
+      );
+      const words = await k.local.approvalRunNotice(
+        notice('bios:words', { argv: ['echo', value] })
+      );
+      await k.until(
+        () => k.chats().some((entry) => entry.body?.includes('sudo runs now: echo')),
+        'the worded notice turn'
+      );
+      return { bare, words, bodies: k.chats().map((entry) => entry.body ?? '') };
+    },
+    { typed, value: pass.value }
+  );
+  assert.deepEqual(seen.bare, { delivered: true });
+  assert.deepEqual(seen.words, { delivered: true });
+  clean(seen.bodies);
+  assert.ok(seen.bodies.some((body) => body.includes(`sudo runs now: echo ${pass.placeholder}`)));
+});
+
+test('keyless scrub: a local endpoint whose address holds a value is refused before its model probe is sent', async (t) => {
+  const npm = byName.NPM_TOKEN;
+  const page = await boot(t);
+  const seen = await staged(
+    page,
+    'the probe head',
+    async (value) => {
+      const refused = await k.model.settings
+        .connect('local', undefined, { endpoint: `http://8830.kernel.localhost/${value}` })
+        .then(
+          () => null,
+          (error) => error.message
+        );
+      return { refused, targets: window.seen.map((entry) => entry.target) };
+    },
+    npm.value
+  );
+  assert.match(seen.refused ?? '', /403/);
+  assert.ok(
+    seen.targets.every((target) => !target.includes(npm.value)),
+    seen.targets.join(' ')
+  );
+});
+
+test('keyless scrub: a sudo request cancelled while its words wait on the vault is never filed', async (t) => {
+  const page = await boot(t);
+  const seen = await staged(
+    page,
+    'a cancelled sudo',
+    async (request) => {
+      k.post({ vaultPause: true });
+      const controller = new AbortController();
+      const asked = k.owner
+        .approve(request, { signal: controller.signal })
+        .catch((error) => error.message);
+      await k.until(() => (k.local.vault.value?.held ?? 0) > 0, 'the held words');
+      controller.abort();
+      const answer = await asked;
+      k.post({ vaultResume: true });
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return {
+        answer,
+        items: (k.local.approvals.value ?? []).filter((item) => item.kind === 'sudo').length,
+      };
+    },
+    sudo(pass.value)
+  );
+  assert.deepEqual(seen, { answer: 'deny', items: 0 });
 });

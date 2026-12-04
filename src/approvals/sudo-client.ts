@@ -195,9 +195,19 @@ export async function askSudo(
 ): Promise<SudoReply> {
   const { signal } = options;
   const link = await open(endpoint, stop);
+  const ending = new AbortController();
+  const end = () => ending.abort();
+  signal?.addEventListener('abort', end, { once: true });
+  stop?.addEventListener('abort', end, { once: true });
   try {
     if (signal?.aborted || stop?.aborted) return 'deny';
-    const asked = await link.sudo.request(request, options.where ?? null, BACKGROUND_CONTEXT);
+    const asked = await link.sudo
+      .request(request, options.where ?? null, withAbortSignal(ending.signal, BACKGROUND_CONTEXT))
+      .catch((error: unknown) => {
+        if (ending.signal.aborted) return null;
+        throw error;
+      });
+    if (!asked) return 'deny';
     if (asked.id === null) throw new Error(asked.error);
     const signals = { signal, stop, stamps: request.timestamp === true };
     const { answer, aborted } = await settled(link.approvals, asked.id, signals, link.ended);
@@ -209,6 +219,8 @@ export async function askSudo(
       ]);
     return answer;
   } finally {
+    signal?.removeEventListener('abort', end);
+    stop?.removeEventListener('abort', end);
     await link.close();
   }
 }

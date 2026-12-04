@@ -6,9 +6,13 @@ export interface ScrubStream {
   drop(): void;
 }
 
+export type ScrubOptions = { signal?: AbortSignal };
+
 export interface Scrub {
-  texts<T extends Scrubbable>(texts: readonly T[]): Promise<T[]>;
+  texts<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<T[]>;
   stream(): ScrubStream;
+  ready?(): Promise<void>;
+  readonly state?: { readonly value: { readonly version: number; readonly needed: boolean } };
 }
 
 const EMPTY = new Uint8Array();
@@ -24,13 +28,35 @@ export function scrubWith(next: Scrub): void {
   current = next;
 }
 
-export function scrubTexts<T extends Scrubbable>(texts: readonly T[]): Promise<T[]> {
-  return texts.length ? current.texts(texts) : Promise.resolve([]);
+export function scrubTexts<T extends Scrubbable>(
+  texts: readonly T[],
+  options?: ScrubOptions
+): Promise<T[]> {
+  if (!texts.length) return Promise.resolve([]);
+  return options ? current.texts(texts, options) : current.texts(texts);
 }
 
-export async function scrubText(text: string): Promise<string> {
-  return (await scrubTexts([text]))[0] as string;
+export async function scrubText(text: string, options?: ScrubOptions): Promise<string> {
+  return (await scrubTexts([text], options))[0] as string;
 }
+
+export interface ScrubHold {
+  ready(): Promise<void>;
+  stamp(): string;
+}
+
+export function scrubHold(): ScrubHold {
+  const scrub = current;
+  return {
+    ready: () => scrub.ready?.() ?? Promise.resolve(),
+    stamp: () => {
+      const state = scrub.state?.value;
+      return state ? `${state.version}:${state.needed}` : '';
+    },
+  };
+}
+
+export const KEY_COLLISION = 'two keys scrub to the same name';
 
 function strings(value: unknown, found: string[], keys: boolean): void {
   if (typeof value === 'string') found.push(value);
@@ -47,20 +73,24 @@ type Rebuild = { texts: readonly string[]; next: number; keys: boolean };
 function rebuilt(value: unknown, at: Rebuild): unknown {
   if (typeof value === 'string') return at.texts[at.next++];
   if (Array.isArray(value)) return value.map((item) => rebuilt(item, at));
-  if (value && typeof value === 'object')
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => {
-        const name = at.keys ? (at.texts[at.next++] as string) : key;
-        return [name, rebuilt(item, at)];
-      })
-    );
-  return value;
+  if (!value || typeof value !== 'object') return value;
+  const out = new Map<string, unknown>();
+  for (const [key, item] of Object.entries(value)) {
+    const name = at.keys ? (at.texts[at.next++] as string) : key;
+    if (out.has(name)) throw new Error(KEY_COLLISION);
+    out.set(name, rebuilt(item, at));
+  }
+  return Object.fromEntries(out);
 }
 
-export async function scrubValues<T>(value: T, keys = false): Promise<T> {
+export type ValuesOptions = ScrubOptions & { keys?: boolean };
+
+export async function scrubValues<T>(value: T, options: ValuesOptions = {}): Promise<T> {
+  const keys = options.keys === true;
   const found: string[] = [];
   strings(value, found, keys);
-  return rebuilt(value, { texts: await scrubTexts(found), next: 0, keys }) as T;
+  const texts = await scrubTexts(found, options.signal ? { signal: options.signal } : undefined);
+  return rebuilt(value, { texts, next: 0, keys }) as T;
 }
 
 export async function scrubItems<T extends { type: string; text?: string }>(

@@ -1,8 +1,15 @@
-import type { ClassifierModel, Model, Provider } from '@earendil-works/pi-ai';
+import type {
+  ClassifierModel,
+  Model,
+  Provider,
+  ProviderClassifier,
+  ProviderStreams,
+} from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
 import { createProvider } from '@earendil-works/pi-ai/models';
 import { FACADE_PORT, kernelHost, ownKernelServer } from './kernel/loopback.ts';
+import { KEYLESS_KEY, keylessFetch } from './secrets/fetch.ts';
 
 export const LOCAL = 'local';
 export const LOCAL_BASE = 'LOCAL_BASE_URL';
@@ -163,11 +170,35 @@ export async function listLocal(
   );
 }
 
+export function scrubbedStreams(streams: ProviderStreams, inner: Fetch): ProviderStreams {
+  const fetching = <O extends { fetch?: Fetch }>(options: O | undefined): O =>
+    ({ ...options, fetch: keylessFetch(options?.fetch ?? inner) }) as O;
+  return {
+    stream: (model, context, options) => streams.stream(model, context, fetching(options)),
+    streamSimple: (model, context, options) =>
+      streams.streamSimple(model, context, fetching(options)),
+  };
+}
+
+export function scrubbedClassifier(
+  classifier: ProviderClassifier,
+  inner: Fetch
+): ProviderClassifier {
+  return {
+    classify: (model, context, options) =>
+      classifier.classify(model, context, {
+        ...options,
+        fetch: keylessFetch(options?.fetch ?? inner),
+      }),
+  };
+}
+
 export function localProvider({
-  fetch: fetcher = (input, init) => globalThis.fetch(input, init),
+  fetch: given = (input, init) => globalThis.fetch(input, init),
 }: {
   fetch?: Fetch;
 } = {}): Provider {
+  const fetcher = keylessFetch(given);
   return createProvider({
     id: LOCAL,
     name: 'Local or self-hosted',
@@ -179,7 +210,7 @@ export function localProvider({
           const baseUrl = credential?.env?.[LOCAL_BASE];
           if (!baseUrl) return undefined;
           return {
-            auth: { apiKey: credential?.key ?? 'local', baseUrl },
+            auth: { apiKey: credential?.key ?? KEYLESS_KEY, baseUrl },
             env: { ...credential?.env },
             source: credential?.key ? 'API key' : 'No key',
           };
@@ -199,7 +230,7 @@ export function localProvider({
       });
       return listed.map((model) => localModel(model, base, fallback));
     },
-    api: { 'openai-completions': openAICompletionsApi() },
-    classifiers: { [DECISIONS_API]: typesafeSystemOneApi() },
+    api: { 'openai-completions': scrubbedStreams(openAICompletionsApi(), given) },
+    classifiers: { [DECISIONS_API]: scrubbedClassifier(typesafeSystemOneApi(), given) },
   }) as Provider;
 }
