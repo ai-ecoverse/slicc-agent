@@ -1337,7 +1337,7 @@ const running = runAgentWorker(self, {
     ? { catalog: new URL(params.get('catalog'), self.location.href).href }
     : {}),
 });
-if (params.has('vault')) {
+if (!params.has('novault')) {
   const records = params.getAll('record').map((record) => JSON.parse(record));
   const models = [
     ...(params.has('e2e') ? [{ provider: 'adobe', url: `https://${MODEL_HOST}` }] : []),
@@ -1356,9 +1356,13 @@ if (params.has('vault')) {
     models,
     ...(params.has('vault-mcp') ? { mcp: JSON.parse(params.get('vault-mcp')) } : {}),
     ...(params.has('vault-http') ? { httpModels: true } : {}),
+    ...(params.has('vault') ? {} : { httpMcp: true }),
   });
   self.fakeVault = fake;
   self.dispatchEvent(new MessageEvent('message', { data: { vault: fake.port, scrub: fake.pair } }));
-  if (params.has('vault-release'))
-    fake.welcome({ version: params.get('vault-release'), scrub: fake.pair, locked: false });
+  fake.welcome({
+    ...(params.has('vault-release') ? { version: params.get('vault-release') } : {}),
+    scrub: fake.pair,
+    locked: false,
+  });
 }

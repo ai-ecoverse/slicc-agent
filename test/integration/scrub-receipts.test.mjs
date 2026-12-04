@@ -29,7 +29,10 @@ const helpers = () => {
     stage('the kernel');
     const kernel = await bootKernel();
     const fake = fakeVault([], 0);
-    const params = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
+    const params = new URLSearchParams([
+      ['novault', ''],
+      ...steps.map((step) => ['step', JSON.stringify(step)]),
+    ]);
     let worker;
     stage('the agent');
     const owner = await startAgent({
@@ -41,6 +44,8 @@ const helpers = () => {
       kernel: { connect: () => kernel.connect() },
     });
     const connection = await owner.connect();
+    fake.welcome({ scrub: fake.pair, locked: false });
+    await when([connection.vault], () => !connection.vault.value.needed, 'the welcome');
     const inspect = (key) => {
       const { port1, port2 } = new MessageChannel();
       return new Promise((resolve) => {
@@ -82,6 +87,7 @@ test('scrub receipts: an empty vault installs protection before receipt and imme
       await when([connection.vault], () => connection.vault.value.locked === 'no', 'unlock');
       const replacement = fakeVault([{ name: 'RECEIPT_TOKEN', value, placeholder }], 0);
       worker.postMessage({ vault: replacement.port, scrub: null }, [replacement.port]);
+      replacement.welcome({ scrub: { needed: false, version: 0 }, locked: false });
       const older = await receipt(worker, { needed: false, version: 0 });
       worker.postMessage({ scrub: { needed: false, version: 1 } });
       stage('immediate fake credential stdout');

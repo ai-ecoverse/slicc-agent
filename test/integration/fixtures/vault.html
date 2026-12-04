@@ -11,6 +11,7 @@ const { values } = seeded(await (await fetch('./vectors.json')).json());
 addEventListener('message', ({ data, ports, source }) => {
   if (data?.role !== 'agent' || !ports[0]) return;
   window.vault = serveVault(ports[0], values);
+  window.vault.welcome({ scrub: window.vault.pair, locked: false });
   source.postMessage({ ready: true, pair: window.vault.pair }, '*');
 });
 parent.postMessage({ loaded: true }, '*');

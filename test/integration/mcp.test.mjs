@@ -238,7 +238,7 @@ test('a server added in Settings without a token that answers 401 offers the OAu
   }
 });
 
-test('an OAuth MCP server signs in through a popup and the callback page, and without a vault no token is ever exchanged', async (t) => {
+test('an OAuth MCP server signs in through a popup and the callback page, and the vault refuses its code exchange over plain http, so no token is ever exchanged', async (t) => {
   const docs = await serve(true, { oauth: {} });
   try {
     const page = await chrome.page(t);
@@ -274,7 +274,7 @@ test('an OAuth MCP server signs in through a popup and the callback page, and wi
       userGesture: true,
     });
     const signed = await page.evaluate(() => window.signing);
-    assert.match(signed, /MCP sign-in needs seven's vault: update seven/);
+    assert.match(signed, /model and MCP requests go out over https only/);
     assert.equal(docs.fake.state.oauth.authorizations.length, 1);
     assert.equal(docs.fake.state.oauth.issued, 0);
     assert.equal(
@@ -460,7 +460,7 @@ for (const answer of ['held', 'none']) {
         new BroadcastChannel('slicc-mcp-oauth').postMessage({ code: 'code-x', state });
         return window.signing;
       });
-      assert.match(result, /MCP sign-in needs seven's vault: update seven/);
+      assert.match(result, /model and MCP requests go out over https only/);
     } finally {
       docs.close();
     }
@@ -514,7 +514,7 @@ test('an MCP sign-in asks the owner for a baseline before its window opens, then
       new BroadcastChannel('slicc-mcp-oauth').postMessage({ code: 'code-x', state });
       return window.signing;
     });
-    assert.match(result, /MCP sign-in needs seven's vault: update seven/);
+    assert.match(result, /model and MCP requests go out over https only/);
     assert.equal(await page.evaluate(() => window.live.size), 0);
   } finally {
     docs.close();
@@ -555,7 +555,7 @@ test('an MCP sign-in whose baseline goes unanswered still opens its window held,
       new BroadcastChannel('slicc-mcp-oauth').postMessage({ code: 'code-x', state });
       return window.signing;
     });
-    assert.match(result, /MCP sign-in needs seven's vault: update seven/);
+    assert.match(result, /model and MCP requests go out over https only/);
   } finally {
     docs.close();
   }
@@ -754,7 +754,7 @@ test('a retry right after a cancelled MCP sign-in keeps its own state, even when
       new BroadcastChannel('slicc-mcp-oauth').postMessage({ code: 'code-x', state });
       return window.retry;
     });
-    assert.match(retried, /MCP sign-in needs seven's vault: update seven/);
+    assert.match(retried, /model and MCP requests go out over https only/);
   } finally {
     docs.close();
   }

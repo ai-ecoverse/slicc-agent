@@ -70,7 +70,11 @@ test("spectrum's composer shows the vault hold, keeps the cone busy, queues a se
       const vault = serveVault(channel.port2, [
         { name: 'DUMMY_TOKEN', value: 'dummy-value-0123456789abcdef', placeholder: 'fnox_dummy' },
       ]);
-      const params = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
+      vault.welcome({ scrub: vault.pair, locked: false });
+      const params = new URLSearchParams([
+        ['novault', ''],
+        ...steps.map((step) => ['step', JSON.stringify(step)]),
+      ]);
       const owner = await startTracked({
         worker: () => {
           const worker = new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' });
