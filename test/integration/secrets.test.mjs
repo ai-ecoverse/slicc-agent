@@ -98,7 +98,10 @@ const helpers = () => {
     const { bootKernel } = await import('/kernel.js');
     const kernel = await bootKernel();
     stage('the agent');
-    const params = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
+    const params = new URLSearchParams([
+      ['novault', ''],
+      ...steps.map((step) => ['step', JSON.stringify(step)]),
+    ]);
     let worker;
     const owner = await startAgent({
       worker: () => {
@@ -244,16 +247,20 @@ test('secrets: bash, read, codemode, a user send, memory, a lick and compaction 
   assert.ok(seen.requests.some((text) => text.includes('context summarization assistant')));
 });
 
-test('secrets: with no vault the agent is unchanged, and /secrets answers locally', async (t) => {
+test('secrets: with no vault a send waits and nothing reaches the model, and once an empty vault welcomes the agent answers and /secrets answers locally', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await staged(page, 'secrets with no vault', async () => {
     await import('/dist-test/page.js');
+    const { fakeVault } = await import('/dist-test/scrub-receipts.js');
     stage('the kernel');
     const { bootKernel } = await import('/kernel.js');
     const kernel = await bootKernel();
     stage('the agent');
-    const params = new URLSearchParams([['answer', 'Plain.']]);
+    const params = new URLSearchParams([
+      ['novault', ''],
+      ['answer', 'Plain.'],
+    ]);
     let worker;
     const owner = await startAgent({
       worker: () =>
@@ -261,8 +268,25 @@ test('secrets: with no vault the agent is unchanged, and /secrets answers locall
       kernel: { connect: () => kernel.connect() },
     });
     const connection = await owner.connect();
+    const requests = () => {
+      const channel = new MessageChannel();
+      const answer = new Promise((resolve) => {
+        channel.port1.onmessage = ({ data }) => resolve(data);
+      });
+      worker.postMessage({ requests: channel.port2 }, [channel.port2]);
+      return answer;
+    };
+    stage('the held send');
+    const answering = connection.prompt('Say something.');
+    await when([connection.vault], () => connection.vault.value.held > 0, 'the held send');
+    const waiting = { ...connection.vault.value };
+    const before = await requests();
+    stage('the vault');
+    const fake = fakeVault([], 0);
+    worker.postMessage({ vault: fake.port, scrub: null }, [fake.port]);
+    fake.welcome({ scrub: fake.pair, locked: false });
     stage('the answer');
-    const answer = await connection.prompt('Say something.');
+    const answer = await answering;
     await connection.control.send(
       { text: '/secrets', whenBusy: 'steer', requestId: null },
       BACKGROUND_CONTEXT
@@ -276,23 +300,25 @@ test('secrets: with no vault the agent is unchanged, and /secrets answers locall
     const listed = connection.transcript.value.entries.find(
       (entry) => entry.kind === 'slicc.secrets'
     );
-    const channel = new MessageChannel();
-    const requests = new Promise((resolve) => {
-      channel.port1.onmessage = ({ data }) => resolve(data);
-    });
-    worker.postMessage({ requests: channel.port2 }, [channel.port2]);
     const result = {
+      waiting,
+      before,
       answer,
       vault: connection.vault.value,
       listed: listed?.model[0].content,
-      requests: await requests,
+      requests: await requests(),
     };
     await owner.release();
     return result;
   });
   captured.push(...seen.requests.map((text, at) => ({ what: `plain request ${at}`, text })));
+  assert.equal(seen.waiting.port, 'none');
+  assert.equal(seen.waiting.needed, true);
+  assert.equal(seen.waiting.version, 0);
+  assert.deepEqual(seen.before, []);
   assert.equal(seen.answer, 'Plain.');
-  assert.deepEqual(seen.vault, { port: 'none', needed: false, version: 0, locked: 'no', held: 0 });
+  assert.ok(seen.requests.length > 0);
+  assert.deepEqual(seen.vault, { port: 'ready', needed: false, version: 0, locked: 'no', held: 0 });
   assert.match(
     seen.listed,
     /^Secrets are unavailable: fnox isn't installed; the vault refused to list secrets \(ENOTCONN\)\.$/

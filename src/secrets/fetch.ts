@@ -4,7 +4,7 @@ import type { OAuthConfig, OutgoingRequest } from './vault-types.ts';
 
 type Fetch = typeof fetch;
 
-type Port = Pick<Vault, 'connected' | 'needed' | 'model' | 'mcp' | 'refresh' | 'grant'>;
+type Port = Pick<Vault, 'connected' | 'model' | 'mcp' | 'refresh' | 'grant'>;
 
 export type ModelRoute = (request: Request) => string | null | undefined;
 
@@ -24,8 +24,8 @@ const BODY_HEADERS = new Set([
   'content-type',
 ]);
 
-export function absent(vault: Pick<Vault, 'connected' | 'needed'>): boolean {
-  return !vault.connected && !vault.needed;
+export function absent(vault: Pick<Vault, 'connected'>): boolean {
+  return !vault.connected;
 }
 
 export async function outgoing(request: Request, headers: HeaderList): Promise<OutgoingRequest> {
@@ -196,7 +196,7 @@ export function vaultFetch(
   return async (input, init) => {
     const request = new Request(input, init);
     const headers = headerList(request, input, init);
-    const provider = absent(vault) ? undefined : route(request);
+    const provider = route(request);
     if (provider === undefined) return inner(request, { headers });
     const target: RefreshTarget | undefined = provider === null ? undefined : { provider };
     const rejected = provider === null ? undefined : rejecting(provider);
@@ -216,7 +216,6 @@ export function vaultFetch(
 
 export function mcpFetch(vault: Port, inner: Fetch, server: string): Fetch {
   return async (input, init) => {
-    if (absent(vault)) return inner(input, init);
     const request = new Request(input, init);
     return through(
       {

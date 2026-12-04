@@ -33,6 +33,13 @@ const under = (base, url) => {
     (url.pathname === path || url.pathname.startsWith(`${path}/`) || path === '')
   );
 };
+const exchange = (request) =>
+  request.method === 'POST' &&
+  new URLSearchParams(
+    typeof request.body === 'string'
+      ? request.body
+      : decoder.decode(request.body ?? new Uint8Array())
+  ).get('grant_type') === 'authorization_code';
 const loopback = (url) => {
   const port = Number(KERNEL.exec(url.hostname)?.[1] ?? 0);
   return url.protocol === 'http:' && port > 0 && port !== 9222;
@@ -135,7 +142,9 @@ export function serveVault(port, values, version = 1, options = {}) {
       (record) =>
         record.kind === 'mcp' && (record.server === message.server || names.has(record.name)),
       Boolean(entry),
-      Boolean(entry) && (Boolean(options.mcp) || (loopback(url) && loopback(new URL(entry.url))))
+      (Boolean(options.httpMcp) && !exchange(message.request)) ||
+        (Boolean(entry) &&
+          (Boolean(options.mcp) || (loopback(url) && loopback(new URL(entry.url)))))
     );
   };
   const SIGN_INS = ['xai', 'kimi-coding', 'openai-codex', 'github-copilot'];

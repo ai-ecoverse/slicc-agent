@@ -86,7 +86,6 @@ function isVersion(value: unknown): value is number {
 }
 
 function pairOf(value: unknown): ScrubPair | undefined {
-  if (value === null) return { needed: false, version: 0 };
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const pair = value as Partial<ScrubPair>;
   if (
@@ -121,6 +120,8 @@ export class Vault implements Scrub {
   readonly #waiters = new Set<() => void>();
   readonly #now: () => number;
   #port: MessagePort | undefined;
+  #welcomed = false;
+  #since = 0;
   #pair: ScrubPair = { needed: false, version: 0 };
   #locked: Locked = 'no';
   #release: string | undefined;
@@ -135,7 +136,7 @@ export class Vault implements Scrub {
   }
 
   get needed(): boolean {
-    return this.#pair.needed || this.#seen > this.#pair.version;
+    return !this.#welcomed || this.#pair.needed || this.#seen > this.#pair.version;
   }
 
   get release(): string | undefined {
@@ -152,7 +153,12 @@ export class Vault implements Scrub {
     if (port && port !== this.#port) {
       if (this.#port) this.#port.onmessage = null;
       this.#port = port;
-      port.onmessage = (event) => this.#answer(event.data as Answer);
+      this.#welcomed = false;
+      this.#since = this.#now();
+      setTimeout(() => this.#refresh(), WAITING_MS);
+      port.onmessage = (event) => {
+        if (this.#port === port) this.#answer(event.data as Answer);
+      };
       port.start?.();
       const resend = [...this.#pending.values()];
       const opening = new Set(
@@ -290,25 +296,28 @@ export class Vault implements Scrub {
     const given = status as { scrub?: unknown; locked?: unknown; version?: unknown } | null;
     this.#release = typeof given?.version === 'string' ? given.version : undefined;
     this.#apply(given?.scrub);
+    if (pairOf(given?.scrub)) this.#welcomed = true;
     if (typeof given?.locked === 'boolean') this.#locked = given.locked ? 'passkey' : 'no';
   }
 
   #apply(value: unknown): void {
     const pair = pairOf(value);
-    if (!pair || pair.version < this.#pair.version) return;
+    if (!pair) return;
+    const newer = pair.version > this.#pair.version;
     this.#pair = {
-      needed: pair.needed || (pair.version === this.#pair.version && this.#pair.needed),
-      version: pair.version,
+      needed: pair.needed || (!newer && this.#pair.needed),
+      version: newer ? pair.version : this.#pair.version,
     };
   }
 
   #waiting(): boolean {
     const now = this.#now();
+    if (this.#port && !this.#welcomed && now - this.#since >= WAITING_MS) return true;
     return [...this.#pending.values()].some((item) => now - item.at >= WAITING_MS);
   }
 
   #holding(): boolean {
-    return this.needed && (!this.#port || this.#waiting() || this.#locked === 'passkey');
+    return this.needed && (!this.#welcomed || this.#waiting() || this.#locked === 'passkey');
   }
 
   #snapshot(): VaultState {
@@ -353,7 +362,7 @@ export function listenVault(
     if ('scrubReceipt' in message) {
       try {
         const receipt = receiptOf(message.scrubReceipt);
-        const pair = message.scrub === null ? undefined : pairOf(message.scrub);
+        const pair = pairOf(message.scrub);
         if (
           !receipt ||
           !pair ||

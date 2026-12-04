@@ -16,7 +16,7 @@ export interface VaultRecords {
   close(): void;
 }
 
-type Source = Pick<Vault, 'state' | 'records' | 'connected' | 'needed'>;
+type Source = Pick<Vault, 'state' | 'records'>;
 
 const MAX_DELAY = 2 ** 31 - 1;
 
@@ -66,10 +66,9 @@ export function vaultRecords(vault: Source, now: () => number = Date.now): Vault
     state.replace(context, derive(raw));
     arm();
   };
-  const read = async () => (vault.connected || vault.needed ? vault.records() : []);
   const refresh = (context: Context) => {
     const run = lock.then(async () => {
-      raw = await read();
+      raw = await vault.records();
       const held = new Set(raw.map(keyOf));
       refused = new Map([...refused].filter(([key]) => held.has(key)));
       apply(context);

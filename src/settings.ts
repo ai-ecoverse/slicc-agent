@@ -494,7 +494,7 @@ export async function createAgentSettings(
     mcp?: McpAccounts;
     moved?: KeysMoved;
     reach?: Reach;
-    vault?: Pick<Vault, 'connected' | 'needed' | 'grantProvider'>;
+    vault?: Pick<Vault, 'connected' | 'grantProvider'>;
     flows?: DeviceFlows;
     grok?: UsageReader;
     now?: () => number;

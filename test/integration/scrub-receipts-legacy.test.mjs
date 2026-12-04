@@ -22,6 +22,7 @@ test('scrub state: legacy stale welcome and equal-version updates cannot disable
       const kernel = await bootKernel();
       const fake = fakeVault([{ name: 'LEGACY_TOKEN', value, placeholder }], 7);
       const params = new URLSearchParams([
+        ['novault', ''],
         [
           'step',
           JSON.stringify({
