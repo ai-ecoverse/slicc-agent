@@ -275,61 +275,87 @@ test('scrub welcome: a reloaded vault port that answers at once and greets inval
     assert.ok(!text.includes('spoofed'), 'a reply before the welcome was released');
 });
 
-test('scrub welcome: a live version above the welcome forces scrubbing until a pair at that version arrives, even under a newer cached empty pair', async (t) => {
-  const page = await chrome.page(t);
-  await page.init(helpers);
-  await page.goto('/');
-  const run = [{ tool: { name: 'mcp__docs__echo', args: { text: 'bump' } } }, steps[1], steps[2]];
-  const result = await staged(
-    page,
-    'a live version above the welcome',
-    async ({ secret, run }) => {
-      await write(
-        '/home/.pi/agent/mcp.json',
-        JSON.stringify({
-          mcpServers: { docs: { url: 'https://mcp.test/mcp', exposure: 'direct' } },
-        })
-      );
-      const { owner, worker, connection, fakeVault, seen } = await boot(run, [
-        ['relay', 'mcp.test'],
-      ]);
-      const vault = fakeVault([], 1);
-      worker.postMessage({ vault: vault.port, scrub: { needed: false, version: 5 } }, [vault.port]);
-      vault.welcome({ scrub: { needed: false, version: 1, ready: true }, locked: false });
-      await when(
-        [connection.settings.state],
-        () =>
-          connection.settings.state.value.accounts.some(
-            (account) => account.id === 'mcp:docs' && account.state === 'connected'
-          ),
-        'the MCP server'
-      );
-      const cleared = { ...connection.vault.value };
-      vault.add({ kind: 'secret', ...secret });
-      stage('the probe');
-      const answer = await connection.prompt('Run the probe.');
-      const after = await seen();
-      const live = vault.log
-        .filter((message) => message.op === 'mcp')
-        .some((message) => {
-          const { body } = message.request;
-          return /tools\/call/.test(
-            typeof body === 'string' ? body : new TextDecoder().decode(body)
-          );
-        });
-      await owner.release();
-      return { cleared, answer, after, live, version: vault.version };
-    },
-    { secret, run }
-  );
-  assert.equal(result.cleared.needed, false);
-  assert.equal(result.cleared.version, 5);
-  assert.equal(result.version, 2);
-  assert.ok(result.live);
-  assert.equal(result.answer, 'Scrubbed.');
-  unscrubbed(result.after, 'after the live version moved');
-  assert.equal(result.after.state.needed, true);
-  assert.equal(result.after.state.version, 5);
-  assert.ok(result.after.entries.includes(`probe=${secret.placeholder}`));
-  assert.ok(result.after.requests.some((request) => request.includes(secret.placeholder)));
-});
+const floors = [
+  ['cached with the port, before the welcome', 'cached'],
+  ['posted by the host after the welcome', 'posted'],
+  ['installed by a scrub receipt after the welcome', 'receipt'],
+];
+
+for (const [label, floor] of floors)
+  test(`scrub welcome: a live version above the welcome forces scrubbing until the port sends a pair at that version, under a newer empty pair ${label}`, async (t) => {
+    const page = await chrome.page(t);
+    await page.init(helpers);
+    await page.goto('/');
+    const run = [{ tool: { name: 'mcp__docs__echo', args: { text: 'bump' } } }, steps[1], steps[2]];
+    const result = await staged(
+      page,
+      'a live version above the welcome',
+      async ({ secret, run, floor }) => {
+        await write(
+          '/home/.pi/agent/mcp.json',
+          JSON.stringify({
+            mcpServers: { docs: { url: 'https://mcp.test/mcp', exposure: 'direct' } },
+          })
+        );
+        const { owner, worker, connection, fakeVault, seen } = await boot(run, [
+          ['relay', 'mcp.test'],
+        ]);
+        const stale = { needed: false, version: 5 };
+        const vault = fakeVault([], 1);
+        worker.postMessage({ vault: vault.port, scrub: floor === 'cached' ? stale : null }, [
+          vault.port,
+        ]);
+        vault.welcome({ scrub: { needed: false, version: 1, ready: true }, locked: false });
+        await when(
+          [connection.settings.state],
+          () =>
+            connection.settings.state.value.accounts.some(
+              (account) => account.id === 'mcp:docs' && account.state === 'connected'
+            ),
+          'the MCP server'
+        );
+        let receipt = null;
+        if (floor === 'posted') worker.postMessage({ scrub: stale });
+        if (floor === 'receipt') {
+          const { port1, port2 } = new MessageChannel();
+          const nonce = crypto.randomUUID().replaceAll('-', '');
+          receipt = new Promise((resolve) => {
+            port1.onmessage = ({ data }) => {
+              port1.close();
+              resolve(data);
+            };
+          });
+          worker.postMessage({ scrub: stale, scrubReceipt: { v: 1, nonce, version: 5 } }, [port2]);
+          receipt = { expected: { v: 1, nonce, version: 5 }, actual: await receipt };
+        }
+        await when([connection.vault], () => connection.vault.value.version === 5, 'the floor');
+        const cleared = { ...connection.vault.value };
+        vault.add({ kind: 'secret', ...secret });
+        stage('the probe');
+        const answer = await connection.prompt('Run the probe.');
+        const after = await seen();
+        const live = vault.log
+          .filter((message) => message.op === 'mcp')
+          .some((message) => {
+            const { body } = message.request;
+            return /tools\/call/.test(
+              typeof body === 'string' ? body : new TextDecoder().decode(body)
+            );
+          });
+        await owner.release();
+        return { cleared, answer, after, live, receipt, version: vault.version };
+      },
+      { secret, run, floor }
+    );
+    assert.equal(result.cleared.needed, false);
+    assert.equal(result.cleared.version, 5);
+    if (floor === 'receipt') assert.deepEqual(result.receipt.actual, result.receipt.expected);
+    assert.equal(result.version, 2);
+    assert.ok(result.live);
+    assert.equal(result.answer, 'Scrubbed.');
+    unscrubbed(result.after, 'after the live version moved');
+    assert.equal(result.after.state.needed, true);
+    assert.equal(result.after.state.version, 5);
+    assert.ok(result.after.entries.includes(`probe=${secret.placeholder}`));
+    assert.ok(result.after.requests.some((request) => request.includes(secret.placeholder)));
+  });

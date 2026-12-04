@@ -276,7 +276,7 @@ export class Vault implements Scrub {
   }
 
   #reply(data: Answer): void {
-    this.#apply(data.scrub);
+    this.#apply(data.scrub, true);
     if (LOCKS.includes(data.locked)) this.#locked = data.locked as Locked;
     const item = typeof data.id === 'number' ? this.#pending.get(data.id) : undefined;
     if (!item) return;
@@ -294,7 +294,7 @@ export class Vault implements Scrub {
     if (first && !pair) return;
     this.#release = typeof given?.version === 'string' ? given.version : undefined;
     if (first) this.#confirmed = (pair as ScrubPair).version;
-    this.#apply(given?.scrub);
+    this.#apply(given?.scrub, true);
     if (typeof given?.locked === 'boolean') this.#locked = given.locked ? 'passkey' : 'no';
     if (first) this.#flush();
   }
@@ -310,7 +310,7 @@ export class Vault implements Scrub {
     for (const item of queued) port.postMessage(item.message);
   }
 
-  #apply(value: unknown): void {
+  #apply(value: unknown, live = false): void {
     const pair = pairOf(value);
     if (!pair) return;
     const newer = pair.version > this.#pair.version;
@@ -318,7 +318,8 @@ export class Vault implements Scrub {
       needed: pair.needed || (!newer && this.#pair.needed),
       version: newer ? pair.version : this.#pair.version,
     };
-    if (this.#confirmed !== undefined) this.#confirmed = Math.max(this.#confirmed, pair.version);
+    if (live && this.#confirmed !== undefined)
+      this.#confirmed = Math.max(this.#confirmed, pair.version);
   }
 
   #waiting(): boolean {
