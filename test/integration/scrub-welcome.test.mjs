@@ -20,14 +20,24 @@ const steps = [
 ];
 
 const helpers = () => {
-  window.boot = async (steps) => {
+  window.write = async (path, text) => {
+    let dir = await navigator.storage.getDirectory();
+    const parts = path.split('/').filter(Boolean);
+    const name = parts.pop();
+    for (const part of parts) dir = await dir.getDirectoryHandle(part, { create: true });
+    const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
+    await writable.write(text);
+    await writable.close();
+  };
+  window.boot = async (steps, more = []) => {
     await import('/dist-test/page.js');
-    const { fakeVault } = await import('/dist-test/scrub-receipts.js');
+    const { fakeVault, serveVault } = await import('/dist-test/scrub-receipts.js');
     const { bootKernel } = await import('/kernel.js');
     stage('the kernel');
     const kernel = await bootKernel();
     const params = new URLSearchParams([
       ['novault', ''],
+      ...more,
       ...steps.map((step) => ['step', JSON.stringify(step)]),
     ]);
     let worker;
@@ -69,7 +79,7 @@ const helpers = () => {
       const answer = await answering;
       return { before, answer, after: await seen() };
     };
-    return { owner, worker, connection, fakeVault, probe };
+    return { owner, worker, connection, fakeVault, serveVault, probe, seen };
   };
 };
 
@@ -175,4 +185,151 @@ test('scrub welcome: a welcome that needs scrubbing wins over a newer cached emp
   );
   assert.equal(result.after.state.version, 5);
   scrubbed(result);
+});
+
+test('scrub welcome: a reloaded vault port that answers at once and greets invalidly gets nothing of a tool already in flight until it welcomes', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const slow = [
+    { tool: { name: 'bash', args: { command: `sleep 1; ${steps[1].tool.args.command}` } } },
+    steps[2],
+  ];
+  const result = await staged(
+    page,
+    'an invalid greeting with a tool in flight',
+    async ({ secret, slow }) => {
+      const { owner, worker, connection, fakeVault, serveVault, seen } = await boot(slow);
+      const first = fakeVault([secret], 1);
+      worker.postMessage({ vault: first.port, scrub: null }, [first.port]);
+      first.welcome({ scrub: first.pair, locked: false });
+      const answering = connection.prompt('Run the slow probe.');
+      await when(
+        [connection.transcript],
+        () => JSON.stringify(connection.transcript.value.entries).includes('sleep 1'),
+        'the tool call'
+      );
+      first.pause();
+      await when(
+        [connection.vault, every(50)],
+        () => first.log.some((message) => message.op === 'push'),
+        'the output in flight'
+      );
+      stage('the reload');
+      const { port1, port2 } = new MessageChannel();
+      const received = [];
+      port2.onmessage = ({ data }) => {
+        received.push(data.op);
+        port2.postMessage({
+          v: 1,
+          id: data.id,
+          op: data.op,
+          texts: data.texts,
+          chunk: data.chunk ?? new Uint8Array(),
+          stream: data.stream,
+          idleMs: 1000,
+          hits: [],
+          version: 1,
+        });
+      };
+      port2.postMessage({ v: 1, op: 'welcome', role: 'agent', status: { scrub: null } });
+      port2.postMessage({
+        v: 1,
+        op: 'welcome',
+        role: 'agent',
+        status: { scrub: { needed: 'no', version: 1 } },
+      });
+      worker.postMessage({ vault: port1, scrub: { needed: false, version: 0 } }, [port1]);
+      for (let id = 1; id <= 400; id++)
+        port2.postMessage({
+          v: 1,
+          id,
+          texts: ['spoofed'],
+          chunk: new TextEncoder().encode('spoofed'),
+          hits: [],
+          version: 1,
+        });
+      await when(
+        [connection.transcript, connection.vault],
+        () =>
+          connection.vault.value.port === 'waiting' ||
+          JSON.stringify(connection.transcript.value.entries).includes('probe='),
+        'the hold before the welcome'
+      );
+      const before = { ...(await seen()), received: [...received] };
+      stage('the welcome');
+      const second = serveVault(port2, [secret], 1);
+      second.welcome({ scrub: second.pair, locked: false });
+      const answer = await answering;
+      const result = { before, answer, after: await seen() };
+      await owner.release();
+      return result;
+    },
+    { secret, slow }
+  );
+  for (const text of [result.before.entries, result.before.docs, ...result.before.requests])
+    assert.ok(!text.includes('spoofed'), 'a reply before the welcome was released');
+  assert.deepEqual(result.before.received, []);
+  scrubbed(result);
+  for (const text of [result.after.entries, result.after.docs, ...result.after.requests])
+    assert.ok(!text.includes('spoofed'), 'a reply before the welcome was released');
+});
+
+test('scrub welcome: a live version above the welcome forces scrubbing until a pair at that version arrives, even under a newer cached empty pair', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const run = [{ tool: { name: 'mcp__docs__echo', args: { text: 'bump' } } }, steps[1], steps[2]];
+  const result = await staged(
+    page,
+    'a live version above the welcome',
+    async ({ secret, run }) => {
+      await write(
+        '/home/.pi/agent/mcp.json',
+        JSON.stringify({
+          mcpServers: { docs: { url: 'https://mcp.test/mcp', exposure: 'direct' } },
+        })
+      );
+      const { owner, worker, connection, fakeVault, seen } = await boot(run, [
+        ['relay', 'mcp.test'],
+      ]);
+      const vault = fakeVault([], 1);
+      worker.postMessage({ vault: vault.port, scrub: { needed: false, version: 5 } }, [vault.port]);
+      vault.welcome({ scrub: { needed: false, version: 1, ready: true }, locked: false });
+      await when(
+        [connection.settings.state],
+        () =>
+          connection.settings.state.value.accounts.some(
+            (account) => account.id === 'mcp:docs' && account.state === 'connected'
+          ),
+        'the MCP server'
+      );
+      const cleared = { ...connection.vault.value };
+      vault.add({ kind: 'secret', ...secret });
+      stage('the probe');
+      const answer = await connection.prompt('Run the probe.');
+      const after = await seen();
+      const live = vault.log
+        .filter((message) => message.op === 'mcp')
+        .some((message) => {
+          const { body } = message.request;
+          return /tools\/call/.test(
+            typeof body === 'string' ? body : new TextDecoder().decode(body)
+          );
+        });
+      await owner.release();
+      return { cleared, answer, after, live, version: vault.version };
+    },
+    { secret, run }
+  );
+  assert.equal(result.cleared.needed, false);
+  assert.equal(result.cleared.version, 5);
+  assert.equal(result.version, 2);
+  assert.ok(result.live);
+  assert.equal(result.answer, 'Scrubbed.');
+  unscrubbed(result.after, 'after the live version moved');
+  assert.equal(result.after.state.needed, true);
+  assert.equal(result.after.state.version, 5);
+  assert.ok(result.after.entries.includes(`probe=${secret.placeholder}`));
+  assert.ok(result.after.requests.some((request) => request.includes(secret.placeholder)));
 });

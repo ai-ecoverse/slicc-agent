@@ -1,1 +1,1 @@
-export { fakeVault } from '../fixtures/fake-vault.mjs';
+export { fakeVault, serveVault } from '../fixtures/fake-vault.mjs';

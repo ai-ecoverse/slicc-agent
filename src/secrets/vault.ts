@@ -120,7 +120,7 @@ export class Vault implements Scrub {
   readonly #waiters = new Set<() => void>();
   readonly #now: () => number;
   #port: MessagePort | undefined;
-  #welcomed = false;
+  #confirmed: number | undefined;
   #since = 0;
   #pair: ScrubPair = { needed: false, version: 0 };
   #locked: Locked = 'no';
@@ -136,7 +136,8 @@ export class Vault implements Scrub {
   }
 
   get needed(): boolean {
-    return !this.#welcomed || this.#pair.needed || this.#seen > this.#pair.version;
+    const confirmed = this.#confirmed;
+    return confirmed === undefined || this.#pair.needed || this.#seen > confirmed;
   }
 
   get release(): string | undefined {
@@ -148,28 +149,19 @@ export class Vault implements Scrub {
   }
 
   connect(port: MessagePort | undefined, scrub: unknown, locked?: unknown): void {
-    this.#apply(scrub);
-    if (typeof locked === 'boolean') this.#locked = locked ? 'passkey' : 'no';
     if (port && port !== this.#port) {
       if (this.#port) this.#port.onmessage = null;
       this.#port = port;
-      this.#welcomed = false;
+      this.#confirmed = undefined;
       this.#since = this.#now();
       setTimeout(() => this.#refresh(), WAITING_MS);
       port.onmessage = (event) => {
         if (this.#port === port) this.#answer(event.data as Answer);
       };
       port.start?.();
-      const resend = [...this.#pending.values()];
-      const opening = new Set(
-        resend
-          .filter((item) => item.message.op === 'redactStream')
-          .map((item) => item.message.stream)
-      );
-      for (const stream of this.#streams)
-        if (!opening.has(stream)) void this.#call('redactStream', { stream });
-      for (const item of resend) port.postMessage(item.message);
     }
+    this.#apply(scrub);
+    if (typeof locked === 'boolean') this.#locked = locked ? 'passkey' : 'no';
     this.#refresh();
   }
 
@@ -270,7 +262,7 @@ export class Vault implements Scrub {
     const result = new Promise((resolve, reject) => {
       this.#pending.set(message.id, { message, at: this.#now(), resolve, reject });
     });
-    this.#port?.postMessage(message);
+    if (this.#confirmed !== undefined) this.#port?.postMessage(message);
     setTimeout(() => this.#refresh(), WAITING_MS);
     this.#refresh();
     return result;
@@ -278,26 +270,44 @@ export class Vault implements Scrub {
 
   #answer(data: Answer): void {
     if (!data || typeof data !== 'object') return;
+    if (data.op === 'welcome') this.#welcome(data.status);
+    else if (this.#confirmed !== undefined) this.#reply(data);
+    this.#refresh();
+  }
+
+  #reply(data: Answer): void {
     this.#apply(data.scrub);
     if (LOCKS.includes(data.locked)) this.#locked = data.locked as Locked;
-    if (data.op === 'welcome') this.#welcome(data.status);
     const item = typeof data.id === 'number' ? this.#pending.get(data.id) : undefined;
-    if (item) {
-      this.#pending.delete(data.id as number);
-      if (isVersion(data.version)) this.#seen = Math.max(this.#seen, data.version);
-      if (data.error)
-        item.reject(new VaultRefusal(data.error.code, data.error.message ?? 'the vault refused'));
-      else item.resolve(data);
-    }
-    this.#refresh();
+    if (!item) return;
+    this.#pending.delete(data.id as number);
+    if (isVersion(data.version)) this.#seen = Math.max(this.#seen, data.version);
+    if (data.error)
+      item.reject(new VaultRefusal(data.error.code, data.error.message ?? 'the vault refused'));
+    else item.resolve(data);
   }
 
   #welcome(status: unknown): void {
     const given = status as { scrub?: unknown; locked?: unknown; version?: unknown } | null;
+    const pair = pairOf(given?.scrub);
+    const first = this.#confirmed === undefined;
+    if (first && !pair) return;
     this.#release = typeof given?.version === 'string' ? given.version : undefined;
+    if (first) this.#confirmed = (pair as ScrubPair).version;
     this.#apply(given?.scrub);
-    if (pairOf(given?.scrub)) this.#welcomed = true;
     if (typeof given?.locked === 'boolean') this.#locked = given.locked ? 'passkey' : 'no';
+    if (first) this.#flush();
+  }
+
+  #flush(): void {
+    const port = this.#port as MessagePort;
+    const queued = [...this.#pending.values()];
+    const opening = new Set(
+      queued.filter((item) => item.message.op === 'redactStream').map((item) => item.message.stream)
+    );
+    for (const stream of this.#streams)
+      if (!opening.has(stream)) void this.#call('redactStream', { stream });
+    for (const item of queued) port.postMessage(item.message);
   }
 
   #apply(value: unknown): void {
@@ -308,16 +318,20 @@ export class Vault implements Scrub {
       needed: pair.needed || (!newer && this.#pair.needed),
       version: newer ? pair.version : this.#pair.version,
     };
+    if (this.#confirmed !== undefined) this.#confirmed = Math.max(this.#confirmed, pair.version);
   }
 
   #waiting(): boolean {
     const now = this.#now();
-    if (this.#port && !this.#welcomed && now - this.#since >= WAITING_MS) return true;
+    if (this.#port && this.#confirmed === undefined && now - this.#since >= WAITING_MS) return true;
     return [...this.#pending.values()].some((item) => now - item.at >= WAITING_MS);
   }
 
   #holding(): boolean {
-    return this.needed && (!this.#welcomed || this.#waiting() || this.#locked === 'passkey');
+    return (
+      this.needed &&
+      (this.#confirmed === undefined || this.#waiting() || this.#locked === 'passkey')
+    );
   }
 
   #snapshot(): VaultState {
