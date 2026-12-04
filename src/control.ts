@@ -208,8 +208,18 @@ export function submissionId(value: string): SubmissionId | undefined {
   return /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(id) ? (id as SubmissionId) : undefined;
 }
 
+export class SendRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 function operationError(error: unknown): OperationError {
   if (error instanceof ConversationBusy) return { code: 'busy', message: error.message };
+  if (error instanceof SendRefused) return { code: error.code, message: error.message };
   return { code: 'failed', message: error instanceof Error ? error.message : String(error) };
 }
 
@@ -425,6 +435,24 @@ function labelControls(
   };
 }
 
+async function pinned(
+  agents: Agents | undefined,
+  current: () => Conversation,
+  agentId: string | null,
+  expected: number,
+  context: Context
+): Promise<Conversation> {
+  const found =
+    agentId === null || !agents ? current() : await agents.conversation(agentId, context);
+  if (!found) throw new SendRefused('gone', `There is no agent ${agentId}.`);
+  if (found.id !== expected)
+    throw new SendRefused(
+      'moved',
+      'That agent moved to another conversation before the prompt reached it, so nothing was sent.'
+    );
+  return found;
+}
+
 export function createAgentControl(
   harness: Harness,
   target: Conversation | Cones,
@@ -444,7 +472,9 @@ export function createAgentControl(
 ): Omit<
   AgentControl,
   'approvalPolicySet' | 'approvalRunNotice' | 'ownerAlways' | 'ownerAlwaysForget'
-> {
+> & {
+  sendTo(request: SendRequest, conversation: number, context: Context): Promise<SendResponse>;
+} {
   const cone = cones(target);
   const current = () => cone.cone();
   const agents = (target as WithAgents).agents;
@@ -505,25 +535,26 @@ export function createAgentControl(
         return { done: false, text: null, error: (error as Error).message };
       }
     });
+  const deliver = (request: SendRequest, expected: number | undefined, context: Context) =>
+    serial(async () => {
+      const target = () =>
+        expected === undefined
+          ? conversationFor(request.agentId, context)
+          : pinned(agents, current, request.agentId ?? null, expected, context);
+      if (secrets && request.text.trim() === SECRETS_COMMAND)
+        return accepted(async () =>
+          (await target()).submit({ type: 'write', entry: secretsEntry(secrets()) }, context)
+        );
+      const response = await accepted(async () =>
+        submitted(harness, request, await target(), { skills, uploads }, context)
+      );
+      const id = response.submissionId === null ? undefined : submissionId(response.submissionId);
+      if (id !== undefined) deliveries?.expect(id, request.whenBusy);
+      return response;
+    });
   return {
-    send(request, context) {
-      return serial(async () => {
-        if (secrets && request.text.trim() === SECRETS_COMMAND)
-          return accepted(async () =>
-            (await conversationFor(request.agentId, context)).submit(
-              { type: 'write', entry: secretsEntry(secrets()) },
-              context
-            )
-          );
-        const response = await accepted(async () => {
-          const conversation = await conversationFor(request.agentId, context);
-          return submitted(harness, request, conversation, { skills, uploads }, context);
-        });
-        const id = response.submissionId === null ? undefined : submissionId(response.submissionId);
-        if (id !== undefined) deliveries?.expect(id, request.whenBusy);
-        return response;
-      });
-    },
+    send: (request, context) => deliver(request, undefined, context),
+    sendTo: (request, conversation, context) => deliver(request, conversation, context),
     rewind: (messageId, context) => rewindIn(null, messageId, context),
     rewindAgent: (agentId, messageId, context) => rewindIn(agentId, messageId, context),
 

@@ -468,35 +468,30 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
   });
   const guests = await guestsOf(agent, approvals, policy, context);
   const runs = runsOf(agent, { policy, approvals, agents: mounted.agents }, options, serverId);
-  const control: AgentControl = {
-    ...createAgentControl(
-      agent.harness,
-      agent,
-      deliveries,
-      options.licks,
-      options.scoops,
-      options.skills,
-      options.sprinkles,
-      options.memory,
-      options.freezer,
-      options.changes,
-      monitor,
-      options.secrets?.list,
-      options.uploads,
-      options.labels,
-      guests
-    ),
-    ...runs.controls,
-  };
+  const { sendTo, ...made } = createAgentControl(
+    agent.harness,
+    agent,
+    deliveries,
+    options.licks,
+    options.scoops,
+    options.skills,
+    options.sprinkles,
+    options.memory,
+    options.freezer,
+    options.changes,
+    monitor,
+    options.secrets?.list,
+    options.uploads,
+    options.labels,
+    guests
+  );
+  const control: AgentControl = { ...made, ...runs.controls };
   const remote = createRemote({
     harness: agent.harness,
-    send: (request, using) => control.send(request, using),
+    send: sendTo,
     vault: options.secrets?.vault ?? idleVault,
     async conversation(agentId, using) {
-      if (!agentId) return agent.cone();
-      const found = await agent.agents.conversation(agentId, using);
-      if (!found) throw new Error(`There is no agent ${agentId}.`);
-      return found;
+      return agentId === null ? agent.cone() : agent.agents.conversation(agentId, using);
     },
   });
   const shownViews = () => [state.value, ...Object.values(mounted.views.value)];

@@ -64,6 +64,12 @@ export type RemoteOpened =
     }
   | { ok: false; code: string; message: string };
 
+const REFUSED: Record<string, string> = { busy: 'EBUSY', gone: 'ENOENT', moved: 'EAGAIN' };
+
+function noAgent(agentId: string | null): { ok: false; code: string; message: string } {
+  return { ok: false, code: 'ENOENT', message: `There is no agent ${agentId}.` };
+}
+
 export interface RemoteBatch {
   events: RemoteEvent[];
   done: boolean;
@@ -96,8 +102,8 @@ export interface AgentRemote {
 
 export interface RemoteHost {
   harness: Harness;
-  conversation(agentId: string | null, context: Context): Promise<Conversation>;
-  send(request: SendRequest, context: Context): Promise<SendResponse>;
+  conversation(agentId: string | null, context: Context): Promise<Conversation | undefined>;
+  send(request: SendRequest, conversation: number, context: Context): Promise<SendResponse>;
   vault?: State<VaultState>;
   now?: () => number;
   limit?: number;
@@ -387,8 +393,9 @@ async function attachWatch(
   context: Context,
   now: number,
   track: (stream: Stream) => string
-): Promise<Watched> {
+): Promise<Watched | undefined> {
   const conversation = await host.conversation(agentId, context);
+  if (!conversation) return undefined;
   const cancel = withCancel(BACKGROUND_CONTEXT);
   let watch: Awaited<ReturnType<Conversation['watch']>>;
   try {
@@ -473,6 +480,7 @@ export function createRemote(
     async prompt(request, context) {
       sweep();
       const watched = await watching(request.agentId, context);
+      if (!watched) return noAgent(request.agentId);
       const live = liveOf(watched.view);
       const busy = Boolean(live?.run);
       const response = await host.send(
@@ -481,15 +489,16 @@ export function createRemote(
           whenBusy: request.whenBusy,
           requestId: null,
           ...(request.attachments?.length ? { attachments: request.attachments } : {}),
-          ...(request.agentId ? { agentId: request.agentId } : {}),
+          ...(request.agentId === null ? {} : { agentId: request.agentId }),
         },
+        watched.conversation.id,
         context
       );
       if (!response.accepted) {
         await watched.stop();
         return {
           ok: false,
-          code: response.error.code === 'busy' ? 'EBUSY' : 'EIO',
+          code: REFUSED[response.error.code] ?? 'EIO',
           message: response.error.message,
         };
       }
@@ -514,6 +523,7 @@ export function createRemote(
     async watch(request, context) {
       sweep();
       const watched = await watching(request.agentId, context);
+      if (!watched) return noAgent(request.agentId);
       const recalled = await recall(
         watched.transcript,
         watched.view,
@@ -576,6 +586,7 @@ export function createRemote(
     },
     async history(request, context) {
       const conversation = await host.conversation(request.agentId, context);
+      if (!conversation) return noAgent(request.agentId);
       return historyOf(conversation, request, context);
     },
     async next(id, waitMs, context) {
@@ -596,6 +607,10 @@ export function createRemote(
     },
     async abort(agentId, context) {
       const conversation = await host.conversation(agentId, context);
+      if (!conversation) {
+        const { code, message } = noAgent(agentId);
+        throw Object.assign(new Error(message), { code });
+      }
       const watched = await conversation.watch(context);
       const busy = Boolean(liveOf(watched.value)?.run);
       try {

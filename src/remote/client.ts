@@ -3,15 +3,22 @@ import type { ApprovalDecision } from '../approvals/record.ts';
 import type { SendAttachment } from '../attachments.ts';
 import type { AgentConnection } from '../client.ts';
 import { NO_APPROVALS, VIEW_ONLY } from '../readonly.ts';
-import type { Delivered, InventorySnapshot, InventoryState, SendMode } from '../services.ts';
+import type {
+  AgentsSummary,
+  Delivered,
+  InventorySnapshot,
+  InventoryState,
+  SendMode,
+} from '../services.ts';
 import type { State } from '../state.ts';
 import { type LinkApproval, pendingApprovals } from './approvals.ts';
 import type { RemoteEvent } from './events.ts';
 import type { AgentRemote, RemoteOpened } from './host.ts';
-import { narrowInventory } from './inventory.ts';
+import { conesOf, narrowInventory, type RemoteCones } from './inventory.ts';
 
 export type { LinkApproval } from './approvals.ts';
 export type { RemoteEvent } from './events.ts';
+export type { RemoteCone, RemoteCones } from './inventory.ts';
 
 export const POLL_MS = 25000;
 
@@ -43,6 +50,7 @@ export interface RemoteControl {
   inventory(request?: {
     watch?: boolean;
   }): Promise<{ snapshot: InventorySnapshot; events?: AsyncIterable<InventorySnapshot> }>;
+  cones(): Promise<RemoteCones>;
   approvals(request?: {
     watch?: boolean;
   }): Promise<{ approvals: LinkApproval[]; events?: AsyncIterable<LinkApproval[]> }>;
@@ -94,19 +102,41 @@ function events(remote: AgentRemote, stream: string): AsyncIterable<RemoteEvent>
   };
 }
 
-function current(state: State<InventoryState>): Promise<InventoryState> {
-  if (state.value?.seq) return Promise.resolve(state.value);
+function settled<T>(
+  sources: readonly Pick<State<unknown>, 'subscribe'>[],
+  compute: () => T | undefined
+): Promise<T> {
+  const now = compute();
+  if (now !== undefined) return Promise.resolve(now);
   return new Promise((resolve) => {
-    let off: (() => void) | undefined;
     let done = false;
-    off = state.subscribe((value) => {
-      if (!value?.seq || done) return;
+    const offs: (() => void)[] = [];
+    const look = () => {
+      if (done) return;
+      const value = compute();
+      if (value === undefined) return;
       done = true;
-      off?.();
+      for (const off of offs.splice(0)) off();
       resolve(value);
-    });
-    if (done) off();
+    };
+    for (const source of sources) offs.push(source.subscribe(look));
+    if (done) for (const off of offs.splice(0)) off();
+    else look();
   });
+}
+
+const coneIds = (ids: string[]) => ids.sort().join('\n');
+
+function agreed(
+  state: InventoryState | undefined,
+  summary: AgentsSummary | undefined
+): RemoteCones | undefined {
+  if (!state?.seq || !Array.isArray(summary?.agents)) return undefined;
+  const rows = state.agents.filter((row) => row.kind === 'cone').map((row) => row.id);
+  const named = summary.agents.filter((row) => row.kind === 'cone').map((row) => row.id);
+  if (state.active !== summary.active || !rows.includes(state.active)) return undefined;
+  if (coneIds(rows) !== coneIds(named)) return undefined;
+  return conesOf(state, summary);
 }
 
 function following<T>(
@@ -206,16 +236,28 @@ export function remoteControl(
       return { events: result.events, before: result.before, more: result.more };
     },
     async abort() {
-      return need().abort(agent(), BACKGROUND_CONTEXT);
+      try {
+        return await need().abort(agent(), BACKGROUND_CONTEXT);
+      } catch (error) {
+        const { code, message } = error as { code?: unknown; message?: string };
+        if (code === 'ENOENT') throw failure(code, message ?? '');
+        throw error;
+      }
     },
     async inventory({ watch = false } = {}) {
       const state = connection.inventory;
       if (!state) throw failure('EOPNOTSUPP', 'this agent has no inventory');
-      const snapshot = narrowInventory(await current(state), agent());
+      const ready = await settled([state], () => (state.value?.seq ? state.value : undefined));
+      const snapshot = narrowInventory(ready, agent());
       if (!watch) return { snapshot };
       const compute = () => (state.value?.seq ? narrowInventory(state.value, agent()) : undefined);
       const key = (next: InventorySnapshot) => JSON.stringify(next.agents);
       return { snapshot, events: following([state], compute, key, snapshot) };
+    },
+    async cones() {
+      const { inventory, agents } = connection;
+      if (!inventory || !agents) throw failure('EOPNOTSUPP', 'this agent has no inventory');
+      return settled([inventory, agents], () => agreed(inventory.value, agents.value));
     },
     async approvals({ watch = false } = {}) {
       const items = connection.approvals;
