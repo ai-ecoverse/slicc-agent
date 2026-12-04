@@ -64,6 +64,12 @@ export type RemoteOpened =
     }
   | { ok: false; code: string; message: string };
 
+export type RemoteAborted = { aborted: boolean } | { ok: false; code: string; message: string };
+
+function noAgent(agentId: string | null): { ok: false; code: string; message: string } {
+  return { ok: false, code: 'ENOENT', message: `There is no agent ${agentId}.` };
+}
+
 export interface RemoteBatch {
   events: RemoteEvent[];
   done: boolean;
@@ -90,13 +96,13 @@ export interface AgentRemote {
   ): Promise<RemoteHistory>;
   next(stream: string, waitMs: number, context: Context): Promise<RemoteBatch>;
   close(stream: string, context: Context): Promise<void>;
-  abort(agentId: string | null, context: Context): Promise<{ aborted: boolean }>;
+  abort(agentId: string | null, context: Context): Promise<RemoteAborted>;
   decide(request: RemoteDecide, context: Context): Promise<RemoteDecided>;
 }
 
 export interface RemoteHost {
   harness: Harness;
-  conversation(agentId: string | null, context: Context): Promise<Conversation>;
+  conversation(agentId: string | null, context: Context): Promise<Conversation | undefined>;
   send(request: SendRequest, context: Context): Promise<SendResponse>;
   vault?: State<VaultState>;
   now?: () => number;
@@ -387,8 +393,9 @@ async function attachWatch(
   context: Context,
   now: number,
   track: (stream: Stream) => string
-): Promise<Watched> {
+): Promise<Watched | undefined> {
   const conversation = await host.conversation(agentId, context);
+  if (!conversation) return undefined;
   const cancel = withCancel(BACKGROUND_CONTEXT);
   let watch: Awaited<ReturnType<Conversation['watch']>>;
   try {
@@ -473,6 +480,7 @@ export function createRemote(
     async prompt(request, context) {
       sweep();
       const watched = await watching(request.agentId, context);
+      if (!watched) return noAgent(request.agentId);
       const live = liveOf(watched.view);
       const busy = Boolean(live?.run);
       const response = await host.send(
@@ -514,6 +522,7 @@ export function createRemote(
     async watch(request, context) {
       sweep();
       const watched = await watching(request.agentId, context);
+      if (!watched) return noAgent(request.agentId);
       const recalled = await recall(
         watched.transcript,
         watched.view,
@@ -576,6 +585,7 @@ export function createRemote(
     },
     async history(request, context) {
       const conversation = await host.conversation(request.agentId, context);
+      if (!conversation) return noAgent(request.agentId);
       return historyOf(conversation, request, context);
     },
     async next(id, waitMs, context) {
@@ -596,6 +606,7 @@ export function createRemote(
     },
     async abort(agentId, context) {
       const conversation = await host.conversation(agentId, context);
+      if (!conversation) return noAgent(agentId);
       const watched = await conversation.watch(context);
       const busy = Boolean(liveOf(watched.value)?.run);
       try {

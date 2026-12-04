@@ -3,15 +3,22 @@ import type { ApprovalDecision } from '../approvals/record.ts';
 import type { SendAttachment } from '../attachments.ts';
 import type { AgentConnection } from '../client.ts';
 import { NO_APPROVALS, VIEW_ONLY } from '../readonly.ts';
-import type { Delivered, InventorySnapshot, InventoryState, SendMode } from '../services.ts';
+import type {
+  AgentsSummary,
+  Delivered,
+  InventorySnapshot,
+  InventoryState,
+  SendMode,
+} from '../services.ts';
 import type { State } from '../state.ts';
 import { type LinkApproval, pendingApprovals } from './approvals.ts';
 import type { RemoteEvent } from './events.ts';
 import type { AgentRemote, RemoteOpened } from './host.ts';
-import { narrowInventory } from './inventory.ts';
+import { conesOf, narrowInventory, type RemoteCones } from './inventory.ts';
 
 export type { LinkApproval } from './approvals.ts';
 export type { RemoteEvent } from './events.ts';
+export type { RemoteCone, RemoteCones } from './inventory.ts';
 
 export const POLL_MS = 25000;
 
@@ -43,6 +50,7 @@ export interface RemoteControl {
   inventory(request?: {
     watch?: boolean;
   }): Promise<{ snapshot: InventorySnapshot; events?: AsyncIterable<InventorySnapshot> }>;
+  cones(): Promise<RemoteCones>;
   approvals(request?: {
     watch?: boolean;
   }): Promise<{ approvals: LinkApproval[]; events?: AsyncIterable<LinkApproval[]> }>;
@@ -94,13 +102,13 @@ function events(remote: AgentRemote, stream: string): AsyncIterable<RemoteEvent>
   };
 }
 
-function current(state: State<InventoryState>): Promise<InventoryState> {
-  if (state.value?.seq) return Promise.resolve(state.value);
+function current<T>(state: State<T>, ready: (value: T) => boolean): Promise<T> {
+  if (state.value && ready(state.value)) return Promise.resolve(state.value);
   return new Promise((resolve) => {
     let off: (() => void) | undefined;
     let done = false;
     off = state.subscribe((value) => {
-      if (!value?.seq || done) return;
+      if (!value || !ready(value) || done) return;
       done = true;
       off?.();
       resolve(value);
@@ -108,6 +116,9 @@ function current(state: State<InventoryState>): Promise<InventoryState> {
     if (done) off();
   });
 }
+
+const counted = (value: InventoryState) => Boolean(value.seq);
+const listed = (value: AgentsSummary) => Array.isArray(value.agents);
 
 function following<T>(
   sources: readonly Pick<State<unknown>, 'subscribe'>[],
@@ -206,16 +217,27 @@ export function remoteControl(
       return { events: result.events, before: result.before, more: result.more };
     },
     async abort() {
-      return need().abort(agent(), BACKGROUND_CONTEXT);
+      const result = await need().abort(agent(), BACKGROUND_CONTEXT);
+      if ('ok' in result) throw failure(result.code, result.message);
+      return { aborted: result.aborted };
     },
     async inventory({ watch = false } = {}) {
       const state = connection.inventory;
       if (!state) throw failure('EOPNOTSUPP', 'this agent has no inventory');
-      const snapshot = narrowInventory(await current(state), agent());
+      const snapshot = narrowInventory(await current(state, counted), agent());
       if (!watch) return { snapshot };
       const compute = () => (state.value?.seq ? narrowInventory(state.value, agent()) : undefined);
       const key = (next: InventorySnapshot) => JSON.stringify(next.agents);
       return { snapshot, events: following([state], compute, key, snapshot) };
+    },
+    async cones() {
+      const { inventory, agents } = connection;
+      if (!inventory || !agents) throw failure('EOPNOTSUPP', 'this agent has no inventory');
+      const [state, summary] = await Promise.all([
+        current(inventory, counted),
+        current(agents, listed),
+      ]);
+      return conesOf(state, summary);
     },
     async approvals({ watch = false } = {}) {
       const items = connection.approvals;

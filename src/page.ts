@@ -49,6 +49,8 @@ export {
 } from './owner.ts';
 export {
   type LinkApproval,
+  type RemoteCone,
+  type RemoteCones,
   type RemoteControl,
   type RemoteEvent,
   type RemoteOptions,

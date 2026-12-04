@@ -493,10 +493,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     send: (request, using) => control.send(request, using),
     vault: options.secrets?.vault ?? idleVault,
     async conversation(agentId, using) {
-      if (!agentId) return agent.cone();
-      const found = await agent.agents.conversation(agentId, using);
-      if (!found) throw new Error(`There is no agent ${agentId}.`);
-      return found;
+      return agentId ? agent.agents.conversation(agentId, using) : agent.cone();
     },
   });
   const shownViews = () => [state.value, ...Object.values(mounted.views.value)];
