@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
 import { type Collect, type ScrubOptions, scrubBatch } from '../secrets/scrub.ts';
+import { WAITING } from '../secrets/vault.ts';
 import { createState, type State } from '../state.ts';
 import { argumentReader, OMITTED, summaryOf } from './arguments.ts';
 import type { Approval, ApprovalDraft } from './record.ts';
@@ -72,6 +73,41 @@ function itemReader(collect: Collect, item: Approval): () => Approval {
   };
 }
 
+function maskedApproval(item: Approval): Approval {
+  const { id, tier, state, always, createdAt, expiresAt, decidedAt } = item;
+  const base = {
+    id,
+    tier,
+    state,
+    always,
+    createdAt,
+    expiresAt,
+    ...(decidedAt === undefined ? {} : { decidedAt }),
+    agentId: WAITING,
+    decidedBy: null,
+    requester: { kind: item.requester.kind, name: WAITING },
+  };
+  switch (item.kind) {
+    case 'guest-message':
+      return { ...base, kind: item.kind, detail: { text: WAITING, attachments: [] } };
+    case 'owner-tool':
+    case 'guest-tool':
+      return {
+        ...base,
+        kind: item.kind,
+        detail: { tool: WAITING, summary: WAITING, arguments: OMITTED },
+      };
+    case 'capture':
+      return {
+        ...base,
+        kind: item.kind,
+        detail: { what: item.detail.what, mode: item.detail.mode, program: WAITING },
+      };
+    case 'sudo':
+      return { ...base, kind: item.kind, detail: { command: WAITING } };
+  }
+}
+
 export function approvalPanel(state: State<Approval[]>, floor?: Floor) {
   const owner = createState<Approval[]>([]);
   const view = createState<Approval[]>([]);
@@ -88,6 +124,11 @@ export function approvalPanel(state: State<Approval[]>, floor?: Floor) {
     floor,
     cache.read,
     {
+      mask: () => {
+        const rows = owner.value.map(maskedApproval);
+        owner.replace(BACKGROUND_CONTEXT, rows);
+        view.replace(BACKGROUND_CONTEXT, rows);
+      },
       retain: (items) => {
         owner.replace(BACKGROUND_CONTEXT, items);
         view.replace(

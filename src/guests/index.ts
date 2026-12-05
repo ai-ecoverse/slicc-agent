@@ -2,12 +2,13 @@ import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT, withCancel } from '@earendil-works/chord/context';
 import { type Harness, InboxDoc } from '@earendil-works/pi-durable';
 import type { Agents } from '../agents.ts';
-import { shownRules } from '../approvals/arguments.ts';
+import { OMITTED, shownRules } from '../approvals/arguments.ts';
 import type { Approvals } from '../approvals/index.ts';
 import type { ApprovalPolicies } from '../approvals/policy.ts';
 import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
-import { scrubHold, scrubText } from '../secrets/scrub.ts';
+import { scrubHold, scrubText, scrubValues } from '../secrets/scrub.ts';
+import { WAITING } from '../secrets/vault.ts';
 import type { GuestPrincipal } from '../serving.ts';
 import { createState, type State } from '../state.ts';
 import {
@@ -363,30 +364,91 @@ const revokedAt = (record: SeatRecord, at: number) =>
     alwaysCaptures: [],
   });
 
+const seatNames = ({ label, agentId }: Pick<GuestSeat, 'label' | 'agentId'>) => ({
+  label,
+  agentId,
+});
+
+async function openedSeat(
+  record: SeatRecord,
+  links: Map<string, number>,
+  at: number,
+  signal?: AbortSignal
+): Promise<GuestSeat> {
+  const [seat] = shownSeats({ [record.id]: record }, links, at, () => 0);
+  try {
+    await scrubHold().ready(signal);
+    return { ...(seat as GuestSeat), ...(await scrubValues(seatNames(record), { signal })) };
+  } catch {
+    return maskedSeat(seat as GuestSeat);
+  }
+}
+
+function maskedSeat(seat: GuestSeat): GuestSeat {
+  const { id, createdAt, expiresAt, connected, pending, gates } = seat;
+  return {
+    id,
+    createdAt,
+    expiresAt,
+    connected,
+    pending,
+    gates,
+    label: WAITING,
+    agentId: WAITING,
+    alwaysTools: seat.alwaysTools.map(({ approval, at }) => ({
+      approval,
+      at,
+      by: null,
+      tool: OMITTED,
+      arguments: OMITTED,
+    })),
+    alwaysCaptures: seat.alwaysCaptures.map(({ approval, at, what, mode }) => ({
+      approval,
+      at,
+      by: null,
+      what,
+      mode,
+    })),
+  };
+}
+
 function guestPanel(floor: Floor | undefined, shown: () => GuestSeat[], context: Context) {
   const seats = createState<GuestSeat[]>([]);
   const cache = displayCache(shownRules);
+  const names = displayCache((rows: readonly ReturnType<typeof seatNames>[], signal) =>
+    scrubValues(rows, { signal })
+  );
   const panel = new Projection(
     floor,
     async (rows: GuestSeat[], signal) => {
-      const rules = await cache.read(
-        rows.flatMap((seat) => seat.alwaysTools),
-        signal
-      );
+      const [rules, labels] = await Promise.all([
+        cache.read(
+          rows.flatMap((seat) => seat.alwaysTools),
+          signal
+        ),
+        names.read(rows.map(seatNames), signal),
+      ]);
       let end = 0;
-      return rows.map((seat) => {
+      return rows.map((seat, i) => {
         const start = end;
         end += seat.alwaysTools.length;
-        return { ...seat, alwaysTools: rules.slice(start, end) };
+        return { ...seat, ...labels[i], alwaysTools: rules.slice(start, end) };
       });
     },
-    { retain: (clean) => seats.replace(context, clean) },
-    cache.clear
+    {
+      retain: (clean) => seats.replace(context, clean),
+      mask: () => seats.replace(context, seats.value.map(maskedSeat)),
+    },
+    () => {
+      cache.clear();
+      names.clear();
+    }
   );
   const recount = () => {
     const rows = shown();
     panel.set(rows);
-    if (rows.every((seat) => !seat.alwaysTools.length)) seats.replace(context, rows);
+    if (floor?.value.needed === false && rows.every((seat) => !seat.alwaysTools.length))
+      seats.replace(context, rows);
   };
   return { seats, panel, recount };
 }
@@ -502,8 +564,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
       if (!kept) return { seat: null, error: 'That guest seat already exists.' };
       replaceSeats(records, kept);
       publish();
-      const [seat] = shownSeats({ [record.id]: record }, links, at, () => 0);
-      return { seat: seat as GuestSeat, error: null };
+      return { seat: await openedSeat(record, links, at, using.abortSignal), error: null };
     },
     async revoke(id, using) {
       const at = now();

@@ -27,13 +27,14 @@ export class Projection<T, V> {
   constructor(
     floor: Floor | undefined,
     render: (raw: T, signal: AbortSignal) => Promise<V>,
-    publish: ((shown: V | null) => void) | { retain: (shown: V) => void },
+    publish: ((shown: V | null) => void) | { retain: (shown: V) => void; mask: () => void },
     invalidate?: () => void
   ) {
     this.#render = render;
+    const reset = typeof publish === 'function' ? () => publish(null) : publish.mask;
     if (typeof publish === 'function') {
       this.#publish = publish;
-      this.#clear = () => publish(null);
+      this.#clear = reset;
     } else this.#publish = publish.retain;
     let stamp = '';
     this.#off =
@@ -43,7 +44,7 @@ export class Projection<T, V> {
         stamp = next;
         this.#revision++;
         invalidate?.();
-        this.#clear?.();
+        reset();
         this.#start();
       }) ?? (() => undefined);
   }

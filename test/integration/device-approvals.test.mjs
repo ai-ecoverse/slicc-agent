@@ -270,6 +270,8 @@ test('a live approval stays private until scrubbed and keeps its membership acro
           op.texts.includes(draft.requester.name)
       );
       const membership = [];
+      const lateEvents = [];
+      const retain = [];
       let fresh = false;
       if (!early.some(Boolean)) {
         for (const state of states)
@@ -285,6 +287,11 @@ test('a live approval stays private until scrubbed and keeps its membership acro
             (vault.heldReplies || membership.includes(false)),
           'the refused render'
         );
+        const joined = await owner.connect({ readOnly: true });
+        states.push(joined.approvals);
+        const observe = (items) => lateEvents.push(items.find((i) => i.id === draft.id) ?? null);
+        observe(joined.approvals.value);
+        joined.approvals.subscribe(observe);
         vault.releaseReplies();
         if (!membership.includes(false)) {
           await until(
@@ -292,10 +299,29 @@ test('a live approval stays private until scrubbed and keeps its membership acro
             'the replacement after retry'
           );
           fresh = true;
+          const next = 'same-stamp-review';
+          vault.holdReplies(next);
+          vault.fail('redact', 'EINVAL', 'declined without a new seal', next);
+          await call('reply', {
+            approve: { ...draft, id: 'apr-other', requester: { ...draft.requester, name: next } },
+          });
+          await until(
+            () =>
+              vault.errors.some((e) => e.message === 'declined without a new seal') &&
+              vault.heldReplies,
+            'the same-version retry'
+          );
+          retain.push(...states.map((state) => row(state)?.requester.name));
+          vault.releaseReplies();
+          await until(
+            () => states.every((state) => state.value.some((i) => i.id === 'apr-other')),
+            'the new approval'
+          );
         }
+        await joined.close();
       }
       await owner.release();
-      return { early, ready, events, membership, fresh, batched };
+      return { early, ready, events, membership, fresh, batched, lateEvents, retain };
     },
     { draft, marker }
   );
@@ -305,6 +331,17 @@ test('a live approval stays private until scrubbed and keeps its membership acro
     result.membership.length && result.membership.every(Boolean),
     'a pending approval never disappears'
   );
+  assert.equal(result.lateEvents[0]?.id, draft.id);
+  assert.deepEqual(
+    [result.lateEvents[0].kind, result.lateEvents[0].tier, result.lateEvents[0].state],
+    ['guest-message', 'user', 'pending']
+  );
+  assert.equal(result.lateEvents[0].requester.name, 'waiting for the vault');
+  assert.equal(result.lateEvents[0].detail.text, 'waiting for the vault');
+  assert.ok(
+    result.lateEvents.every((row) => row?.id === draft.id && !JSON.stringify(row).includes(marker))
+  );
+  assert.deepEqual(result.retain, Array(3).fill(result.lateEvents.at(-1).requester.name));
   assert.equal(result.fresh, true);
   assert.equal(result.batched, true);
   assert.deepEqual(result.ready, Array(2).fill(`${marker} ${seed.placeholder}`));
@@ -354,7 +391,10 @@ test('a guest proposal and a review being filed wait for unlock before asking th
       const proposal = await submitted;
       await filed;
       await until(
-        () => viewer.approvals.value.filter((i) => i.kind === 'guest-message').length === 2,
+        () =>
+          [local, viewer].every(
+            (c) => c.approvals.value.filter((i) => i.kind === 'guest-message').length === 2
+          ),
         'both reviewed messages'
       );
       const texts = local.approvals.value.map((i) => i.detail.text).sort();
@@ -394,7 +434,7 @@ test('owner and guest Always listings scrub decoded argument names and values wi
   };
   const seat = {
     id: 'seat-b2',
-    label: 'Guest',
+    label: rule.tool,
     agentId: 'cone',
     createdAt: 1,
     expiresAt: null,
@@ -439,7 +479,7 @@ test('owner and guest Always listings scrub decoded argument names and values wi
         .length;
     const before = calls();
     const connection = await connectGuest(
-      await owner.port({ guest: { id: 'seat-b2', label: 'Guest' } })
+      await owner.port({ guest: { id: 'seat-b2', label: 'remembered-tool-name' } })
     );
     await until(() => viewer.guests.value[0]?.connected, 'the joined guest');
     const recounted = calls() - before;
@@ -451,11 +491,18 @@ test('owner and guest Always listings scrub decoded argument names and values wi
     vault.add({ kind: 'secret', name: 'TOOL', value: 'remembered-tool-name', placeholder });
     vault.publish({ needed: true, version: vault.version });
     await until(() => vault.heldReplies, 'the guest rule after the stamp change');
+    const joined = await owner.connect({ readOnly: true });
+    const lateSeats = [joined.guests.value];
+    joined.guests.subscribe((rows) => lateSeats.push(rows));
     vault.releaseReplies();
     await until(
-      () => viewer.guests.value[0]?.alwaysTools[0]?.tool === placeholder,
+      () =>
+        [local, viewer, joined].every(
+          (c) => c.guests.value[0]?.alwaysTools[0]?.tool === placeholder
+        ),
       'the newly scrubbed rule'
     );
+    await joined.close();
     await connection.close();
     await local.control.approvalPolicySet({ owner: { tools: 'user' } }, BACKGROUND_CONTEXT);
     await local.control.send(
@@ -476,10 +523,21 @@ test('owner and guest Always listings scrub decoded argument names and values wi
       'the exact private rule'
     );
     await owner.release();
-    return { early, rows, guest, events, outcome, recounted, present };
+    return { early, rows, guest, events, outcome, recounted, present, lateSeats };
   });
   assert.deepEqual(result.early, { done: false, local: [], viewer: [] });
   clean([...result.events, JSON.stringify(result.rows)]);
+  const [masked] = result.lateSeats[0];
+  assert.equal(masked.id, seat.id);
+  assert.equal(masked.label, 'waiting for the vault');
+  assert.equal(masked.alwaysTools[0].approval, rule.approval);
+  assert.equal(masked.alwaysTools[0].tool, '"Arguments unavailable"');
+  assert.equal(masked.alwaysTools[0].arguments, '"Arguments unavailable"');
+  assert.ok(
+    result.lateSeats.every(
+      (rows) => rows[0]?.id === seat.id && !JSON.stringify(rows).includes(rule.tool)
+    )
+  );
   assert.equal(result.outcome, 'matched');
   assert.equal(result.recounted, 0, 'changing seat attendance did not redact an unchanged rule');
   assert.ok(result.present.length && result.present.every(Boolean), 'the seat stayed listed');
