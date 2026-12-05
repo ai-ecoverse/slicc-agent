@@ -665,6 +665,196 @@ test('closing a remote watch while an error text waits for the vault releases it
   assert.deepEqual(result.next, { events: [], done: true });
 });
 
+test('a whitespace-only error adds no event and no empty end message to a remote watch or prompt', async (t) => {
+  const page = await open(t, [step({ error: '   ' }), step({ error: '   ' })], null);
+  const result = await staged(page, 'blank errors', async () => {
+    const { local, owner, until, pump } = f;
+    const ctx = BACKGROUND_CONTEXT;
+    const remote = remoteControl(local);
+    const watched = pump((await remote.watch({ busy: true })).events);
+    const sent = await local.control.send(
+      { text: 'One.', whenBusy: 'followUp', requestId: null },
+      ctx
+    );
+    await local.control.wait(sent.submissionId, ctx);
+    await until(() => watched.seen.some((e) => e.t === 'busy' && !e.busy), 'the idle line');
+    const prompted = pump((await remote.prompt({ text: 'Two.' })).events);
+    await prompted.done;
+    await until(
+      () => watched.seen.filter((e) => e.t === 'busy' && !e.busy).length === 2,
+      'the second idle line'
+    );
+    await watched.stop();
+    await watched.done;
+    await owner.release();
+    return { watched: watched.seen, prompted: prompted.seen };
+  });
+  const run = (text) => [
+    'busy:true',
+    'run:start',
+    `user:${text}`,
+    'error:',
+    'run:end:error',
+    'busy:false',
+  ];
+  assert.deepEqual(shapeOf(result.watched), [...run('One.'), ...run('Two.')]);
+  assert.deepEqual(shapeOf(result.prompted), [
+    'user:Two.',
+    'run:start',
+    'error:',
+    'run:end:error',
+    'end',
+  ]);
+  assert.deepEqual(result.prompted.at(-1), { t: 'end', reason: 'error' });
+});
+
+test('a failure text scrubbed before a later seal is not delivered once the vault version has moved', async (t) => {
+  const late = 'LATE-STAMP-1';
+  const page = await open(
+    t,
+    [
+      ['delay', '300'],
+      step({ error: `overloaded ${MARKERS.retry}` }),
+      step({ error: `Refused ${late}` }),
+    ],
+    MARKERS.retry
+  );
+  const result = await staged(
+    page,
+    'a seal between scrub and delivery',
+    async ({ sealed }) => {
+      const { local, owner, vault, until, live } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const opened = await local.remote.watch({ agentId: null, since: null, thinking: false }, ctx);
+      const sent = await local.control.send(
+        { text: 'Try.', whenBusy: 'followUp', requestId: null },
+        ctx
+      );
+      await local.control.wait(sent.submissionId, ctx);
+      await until(() => live(local)?.runFailure, 'the failed run');
+      await sleep(300);
+      const held = vault.heldReplies;
+      const version = local.vault.value.version;
+      vault.add(sealed);
+      vault.publish({ needed: true, version: vault.version });
+      await until(() => local.vault.value.version > version, 'the newer vault version');
+      const events = [];
+      for (let i = 0; i < 20 && !events.some((e) => e.t === 'run' && e.state === 'end'); i++)
+        events.push(...(await local.remote.next(opened.stream, 500, ctx)).events);
+      await local.remote.close(opened.stream, ctx);
+      vault.releaseReplies();
+      await owner.release();
+      return { held, events };
+    },
+    { sealed: later('STAMP', late, 775) }
+  );
+  assert.ok(result.held > 0, 'the retry text was still held');
+  clean([JSON.stringify(result.events)], ['LATE-STAMP']);
+  const errors = result.events.filter((e) => e.t === 'error');
+  assert.equal(errors.length, 3, JSON.stringify(result.events));
+  assert.ok(
+    errors.every((e) => e.message === HELD),
+    JSON.stringify(errors)
+  );
+  assert.ok(result.events.some((e) => e.t === 'notice' && e.text.endsWith(HELD)));
+});
+
+test('a stuck failure scrub is abandoned at its deadline and on close, leaving no remote vault work behind', async (t) => {
+  const page = await open(
+    t,
+    [
+      step({ error: `Refused ${MARKERS.turn} one` }),
+      step({ error: `Refused ${MARKERS.turn} two` }),
+    ],
+    MARKERS.turn
+  );
+  const result = await staged(
+    page,
+    'stuck failure scrubs',
+    async (marker) => {
+      const { local, owner, vault, until, failures } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const held = () => local.vault.value.held;
+      const steady = async () => {
+        let last = held();
+        let since = Date.now();
+        for (;;) {
+          await sleep(50);
+          const now = held();
+          if (now !== last) {
+            last = now;
+            since = Date.now();
+          } else if (Date.now() - since >= 400) return now;
+        }
+      };
+      const request = { agentId: null, since: null, thinking: false };
+      const turn = async (text, count) => {
+        const sent = await local.control.send({ text, whenBusy: 'followUp', requestId: null }, ctx);
+        await local.control.wait(sent.submissionId, ctx);
+        await until(() => failures(local).length === count && vault.heldReplies, 'the held error');
+      };
+      const first = await local.remote.watch(request, ctx);
+      await turn('One.', 1);
+      const stuck = await steady();
+      await sleep(3200);
+      const expired = await steady();
+      await local.remote.close(first.stream, ctx);
+      const afterClose = await steady();
+      vault.releaseReplies();
+      await until(() => held() === 0, 'the answered scrubs');
+      vault.holdReplies(marker);
+      const second = await local.remote.watch(request, ctx);
+      await turn('Two.', 2);
+      const stuckAgain = await steady();
+      await local.remote.close(second.stream, ctx);
+      const closed = await steady();
+      vault.releaseReplies();
+      await owner.release();
+      return { stuck, expired, afterClose, stuckAgain, closed };
+    },
+    MARKERS.turn
+  );
+  assert.equal(result.stuck - result.expired, 1, JSON.stringify(result));
+  assert.equal(result.afterClose, result.expired, JSON.stringify(result));
+  assert.equal(result.stuckAgain - result.closed, 1, JSON.stringify(result));
+});
+
+test('closing a finished prompt stream while its end waits for the vault wakes a pending poll at once', async (t) => {
+  const page = await open(t, [step({ error: `Refused ${MARKERS.turn}` })], MARKERS.turn);
+  const result = await staged(page, 'a woken poll', async () => {
+    const { local, owner, vault, until, failures } = f;
+    const ctx = BACKGROUND_CONTEXT;
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const opened = await local.remote.prompt(
+      { agentId: null, text: 'Go.', whenBusy: 'followUp', thinking: false },
+      ctx
+    );
+    await until(() => failures(local).length === 1 && vault.heldReplies, 'the held error');
+    const early = [];
+    for (let i = 0; i < 3; i++)
+      early.push(...(await local.remote.next(opened.stream, 200, ctx)).events);
+    await sleep(300);
+    const started = Date.now();
+    const polling = local.remote.next(opened.stream, 10000, ctx);
+    await sleep(200);
+    await local.remote.close(opened.stream, ctx);
+    const polled = await polling;
+    const took = Date.now() - started;
+    vault.releaseReplies();
+    await owner.release();
+    return { early, polled, took };
+  });
+  clean([JSON.stringify(result.early), JSON.stringify(result.polled)]);
+  assert.ok(
+    !result.early.some((e) => e.t === 'error' || e.t === 'end'),
+    JSON.stringify(result.early)
+  );
+  assert.deepEqual(result.polled, { events: [], done: true });
+  assert.ok(result.took < 2000, `the poll took ${result.took} ms`);
+});
+
 test('a fresh and a resumed watch across two runs, while a scrub is held, send the usual events and busy lines with a fixed sentence for the held error', async (t) => {
   const page = await open(
     t,

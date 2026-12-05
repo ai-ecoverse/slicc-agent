@@ -14,7 +14,7 @@ import {
   type SubmissionRecord,
 } from '@earendil-works/pi-durable';
 import type { SendAttachment } from '../attachments.ts';
-import { HELD_ERROR, knownReason, UNSCRUBBED } from '../secrets/device-text.ts';
+import { HELD_ERROR, knownReason, type Shown, UNSCRUBBED } from '../secrets/device-text.ts';
 import { holdText, type VaultState } from '../secrets/vault.ts';
 import type { Delivered, SendMode, SendRequest, SendResponse } from '../services.ts';
 import type { State } from '../state.ts';
@@ -112,8 +112,9 @@ export interface AgentRemote {
 export interface RemoteHost {
   displayEntries?: (records: readonly EntryRecord[]) => Promise<EntryRecord[]>;
   displayError?: (text: string, signal?: AbortSignal) => Promise<string>;
-  displaySlot?: (text: string, signal: AbortSignal) => Promise<string>;
+  displaySlot?: (text: string, signal: AbortSignal) => Promise<Shown>;
   displayPlain?: () => boolean;
+  displayEpoch?: () => number;
   slotMs?: number;
   harness: Harness;
   conversation(agentId: string | null, context: Context): Promise<Conversation | undefined>;
@@ -128,6 +129,7 @@ export const SLOT_MS = 3000;
 
 class Pending {
   value: string | undefined;
+  epoch: number | undefined;
   settled: Promise<void> | undefined;
   readonly text: string;
   readonly shape: (shown: string) => string;
@@ -138,10 +140,20 @@ class Pending {
   }
 }
 
-export function sayFor(host: Pick<RemoteHost, 'displaySlot' | 'displayPlain'>): Say {
+export function sayFor(
+  host: Pick<RemoteHost, 'displaySlot' | 'displayPlain' | 'displayEpoch'>
+): Say {
   if (!host.displaySlot) return plainSay;
-  return (text, shape) =>
-    !text || host.displayPlain?.() ? shape(text) : (new Pending(text, shape) as unknown as string);
+  return (text, shape) => {
+    const plain = shape(text);
+    if (!plain || !text) return plain;
+    const slot = new Pending(text, shape);
+    if (host.displayPlain?.()) {
+      slot.value = plain;
+      slot.epoch = host.displayEpoch?.();
+    }
+    return slot as unknown as string;
+  };
 }
 
 function slotsOf(event: unknown): Pending[] {
@@ -149,37 +161,54 @@ function slotsOf(event: unknown): Pending[] {
   return Object.values(event).filter((value): value is Pending => value instanceof Pending);
 }
 
-function filled<T>(event: T): T {
+function filled<T>(event: T, epoch: number | undefined): T {
   if (!slotsOf(event).length) return event;
+  const shown = (slot: Pending) =>
+    slot.epoch === undefined || epoch === undefined || slot.epoch === epoch
+      ? slot.value
+      : slot.shape(HELD_ERROR);
   const fields = Object.entries(event as object).map(([key, value]) => [
     key,
-    value instanceof Pending ? value.value : value,
+    value instanceof Pending ? shown(value) : value,
   ]);
   return Object.fromEntries(fields) as T;
 }
 
-function bounded(work: () => Promise<string>, ms: number, signal: AbortSignal): Promise<string> {
+const HELD: Shown = { text: HELD_ERROR };
+
+function bounded(
+  work: (signal: AbortSignal) => Promise<Shown>,
+  ms: number,
+  life: AbortSignal
+): Promise<Shown> {
+  const stop = new AbortController();
+  const signal = AbortSignal.any([life, stop.signal]);
   return new Promise((resolve) => {
-    const done = (text: string) => {
+    const done = (shown: Shown) => {
       clearTimeout(timer);
       signal.removeEventListener('abort', held);
-      resolve(text);
+      stop.abort();
+      resolve(shown);
     };
-    const held = () => done(HELD_ERROR);
-    const timer = setTimeout(held, ms);
+    const held = () => done(HELD);
+    const timer = setTimeout(() => done(HELD), ms);
     if (signal.aborted) return held();
     signal.addEventListener('abort', held, { once: true });
-    work().then(done, () => done(UNSCRUBBED));
+    work(signal).then(done, () => done({ text: UNSCRUBBED }));
   });
 }
 
-export type StreamSlots = { text(text: string, signal: AbortSignal): Promise<string>; ms: number };
+export type StreamSlots = {
+  text(text: string, signal: AbortSignal): Promise<Shown>;
+  epoch?(): number;
+  ms: number;
+};
 
 export class Stream<T = RemoteEvent> {
   readonly queue: T[] = [];
   done = false;
   touched: number;
-  #wake: (() => void) | undefined;
+  readonly #wakes = new Set<() => void>();
   readonly #stop: () => Promise<unknown>;
   readonly #limit: number;
   readonly #overflow: readonly T[];
@@ -201,16 +230,21 @@ export class Stream<T = RemoteEvent> {
     this.#slots = slots;
   }
 
+  #wake(): void {
+    for (const wake of [...this.#wakes]) wake();
+  }
+
   push(events: readonly T[]): void {
     if (this.done || !events.length) return;
-    for (const event of events) this.#hold(event);
-    this.queue.push(...events);
-    if (this.queue.length > this.#limit) {
+    if (this.queue.length + events.length > this.#limit) {
       this.#release();
       this.queue.push(...this.#overflow);
       void this.finish();
+      return;
     }
-    this.#wake?.();
+    for (const event of events) this.#hold(event);
+    this.queue.push(...events);
+    this.#wake();
   }
 
   #hold(event: T): void {
@@ -218,18 +252,19 @@ export class Stream<T = RemoteEvent> {
     if (!slots.length) return;
     this.#held.add(event);
     void Promise.all(slots.map((slot) => this.#settle(slot))).then(() => {
-      if (this.#held.delete(event)) this.#wake?.();
+      if (this.#held.delete(event)) this.#wake();
     });
   }
 
   #settle(slot: Pending): Promise<void> {
     const fill = this.#slots;
     slot.settled ??= bounded(
-      () => (fill ? fill.text(slot.text, this.#life.signal) : Promise.resolve(HELD_ERROR)),
+      (signal) => (fill ? fill.text(slot.text, signal) : Promise.resolve(HELD)),
       fill?.ms ?? 0,
       this.#life.signal
     ).then((shown) => {
-      slot.value = slot.shape(shown);
+      slot.value = slot.shape(shown.text);
+      slot.epoch = shown.epoch;
     });
     return slot.settled;
   }
@@ -238,6 +273,7 @@ export class Stream<T = RemoteEvent> {
     this.#life.abort();
     this.#held.clear();
     this.queue.length = 0;
+    this.#wake();
   }
 
   #due(): boolean {
@@ -248,13 +284,16 @@ export class Stream<T = RemoteEvent> {
 
   take(): T[] {
     const at = this.queue.findIndex((event) => this.#held.has(event));
-    return this.queue.splice(0, at < 0 ? this.queue.length : at).map(filled);
+    const epoch = this.#slots?.epoch?.();
+    return this.queue
+      .splice(0, at < 0 ? this.queue.length : at)
+      .map((event) => filled(event, epoch));
   }
 
   async finish(): Promise<void> {
     if (this.done) return;
     this.done = true;
-    this.#wake?.();
+    this.#wake();
     await this.#stop().catch(() => undefined);
   }
 
@@ -264,20 +303,20 @@ export class Stream<T = RemoteEvent> {
   }
 
   wait(ms: number, signal?: AbortSignal): Promise<void> {
-    if (this.#due()) return Promise.resolve();
+    if (this.#due() || signal?.aborted) return Promise.resolve();
     return new Promise((resolve) => {
-      const timer = setTimeout(done, ms);
-      signal?.addEventListener('abort', done, { once: true });
-      function done() {
+      const finish = () => {
         clearTimeout(timer);
-        signal?.removeEventListener('abort', done);
+        signal?.removeEventListener('abort', finish);
+        this.#wakes.delete(wake);
         resolve();
-      }
-      this.#wake = () => {
-        if (!this.#due()) return;
-        this.#wake = undefined;
-        done();
       };
+      const wake = () => {
+        if (this.#due()) finish();
+      };
+      const timer = setTimeout(finish, ms);
+      signal?.addEventListener('abort', finish, { once: true });
+      this.#wakes.add(wake);
     });
   }
 }
@@ -532,7 +571,11 @@ async function attachWatch(
     conversation.entries(query, limit, undefined, ctx)
   );
   const say = sayFor(host);
-  const slots = host.displaySlot && { text: host.displaySlot, ms: host.slotMs ?? SLOT_MS };
+  const slots = host.displaySlot && {
+    text: host.displaySlot,
+    ms: host.slotMs ?? SLOT_MS,
+    ...(host.displayEpoch ? { epoch: host.displayEpoch } : {}),
+  };
   const open = (
     onView: (next: ConversationView, frame: Context) => Promise<void>,
     ended?: () => void
@@ -575,6 +618,67 @@ async function attachWatch(
       await watch.stop();
       cancel.cancel();
     },
+  };
+}
+
+async function watchFrom(
+  host: RemoteHost,
+  watched: Watched,
+  request: Parameters<AgentRemote['watch']>[0],
+  context: Context,
+  say: Say
+): Promise<RemoteOpened> {
+  const recalled = await recall(
+    watched.transcript,
+    watched.view,
+    request.since,
+    request.thinking,
+    context,
+    say
+  );
+  const head = headOf(recalled.events);
+  const at =
+    request.since === null
+      ? -1
+      : recalled.events.findIndex((event) => idOf(event) === request.since);
+  const mapper = new Mapper(request.thinking, false, say);
+  for (const entry of recalled.entries) mapper.entry(entry);
+  mapper.see(liveOf(watched.view));
+  let sink: Stream<RemoteEvent> | undefined;
+  const busy = request.busy
+    ? await watchBusy(
+        host.harness,
+        {
+          conversation: watched.conversation,
+          snapshot: { run: liveOf(watched.view)?.run, inbox: inboxOf(watched.view) },
+          stop: () => watched.stop(),
+        },
+        (events) => sink?.push(events),
+        context
+      )
+    : undefined;
+  const { id, stream } = watched.open(async (view, frame) => {
+    const entries = await caughtUp(watched.transcript, view, frame);
+    const mapped = mapper.apply(entries, liveOf(view));
+    const events = arrange(mapped.entryEvents, mapped.liveEvents);
+    stream.push(busy ? busy.gate.before(events) : events);
+  }, busy?.stop);
+  sink = stream;
+  if (at >= 0) {
+    const own = recalled.events[at] as RemoteEvent;
+    const rest = recalled.events.slice(at);
+    const next = rest.findIndex((event) => idOf(event) !== idOf(own));
+    const replay = own.t === 'text' || own.t === 'thinking' ? [own] : [];
+    stream.push([...replay, ...(next < 0 ? [] : rest.slice(next))]);
+  } else if (request.since === null) stream.push(recalled.partial);
+  return {
+    ok: true,
+    stream: id,
+    delivered: null,
+    head,
+    gap: recalled.gap,
+    history: historyFrom(recalled.entries, watched.view.before),
+    ...(busy ? { busy: busy.opened } : {}),
   };
 }
 
@@ -657,61 +761,14 @@ export function createRemote(
       sweep();
       const watched = await watching(request.agentId, context);
       if (!watched) return noAgent(host, request.agentId, context);
-      const recalled = await recall(
-        watched.transcript,
-        watched.view,
-        request.since,
-        request.thinking,
-        context,
-        say
-      );
-      const head = headOf(recalled.events);
-      const at =
-        request.since === null
-          ? -1
-          : recalled.events.findIndex((event) => idOf(event) === request.since);
-      const mapper = new Mapper(request.thinking, false, say);
-      for (const entry of recalled.entries) mapper.entry(entry);
-      mapper.see(liveOf(watched.view));
-      let sink: Stream<RemoteEvent> | undefined;
-      const busy = request.busy
-        ? await watchBusy(
-            host.harness,
-            {
-              conversation: watched.conversation,
-              snapshot: { run: liveOf(watched.view)?.run, inbox: inboxOf(watched.view) },
-              stop: () => watched.stop(),
-            },
-            (events) => sink?.push(events),
-            context
-          ).catch(async (error) => {
-            await watched.stop();
-            throw error;
-          })
-        : undefined;
-      const { id, stream } = watched.open(async (view, frame) => {
-        const entries = await caughtUp(watched.transcript, view, frame);
-        const mapped = mapper.apply(entries, liveOf(view));
-        const events = arrange(mapped.entryEvents, mapped.liveEvents);
-        stream.push(busy ? busy.gate.before(events) : events);
-      }, busy?.stop);
-      sink = stream;
-      if (at >= 0) {
-        const own = recalled.events[at] as RemoteEvent;
-        const rest = recalled.events.slice(at);
-        const next = rest.findIndex((event) => idOf(event) !== idOf(own));
-        const replay = own.t === 'text' || own.t === 'thinking' ? [own] : [];
-        stream.push([...replay, ...(next < 0 ? [] : rest.slice(next))]);
-      } else if (request.since === null) stream.push(recalled.partial);
-      return {
-        ok: true,
-        stream: id,
-        delivered: null,
-        head,
-        gap: recalled.gap,
-        history: historyFrom(recalled.entries, watched.view.before),
-        ...(busy ? { busy: busy.opened } : {}),
-      };
+      let owned = false;
+      try {
+        const opened = await watchFrom(host, watched, request, context, say);
+        owned = true;
+        return opened;
+      } finally {
+        if (!owned) await watched.stop();
+      }
     },
     async history(request, context) {
       const conversation = await host.conversation(request.agentId, context);
@@ -722,7 +779,7 @@ export function createRemote(
       const stream = streams.get(id);
       if (!stream) return { events: [], done: true };
       stream.touched = now();
-      await stream.wait(Math.max(0, Math.min(waitMs, 30000)));
+      await stream.wait(Math.max(0, Math.min(waitMs, 30000)), context.abortSignal);
       context.abortSignal?.throwIfAborted();
       const events = stream.take();
       const done = stream.done && stream.queue.length === 0;

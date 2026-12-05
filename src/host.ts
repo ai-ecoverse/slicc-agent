@@ -504,6 +504,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     displayError: texts.error,
     displaySlot: texts.slot,
     displayPlain: texts.plain,
+    displayEpoch: texts.epoch,
     harness: agent.harness,
     send: sendTo,
     vault: options.secrets?.vault ?? idleVault,
