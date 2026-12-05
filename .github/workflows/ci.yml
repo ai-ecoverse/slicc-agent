@@ -27,6 +27,13 @@ jobs:
     with:
       test: TEST_CONCURRENCY=4 npm test
       test-glob: test/integration/*.test.mjs
+      test-model: select
+      test-model-always: |
+        test/integration/contracts.test.mjs
+        test/integration/main-guard.test.mjs
+        test/integration/node-version.test.mjs
+        test/integration/reach.test.mjs
+        test/integration/verdict.test.mjs
       shards: 4
       timeout-minutes: 30
       review-timeout-minutes: 90
