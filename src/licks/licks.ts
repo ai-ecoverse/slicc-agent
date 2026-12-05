@@ -7,7 +7,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
 import { distinctTaints, type InheritedTaint, LickTaintDoc } from '../guests/guard.ts';
-import { scrubTexts } from '../secrets/scrub.ts';
+import { scrubText, scrubTexts } from '../secrets/scrub.ts';
 import {
   clip,
   formatLick,
@@ -293,6 +293,8 @@ export function createLicks(host: Promise<LicksHost>): Licks {
     const queue = await settled(key, context);
     if (!queue?.pending) return;
     const lick = render(queue.pending);
+    if (lick.channel === 'sudo-run')
+      lick.source = await scrubText(lick.source, { signal: context.abortSignal });
     const target = key.split('|')[0] as LickTarget;
     const conversation = await resolve(target, queue.pending.lick.channel, context);
     if (runnable && !(await runnable(conversation, context))) return;

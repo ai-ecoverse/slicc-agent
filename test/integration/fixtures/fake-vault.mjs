@@ -353,7 +353,10 @@ export function serveVault(port, values, version = 1, options = {}) {
     const { id, op } = message;
     try {
       if (message.v !== 1) throw new Refused('EINVAL', 'this vault speaks protocol 1');
-      const failing = failures.findIndex((item) => item.op === op);
+      const failing = failures.findIndex(
+        (item) =>
+          item.op === op && (!item.match || JSON.stringify(message.texts).includes(item.match))
+      );
       if (failing >= 0) {
         const [failure] = failures.splice(failing, 1);
         throw new Refused(failure.code, failure.message);
@@ -412,8 +415,8 @@ export function serveVault(port, values, version = 1, options = {}) {
     publish(pair) {
       port.postMessage({ scrub: pair });
     },
-    fail(op, code, message = `${op} failed`) {
-      failures.push({ op, code, message });
+    fail(op, code, message = `${op} failed`, match) {
+      failures.push({ op, code, message, match });
     },
     stashed,
     killGrant(name) {

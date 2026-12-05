@@ -24,6 +24,7 @@ import {
 } from '../guests/guard.ts';
 import type { AlwaysTool, ShownAlwaysTool } from '../guests/seats.ts';
 import { withoutIntent } from '../intent/said.ts';
+import { shownRules } from './arguments.ts';
 import type { Approvals } from './index.ts';
 import { ApprovalPolicyDoc, type OwnerTools, resolvedPolicy } from './policy.ts';
 import { type Approval, REASONS } from './record.ts';
@@ -89,7 +90,10 @@ export async function ownerAlways(
   context: Context
 ): Promise<ShownAlwaysTool[]> {
   const rules = (await harness.snapshot(OwnerAlwaysDoc, context))?.tools ?? [];
-  return rules.map(({ argumentsHash: _hash, ...rule }) => rule);
+  return shownRules(
+    rules.map(({ argumentsHash: _hash, ...rule }) => rule),
+    context.abortSignal
+  );
 }
 
 export function ownerAlwaysForget(

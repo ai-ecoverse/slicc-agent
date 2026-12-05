@@ -71,7 +71,8 @@ export function historyFrom(entries: readonly EntryRecord[], before?: EntryId): 
 export async function historyOf(
   conversation: Conversation,
   request: { before: string | null; limit?: number; thinking: boolean },
-  context: Context
+  context: Context,
+  display?: (records: readonly EntryRecord[]) => Promise<EntryRecord[]>
 ): Promise<RemoteHistory> {
   const cursor = cursorOf(request.before);
   if (cursor === undefined)
@@ -87,7 +88,7 @@ export async function historyOf(
       undefined,
       context
     );
-    const items = [...page.items].reverse();
+    const items = (display ? await display(page.items) : [...page.items]).reverse();
     const primer = items.length > size ? items.shift() : undefined;
     more = primer !== undefined;
     const first = items[0];

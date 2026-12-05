@@ -1,6 +1,8 @@
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux';
+import { OwnerAlwaysDoc } from '../../../src/approvals/owner-tools.ts';
+import { ApprovalsDoc } from '../../../src/approvals/record.ts';
 import { GuestsDoc } from '../../../src/guests/seats.ts';
 import { TaintTagDoc } from '../../../src/guests/tags.ts';
 import { openAgent, openOpfsSqliteStorage } from '../../../src/index.ts';
@@ -52,6 +54,15 @@ async function seed() {
     await agent.harness.commit(async (tx) => {
       (await tx.doc(TaintTagDoc)).tags[id] = entry;
     }, ctx);
+  for (const item of params.getAll('approval').map(JSON.parse))
+    await agent.harness.commit(async (tx) => {
+      (await tx.doc(ApprovalsDoc)).items.push(item);
+    }, ctx);
+  for (const rule of params.getAll('owner-rule').map(JSON.parse))
+    await agent.harness.commit(async (tx) => {
+      (await tx.doc(OwnerAlwaysDoc)).tools.push(rule);
+    }, ctx);
+  if (params.has('reset')) await agent.cone().reset(params.get('reset'), ctx);
   const bug = params.get('bug');
   if (bug)
     await agent.agents.update((_tx, doc) => {

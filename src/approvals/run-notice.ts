@@ -1,6 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { type Licks, LicksOutbox } from '../licks/licks.ts';
+import { scrubText } from '../secrets/scrub.ts';
 import type { SudoRun } from './record.ts';
 import { endLick, type LickHost, type RunFacts, startLick } from './run-licks.ts';
 import { frozenOf, goneOf } from './runnable.ts';
@@ -67,7 +68,8 @@ export const NOTICE_REASONS = {
   failed: "The notice couldn't be delivered.",
 } as const;
 
-export const unknownKey = (key: string): string => `A run notice has no ${key.slice(0, 64)} field.`;
+export const unknownKey = (key: string): string =>
+  key.length <= 64 ? `A run notice has no ${key} field.` : 'A run notice has an unknown field.';
 
 export const frozenNoticed = (name: string): string => `${name} is frozen, so nobody was told.`;
 
@@ -209,9 +211,13 @@ async function seen(host: NoticeHost, id: string, eventId: string, context: Cont
   return (events[`sudo-run|${id}`] ?? []).includes(eventId);
 }
 
+async function refusedNotice(reason: string): Promise<NoticeAnswer> {
+  return { delivered: false, reason: await scrubText(reason).catch(() => NOTICE_REASONS.failed) };
+}
+
 export async function deliverNotice(host: NoticeHost, raw: unknown): Promise<NoticeAnswer> {
   const notice = checkNotice(raw);
-  if (typeof notice === 'string') return { delivered: false, reason: notice };
+  if (typeof notice === 'string') return refusedNotice(notice);
   const licks = host.licks;
   if (!licks) return { delivered: false, reason: NOTICE_REASONS.licks };
   const agentId = notice.agentId.startsWith('cone:')
@@ -219,7 +225,7 @@ export async function deliverNotice(host: NoticeHost, raw: unknown): Promise<Not
     : notice.agentId;
   const state = () => host.agents.state();
   const frozen = frozenOf(state)(agentId);
-  if (frozen) return { delivered: false, reason: frozenNoticed(frozen) };
+  if (frozen) return refusedNotice(frozenNoticed(frozen));
   if (goneOf(state)(agentId)) return { delivered: false, reason: NOTICE_REASONS.gone };
   const eventId = `${notice.id}:${notice.phase}`;
   try {

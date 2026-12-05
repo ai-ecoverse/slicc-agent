@@ -1,9 +1,11 @@
 import type { Context } from '@earendil-works/chord/context';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, withCancel } from '@earendil-works/chord/context';
 import { type Harness, InboxDoc } from '@earendil-works/pi-durable';
 import type { Agents } from '../agents.ts';
+import { shownRules } from '../approvals/arguments.ts';
 import type { Approvals } from '../approvals/index.ts';
 import type { ApprovalPolicies } from '../approvals/policy.ts';
+import { type Floor, Projection } from '../secrets/projection.ts';
 import { scrubText } from '../secrets/scrub.ts';
 import type { GuestPrincipal } from '../serving.ts';
 import { createState, type State } from '../state.ts';
@@ -69,6 +71,7 @@ export interface Guests {
 }
 
 export interface GuestsOptions {
+  floor?: Floor;
   harness: Pick<Harness, 'commit' | 'abortSubmission' | 'watchDoc'>;
   agents: Pick<Agents, 'state' | 'conversation'>;
   approvals?: Pick<Approvals, 'state' | 'request' | 'withdrawSeat' | 'expire' | 'withdraw'>;
@@ -302,12 +305,44 @@ function openedSeats(
   return harness.commit(async (tx) => {
     await tx.doc(GuestReviewsDoc);
     const seats = (await tx.doc(GuestsDoc)).seats;
-    for (const record of Object.values(seats)) {
-      const rules = await sealedRules(record.alwaysTools ?? []);
-      if (rules) record.alwaysTools = rules;
-    }
     return Object.assign(Object.create(null), copy(seats));
   }, using);
+}
+
+async function loadSeats(harness: GuestsOptions['harness'], context: Context) {
+  const records = await openedSeats(harness, context);
+  const migration = withCancel(context);
+  void migrateRules(harness, records, migration.context).catch(() => undefined);
+  return { records, stopMigration: migration.cancel };
+}
+
+async function migrateRules(
+  harness: GuestsOptions['harness'],
+  records: Record<string, SeatRecord>,
+  context: Context
+) {
+  const changes = await Promise.all(
+    Object.values(records).map(async (record) => {
+      const before = record.alwaysTools ?? [];
+      const after = await sealedRules(before, context.abortSignal);
+      return after ? { seat: record.id, before, after } : null;
+    })
+  );
+  if (!changes.some(Boolean)) return;
+  await harness.commit(async (tx) => {
+    const doc = await tx.doc(GuestsDoc);
+    for (const change of changes)
+      if (change) {
+        const record = seatIn(doc.seats, change.seat);
+        if (record?.alwaysTools)
+          record.alwaysTools = record.alwaysTools.map((rule) => {
+            const at = change.before.findIndex(
+              (old) => !old.argumentsHash && JSON.stringify(old) === JSON.stringify(rule)
+            );
+            return at < 0 ? rule : (change.after[at] as typeof rule);
+          });
+      }
+  }, context);
 }
 
 const revokedAt = (record: SeatRecord, at: number) =>
@@ -318,12 +353,31 @@ const revokedAt = (record: SeatRecord, at: number) =>
     alwaysCaptures: [],
   });
 
+async function shownSeat(seat: GuestSeat, signal?: AbortSignal) {
+  return { ...seat, alwaysTools: await shownRules(seat.alwaysTools, signal) };
+}
+
+function guestPanel(floor: Floor | undefined, shown: () => GuestSeat[], context: Context) {
+  const seats = createState<GuestSeat[]>([]);
+  const panel = new Projection(
+    floor,
+    (rows: GuestSeat[], signal) => Promise.all(rows.map((seat) => shownSeat(seat, signal))),
+    (clean) => seats.replace(context, clean ?? [])
+  );
+  const recount = () => {
+    const rows = shown();
+    panel.set(rows);
+    if (rows.every((seat) => !seat.alwaysTools.length)) seats.replace(context, rows);
+  };
+  return { seats, panel, recount };
+}
+
 export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const { harness, agents } = options;
   const now = options.now ?? Date.now;
   const context = options.context ?? BACKGROUND_CONTEXT;
   const guestPolicy = () => options.policy?.current().guests ?? DEFAULT_GUEST_POLICY;
-  const records = await openedSeats(harness, context);
+  const { records, stopMigration } = await loadSeats(harness, context);
   const seatsWatch = await harness.watchDoc(GuestsDoc, context);
   if (!seatsWatch) throw new Error('guests document is missing');
   const reviewsWatch = await harness.watchDoc(GuestReviewsDoc, context);
@@ -333,7 +387,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const ended = new Set<(id: string) => void>();
   const gone = new Map<string, Promise<void>>();
   const shown = () => shownSeats(records, links, now(), pendingIn(options.approvals, reviews));
-  const seats = createState<GuestSeat[]>(shown());
+  const { seats, panel, recount } = guestPanel(options.floor, shown, context);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const locked = keyedLine();
   const cleanup = (record: SeatRecord, using: Context) =>
@@ -361,7 +415,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     const at = now();
     for (const record of Object.values(records))
       if (!liveSeat(record, at)) void end(record.id).catch(() => undefined);
-    seats.replace(context, shown());
+    recount();
     if (timer) clearTimeout(timer);
     timer = undefined;
     const next = Math.min(
@@ -385,7 +439,6 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
       const changed = change(doc.seats);
       return changed ? copy(changed) : undefined;
     }, context);
-  const recount = () => seats.replace(context, shown());
   const offPending = options.approvals?.state.subscribe(recount);
   const offReviews = reviews.subscribe(recount);
   reviewsWatch.start(async (call) => {
@@ -428,10 +481,10 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
         return copy(doc.seats);
       }, using);
       if (!kept) return { seat: null, error: 'That guest seat already exists.' };
-      for (const id of Object.keys(records)) delete records[id];
-      Object.assign(records, kept);
+      replaceSeats(records, kept);
       publish();
-      return { seat: shown().find((seat) => seat.id === record.id) as GuestSeat, error: null };
+      const [seat] = shownSeats({ [record.id]: record }, links, at, () => 0);
+      return { seat: seat as GuestSeat, error: null };
     },
     async revoke(id, using) {
       const at = now();
@@ -457,13 +510,13 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     current,
     joined(id) {
       links.set(id, (links.get(id) ?? 0) + 1);
-      seats.replace(context, shown());
+      recount();
       let left = false;
       return () => {
         if (left) return;
         left = true;
         links.set(id, (links.get(id) ?? 1) - 1);
-        seats.replace(context, shown());
+        recount();
       };
     },
     onEnd(listener) {
@@ -482,6 +535,8 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     },
     policy: guestPolicy,
     dispose() {
+      stopMigration();
+      panel.close();
       if (timer) clearTimeout(timer);
       offPending?.();
       offReviews();

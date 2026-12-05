@@ -101,6 +101,7 @@ export interface AgentRemote {
 }
 
 export interface RemoteHost {
+  displayEntries?: (records: readonly EntryRecord[]) => Promise<EntryRecord[]>;
   harness: Harness;
   conversation(agentId: string | null, context: Context): Promise<Conversation | undefined>;
   send(request: SendRequest, conversation: number, context: Context): Promise<SendResponse>;
@@ -404,10 +405,13 @@ async function attachWatch(
     cancel.cancel();
     throw error;
   }
-  const view = watch.value;
-  const transcript = new ConversationTranscript((query, limit, ctx) =>
-    conversation.entries(query, limit, undefined, ctx)
-  );
+  const display = async (view: ConversationView) =>
+    host.displayEntries ? { ...view, entries: await host.displayEntries(view.entries) } : view;
+  const view = await display(watch.value);
+  const transcript = new ConversationTranscript(async (query, limit, ctx) => {
+    const page = await conversation.entries(query, limit, undefined, ctx);
+    return host.displayEntries ? { ...page, items: await host.displayEntries(page.items) } : page;
+  });
   const open = (
     onView: (next: ConversationView, frame: Context) => Promise<void>,
     ended?: () => void
@@ -429,7 +433,7 @@ async function attachWatch(
     watch.start(async (call, frame) => {
       if (call.kind !== 'value') return;
       try {
-        await onView(call.value, frame);
+        await onView(await display(call.value), frame);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'the stream failed';
         stream.push([{ t: 'end', reason: 'error', message: clip(message, 1000) }]);
@@ -587,7 +591,7 @@ export function createRemote(
     async history(request, context) {
       const conversation = await host.conversation(request.agentId, context);
       if (!conversation) return noAgent(request.agentId);
-      return historyOf(conversation, request, context);
+      return historyOf(conversation, request, context, host.displayEntries);
     },
     async next(id, waitMs, context) {
       const stream = streams.get(id);
