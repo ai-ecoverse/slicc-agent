@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT, withCancel } from '@earendil-works/chord/context';
+import { Watch } from '@earendil-works/chord/watch';
 import { SliccKernelEnv, startAgent } from '../../../src/index.ts';
 import {
   acceptWorkerMessage,
@@ -9,6 +10,7 @@ import {
   SEAT_REFUSED,
 } from '../../../src/page.ts';
 import { remoteControl } from '../../../src/remote/client.ts';
+import { replica } from '../../../src/serving.ts';
 import { createAgentModel } from '../../../src/spectrum/index.ts';
 import { openRawLink, partText } from '../../../src/testing.ts';
 import { fakeSealed } from '../fixtures/fake-vault.mjs';
@@ -19,6 +21,8 @@ globalThis.createAgentModel = createAgentModel;
 globalThis.BACKGROUND_CONTEXT = BACKGROUND_CONTEXT;
 globalThis.withCancel = withCancel;
 globalThis.remoteControl = remoteControl;
+globalThis.ChordWatch = Watch;
+globalThis.vaultReplica = replica;
 globalThis.connectAgent = connectAgent;
 globalThis.connectGuest = connectGuest;
 globalThis.SEAT_REFUSED = SEAT_REFUSED;

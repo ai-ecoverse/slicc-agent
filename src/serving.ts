@@ -277,8 +277,10 @@ const lacking = (handle: Remote, name: string): Error | undefined => {
     : otherService(serviceOf(made));
 };
 
+export type LiveState<T> = State<T> & { readonly live: boolean };
+
 export interface Replica<T> {
-  readonly state: State<T>;
+  readonly state: LiveState<T>;
   stop(): void;
 }
 
@@ -288,6 +290,7 @@ export function replica<T extends object>(
 ): Replica<T> {
   const local: MutableState<T> = createState(member.value);
   let stopped = false;
+  let live = false;
   let watch: WatchHandle<T> | undefined;
   member.watch(context).then(
     (made) => {
@@ -296,15 +299,24 @@ export function replica<T extends object>(
         void made.stop();
         return;
       }
+      local.replace(context, made.value);
+      live = true;
       made.start(async (call, using) => {
+        live = call.kind === 'value';
         if (call.kind === 'value') local.replace(using, call.value);
+      });
+      void made.closed.then(() => {
+        live = false;
       });
     },
     () => undefined
   );
-  const view: State<T> = {
+  const view: LiveState<T> = {
     get value() {
       return local.value;
+    },
+    get live() {
+      return live && !stopped;
     },
     subscribe: (listener) => local.subscribe(listener),
   };

@@ -1022,3 +1022,152 @@ test('a value sealed after a failure was shown never reaches a device once the v
   assert.ok(result.cut > 0 && result.after.length > 0);
   for (const text of result.after) assert.ok(!text.includes('RESEAL-VALUE'), text.slice(0, 300));
 });
+
+const collectHelpers = () => {
+  window.collect = (service, text) => {
+    const ctx = BACKGROUND_CONTEXT;
+    const request = { agentId: null, text, whenBusy: 'followUp', thinking: false };
+    const opened = service.prompt(request, ctx);
+    const ready = opened.then(async (open) => {
+      const merged = { events: [], done: false, held: {} };
+      for (let i = 0; i < 100 && !merged.events.some((e) => e.t === 'end'); i++) {
+        const batch = await service.next(open.stream, 500, ctx);
+        for (const [at, event] of Object.entries(batch.held ?? {}))
+          merged.held[merged.events.length + Number(at)] = event;
+        merged.events.push(...batch.events);
+        if (batch.vault) {
+          if (merged.vault && JSON.stringify(merged.vault) !== JSON.stringify(batch.vault))
+            throw new Error('the vault moved while the batches were read');
+          merged.vault = batch.vault;
+        }
+        merged.done = batch.done;
+        if (batch.done) break;
+      }
+      return merged;
+    });
+    let given = false;
+    const remote = {
+      prompt: () => opened,
+      async next() {
+        if (given) return { events: [], done: true };
+        given = true;
+        return ready;
+      },
+      close: async (stream) => service.close(stream, ctx),
+    };
+    return { opened, ready, remote };
+  };
+  window.readOne = async (connection) => {
+    const prompted = await remoteControl(connection).prompt({ text: 'unused' });
+    const iterator = prompted.events[Symbol.asyncIterator]();
+    const first = (await iterator.next()).value;
+    return {
+      first,
+      rest: async () => {
+        const rest = [];
+        for (let next = await iterator.next(); !next.done; next = await iterator.next())
+          rest.push(next.value);
+        return rest;
+      },
+    };
+  };
+};
+
+async function openCollecting(t, steps, hold = null) {
+  const page = await open(t, steps, hold);
+  await page.evaluate(collectHelpers);
+  return page;
+}
+
+const heldRun = ['run:start', 'error:held', 'error:held', 'run:end:error', 'end'];
+
+test('failure texts a page still holds for a slow reader are not handed out once the vault version has moved', async (t) => {
+  const late = 'LATE-BUFFER-1';
+  const page = await openCollecting(t, [step({ error: `Refused ${late}` })]);
+  const result = await staged(
+    page,
+    'a seal while a page holds events',
+    async ({ sealed }) => {
+      const { local, owner, vault, until } = f;
+      const run = window.collect(local.remote, 'Go.');
+      const merged = await run.ready;
+      const read = await window.readOne({ remote: run.remote, vault: local.vault });
+      const version = local.vault.value.version;
+      vault.add(sealed);
+      vault.publish({ needed: true, version: vault.version });
+      await until(() => local.vault.value.version > version, 'the newer vault version');
+      const rest = await read.rest();
+      await owner.release();
+      return { stamped: Boolean(merged.vault), first: read.first, rest };
+    },
+    { sealed: later('BUFFER', late, 776) }
+  );
+  assert.equal(result.stamped, true);
+  clean([JSON.stringify(result.rest)], ['LATE-BUFFER']);
+  assert.deepEqual(result.first, { t: 'user', id: result.first.id, text: 'Go.', delivered: 'run' });
+  assert.deepEqual(shapeOf(result.rest), heldRun);
+  assert.deepEqual(result.rest.at(-1), { t: 'end', reason: 'error', message: HELD });
+});
+
+test('a page hands out the held form of a buffered failure text while its vault replica is absent, failed or closed, and the text once it is live again', async (t) => {
+  const steps = [1, 2, 3, 4].map((n) => step({ error: `Refused ${MARKERS.turn} ${n}` }));
+  const page = await openCollecting(t, steps);
+  const result = await staged(page, 'buffered texts without a live vault', async () => {
+    const { local, owner, until } = f;
+    const ctx = BACKGROUND_CONTEXT;
+    const value = (v) => ({ kind: 'value', value: v, ops: [['r', v]], retired: false });
+    const collected = async (text) => {
+      const run = window.collect(local.remote, text);
+      await run.ready;
+      return run;
+    };
+    const one = await collected('One.');
+    const bare = await window.readOne({ remote: one.remote });
+    const out = { bare: [bare.first, ...(await bare.rest())] };
+    let watch;
+    const member = {
+      value: local.vault.value,
+      watch: async () => {
+        watch = new ChordWatch(
+          local.vault.value,
+          () => undefined,
+          () => undefined
+        );
+        return watch;
+      },
+    };
+    const shown = vaultReplica(member, ctx).state;
+    await until(() => shown.live, 'the live replica');
+    const two = await collected('Two.');
+    const failing = await window.readOne({ remote: two.remote, vault: shown });
+    watch.fail(new Error('the binding was lost'), ctx);
+    await until(() => !shown.live, 'the failed replica');
+    out.failed = [failing.first, ...(await failing.rest())];
+    const three = await collected('Three.');
+    watch.advance(value(local.vault.value), ctx);
+    await until(() => shown.live, 'the recovered replica');
+    const recovered = await window.readOne({ remote: three.remote, vault: shown });
+    out.recovered = [recovered.first, ...(await recovered.rest())];
+    const four = await collected('Four.');
+    const closing = await window.readOne({ remote: four.remote, vault: local.vault });
+    await local.close();
+    out.closed = [closing.first, ...(await closing.rest())];
+    await owner.release();
+    return out;
+  });
+  for (const name of ['bare', 'failed', 'closed']) {
+    const seen = result[name];
+    clean([JSON.stringify(seen)]);
+    assert.equal(seen[0].t, 'user', name);
+    assert.deepEqual(shapeOf(seen.slice(1)), heldRun, name);
+  }
+  const refused = `Refused ${ph('turn')} 3`;
+  assert.deepEqual(shapeOf(result.recovered.slice(1)), [
+    'run:start',
+    `error:${refused}`,
+    `error:${refused}`,
+    'run:end:error',
+    'end',
+  ]);
+  assert.deepEqual(result.recovered.at(-1), { t: 'end', reason: 'error', message: refused });
+});
