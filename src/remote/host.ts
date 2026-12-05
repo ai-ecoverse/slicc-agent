@@ -82,6 +82,8 @@ async function noAgent(
 export interface RemoteBatch {
   events: RemoteEvent[];
   done: boolean;
+  vault?: { version: number; needed: boolean };
+  held?: Record<string, RemoteEvent>;
 }
 
 export interface AgentRemote {
@@ -170,6 +172,15 @@ function filled<T>(event: T, epoch: number | undefined): T {
   const fields = Object.entries(event as object).map(([key, value]) => [
     key,
     value instanceof Pending ? shown(value) : value,
+  ]);
+  return Object.fromEntries(fields) as T;
+}
+
+function heldOf<T>(event: T): T | undefined {
+  if (!slotsOf(event).some((slot) => slot.epoch !== undefined)) return undefined;
+  const fields = Object.entries(event as object).map(([key, value]) => [
+    key,
+    value instanceof Pending && value.epoch !== undefined ? value.shape(HELD_ERROR) : value,
   ]);
   return Object.fromEntries(fields) as T;
 }
@@ -282,12 +293,16 @@ export class Stream<T = RemoteEvent> {
     return !this.#held.has(first);
   }
 
-  take(): T[] {
+  take(): { events: T[]; held: Record<string, T> } {
     const at = this.queue.findIndex((event) => this.#held.has(event));
     const epoch = this.#slots?.epoch?.();
-    return this.queue
-      .splice(0, at < 0 ? this.queue.length : at)
-      .map((event) => filled(event, epoch));
+    const held: Record<string, T> = {};
+    const events = this.queue.splice(0, at < 0 ? this.queue.length : at).map((event, i) => {
+      const masked = heldOf(event);
+      if (masked) held[i] = masked;
+      return filled(event, epoch);
+    });
+    return { events, held };
   }
 
   async finish(): Promise<void> {
@@ -785,10 +800,12 @@ export function createRemote(
       stream.touched = now();
       await stream.wait(Math.max(0, Math.min(waitMs, 30000)), context.abortSignal);
       context.abortSignal?.throwIfAborted();
-      const events = stream.take();
+      const { events, held } = stream.take();
       const done = stream.done && stream.queue.length === 0;
       if (done) streams.delete(id);
-      return { events, done };
+      const vault = host.vault?.value;
+      if (!vault || !Object.keys(held).length) return { events, done };
+      return { events, done, vault: { version: vault.version, needed: vault.needed }, held };
     },
     async close(id) {
       const stream = streams.get(id);

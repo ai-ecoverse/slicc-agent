@@ -3,6 +3,7 @@ import type { ApprovalDecision } from '../approvals/record.ts';
 import type { SendAttachment } from '../attachments.ts';
 import type { AgentConnection } from '../client.ts';
 import { NO_APPROVALS, VIEW_ONLY } from '../readonly.ts';
+import type { VaultState } from '../secrets/vault.ts';
 import type {
   AgentsSummary,
   Delivered,
@@ -13,7 +14,7 @@ import type {
 import type { State } from '../state.ts';
 import { type LinkApproval, pendingApprovals } from './approvals.ts';
 import type { RemoteEvent } from './events.ts';
-import type { AgentRemote, RemoteOpened } from './host.ts';
+import type { AgentRemote, RemoteBatch, RemoteOpened } from './host.ts';
 import { conesOf, narrowInventory, type RemoteCones } from './inventory.ts';
 
 export type { LinkApproval } from './approvals.ts';
@@ -70,10 +71,25 @@ function opened(result: RemoteOpened): Extract<RemoteOpened, { ok: true }> {
   return result;
 }
 
-function events(remote: AgentRemote, stream: string): AsyncIterable<RemoteEvent> {
+type Replica = { readonly value: VaultState; readonly live?: boolean };
+
+function current(stamp: NonNullable<RemoteBatch['vault']>, replica: Replica | undefined): boolean {
+  return (
+    replica?.live === true &&
+    replica.value.version === stamp.version &&
+    replica.value.needed === stamp.needed
+  );
+}
+
+function events(
+  remote: AgentRemote,
+  stream: string,
+  vault: Replica | undefined
+): AsyncIterable<RemoteEvent> {
   return {
     [Symbol.asyncIterator]() {
-      let buffer: RemoteEvent[] = [];
+      let batch: RemoteBatch = { events: [], done: false };
+      let at = 0;
       let done = false;
       let closed = false;
       const close = async () => {
@@ -83,13 +99,16 @@ function events(remote: AgentRemote, stream: string): AsyncIterable<RemoteEvent>
       };
       return {
         async next(): Promise<IteratorResult<RemoteEvent>> {
-          while (!buffer.length && !done && !closed) {
-            const batch = await remote.next(stream, POLL_MS, BACKGROUND_CONTEXT);
-            buffer = batch.events;
+          while (at >= batch.events.length && !done && !closed) {
+            batch = await remote.next(stream, POLL_MS, BACKGROUND_CONTEXT);
+            at = 0;
             done = batch.done;
           }
-          const value = buffer.shift();
-          if (value) return { value, done: false };
+          const value = batch.events[at];
+          const held = batch.held?.[at];
+          at += 1;
+          const stale = held && batch.vault && !current(batch.vault, vault);
+          if (value) return { value: stale ? held : value, done: false };
           await close();
           return { value: undefined, done: true };
         },
@@ -186,7 +205,7 @@ function following<T>(
 
 export function remoteControl(
   connection: Pick<AgentConnection, 'remote'> &
-    Pick<Partial<AgentConnection>, 'inventory' | 'approvals' | 'agents' | 'readOnly'>,
+    Pick<Partial<AgentConnection>, 'inventory' | 'approvals' | 'agents' | 'readOnly' | 'vault'>,
   options: RemoteOptions = {}
 ): RemoteControl {
   const remote = connection.remote;
@@ -208,7 +227,7 @@ export function remoteControl(
       const result = opened(await service.prompt(request, BACKGROUND_CONTEXT));
       return {
         delivered: result.delivered as Delivered,
-        events: events(service, result.stream),
+        events: events(service, result.stream, connection.vault),
       };
     },
     async watch({ since = null, thinking = false, busy = false } = {}) {
@@ -220,7 +239,7 @@ export function remoteControl(
         ...(result.gap ? { gap: true as const } : {}),
         ...(typeof result.busy === 'boolean' ? { busy: result.busy } : {}),
         history: result.history ?? null,
-        events: events(service, result.stream),
+        events: events(service, result.stream, connection.vault),
       };
     },
     async history({ before, limit, thinking = false }) {
