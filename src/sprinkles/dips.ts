@@ -26,6 +26,7 @@ export interface DipPayload {
 const DIP_ID = /^dip:([^/]+)\/e([1-9][0-9]{0,14})\/(0|[1-9][0-9]{0,3})$/;
 const OPENS = /^(?:[ \t]*(?:>|(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t])))*[ \t]*(`{3,}|~{3,})(.*)$/;
 const CLOSES = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$/;
+const STOPPED = new Set(['aborted', 'error']);
 
 export function dipRef(id: string): DipRef | undefined {
   const match = DIP_ID.exec(id);
@@ -37,14 +38,19 @@ export function dipId(ref: DipRef): string {
   return `dip:${ref.agentId}/e${ref.entry}/${ref.index}`;
 }
 
-export function shtmlBlocks(text: string): string[] {
-  const blocks: string[] = [];
+export interface ShtmlBlock {
+  html: string;
+  closed: boolean;
+}
+
+export function shtmlBlocks(text: string): ShtmlBlock[] {
+  const blocks: ShtmlBlock[] = [];
   let open: { fence: string; shtml: boolean; lines: string[] } | undefined;
   for (const line of text.split(/\r?\n/)) {
     if (open) {
       const [, fence = ''] = CLOSES.exec(line) ?? [];
       if (fence[0] === open.fence[0] && fence.length >= open.fence.length) {
-        if (open.shtml) blocks.push(open.lines.join('\n'));
+        if (open.shtml) blocks.push({ html: open.lines.join('\n'), closed: true });
         open = undefined;
       } else open.lines.push(line);
       continue;
@@ -53,7 +59,7 @@ export function shtmlBlocks(text: string): string[] {
     if (fence && !(fence[0] === '`' && info.includes('`')))
       open = { fence, shtml: info.trim().split(/[ \t]/)[0] === 'shtml', lines: [] };
   }
-  if (open?.shtml) blocks.push(open.lines.join('\n'));
+  if (open?.shtml) blocks.push({ html: open.lines.join('\n'), closed: false });
   return blocks;
 }
 
@@ -114,7 +120,10 @@ export function dipBridge(options: DipBridgeOptions) {
     if (!entry || !model || Number(entry.id) !== ref.entry) return undefined;
     const said =
       entry.kind === 'pi.assistant' || (entry.kind === 'slicc.v6' && model.role === 'assistant');
-    return said ? textsOf(model.content).flatMap(shtmlBlocks)[ref.index] : undefined;
+    if (!said || STOPPED.has(String((model as { stopReason?: unknown }).stopReason)))
+      return undefined;
+    const block = textsOf(model.content).flatMap(shtmlBlocks)[ref.index];
+    return block?.closed ? block.html : undefined;
   };
   return {
     async send(ref: DipRef, payload: DipPayload, using: Context): Promise<{ delivered: boolean }> {

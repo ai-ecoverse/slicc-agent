@@ -24,7 +24,7 @@ Which one should I deploy?
 ````
 
 - Write an HTML fragment, not a whole page. An optional `<title>` names its licks.
-- A message can hold several dips, and each is its own card. A dip shows once its message is finished; while you stream, it's code. A chat that can't show dips shows the code too, so say in a sentence what the card is for.
+- A message can hold several dips, and each is its own card. A dip shows once its message is finished and its fence is closed; while you stream, in a reply that was stopped or failed, or without a closing fence, it's code. A chat that can't show dips shows the code too, so say in a sentence what the card is for.
 - The card is re-drawn from your message when the transcript reloads. To change it, answer with a new dip.
 
 ## The bridge
