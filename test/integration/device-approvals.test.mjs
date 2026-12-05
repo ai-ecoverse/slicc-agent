@@ -9,7 +9,7 @@ after(() => chrome.close());
 const seed = { name: 'B2', value: `SEEDED-'VALUE-1`, placeholder: proxyId(720) };
 const ROOT = '/.slicc/test-b2';
 const ctx = () => {
-  window.startB2 = async ({ seed, hold, legacy, mode, query }) => {
+  window.startB2 = async ({ seed, hold, refuse, legacy, mode, query }) => {
     await import('/dist-test/page.js');
     const { bootKernel } = await import('/kernel.js');
     const { fakeVault } = await import('/dist-test/scrub-receipts.js');
@@ -27,6 +27,7 @@ const ctx = () => {
     }
     const vault = fakeVault([seed]);
     if (hold) vault.holdReplies(hold);
+    if (refuse) vault.fail('redact', 'EACCES', 'vault locked during migration', refuse);
     const params = new URLSearchParams(query);
     params.set('novault', '');
     if (mode) {
@@ -188,7 +189,56 @@ test('restart publishes no approval detail or replay until scrubbed, and a pendi
   assert.deepEqual(stored.detail, shown.detail);
 });
 
-test('a live approval stays private while its display is held or refused, and returns after a new vault version', async (t) => {
+test('a refused restart migration retries before releasing legacy and subsequent scoop reviews', async (t) => {
+  const legacy = item(
+    'apr-refused',
+    'guest-message',
+    { text: 'Legacy retry ' + seed.value, attachments: [] },
+    { tier: 'scoop:missing' }
+  );
+  const page = await open(t, {
+    hold: 'Legacy retry',
+    refuse: 'Legacy retry',
+    query: [['persist', ROOT]],
+    legacy: [
+      ['directory', ROOT],
+      ['approval', JSON.stringify(legacy)],
+    ],
+  });
+  const result = await staged(
+    page,
+    'the retried migration',
+    async (draft) => {
+      const { local, viewer, vault, owner, history, until, call } = b;
+      const events = history([local.approvals, viewer.approvals]);
+      await until(
+        () => vault.errors.some((e) => e.code === 'EACCES') && vault.heldReplies,
+        'the refusal and held retry'
+      );
+      const held = (await call('items')).find((i) => i.id === draft.id).state;
+      vault.releaseReplies();
+      await call('reply', {
+        approve: { ...draft, id: 'apr-next', detail: { ...draft.detail, text: 'New review' } },
+      });
+      await until(
+        () =>
+          [local, viewer].every((c) =>
+            [draft.id, 'apr-next'].every((id) =>
+              c.approvals.value.some((i) => i.id === id && i.state === 'rejected')
+            )
+          ),
+        'both scoop reviews to finish'
+      );
+      await owner.release();
+      return { held, events };
+    },
+    legacy
+  );
+  clean(result.events);
+  assert.equal(result.held, 'pending');
+});
+
+test('a live approval stays private until scrubbed and keeps its membership across vault holds, refusals and retries', async (t) => {
   const marker = 'B2-live-requester';
   const page = await open(t, { hold: marker });
   const draft = item(
@@ -213,42 +263,121 @@ test('a live approval stays private while its display is held or refused, and re
       vault.releaseReplies();
       await until(() => states.every(row), 'live approval on both devices');
       const ready = states.map((state) => row(state).requester.name);
+      const batched = vault.log.some(
+        (op) =>
+          op.op === 'redact' &&
+          op.texts.includes('Review') &&
+          op.texts.includes(draft.requester.name)
+      );
+      const membership = [];
+      let fresh = false;
       if (!early.some(Boolean)) {
-        const bump = (n) => {
-          vault.add({
-            kind: 'secret',
-            name: 'EXTRA' + n,
-            value: 'SEEDED-EXTRA-' + n,
-            placeholder: 'fnox_proxy_' + String(n).padStart(24, '0'),
-          });
-          vault.publish({ needed: true, version: vault.version });
-        };
+        for (const state of states)
+          state.subscribe((items) => membership.push(items.some((item) => item.id === draft.id)));
+        const placeholder = 'fnox_proxy_' + String(1).padStart(24, '0');
+        vault.holdReplies(marker);
         vault.fail('redact', 'EINVAL', 'declined live requester', marker);
-        bump(1);
+        vault.add({ kind: 'secret', name: 'EXTRA', value: marker, placeholder });
+        vault.publish({ needed: true, version: vault.version });
         await until(
           () =>
             vault.errors.some((e) => e.message === 'declined live requester') &&
-            states.every((state) => !row(state)),
-          'the refused projection to clear'
+            (vault.heldReplies || membership.includes(false)),
+          'the refused render'
         );
-        bump(2);
-        await until(() => states.every(row), 'the recovered projection');
+        vault.releaseReplies();
+        if (!membership.includes(false)) {
+          await until(
+            () => states.every((state) => row(state)?.requester.name.startsWith(placeholder)),
+            'the replacement after retry'
+          );
+          fresh = true;
+        }
       }
       await owner.release();
-      return { early, ready, events };
+      return { early, ready, events, membership, fresh, batched };
     },
     { draft, marker }
   );
   assert.ok(result.early.every((row) => !row));
   clean(result.events);
+  assert.ok(
+    result.membership.length && result.membership.every(Boolean),
+    'a pending approval never disappears'
+  );
+  assert.equal(result.fresh, true);
+  assert.equal(result.batched, true);
   assert.deepEqual(result.ready, Array(2).fill(`${marker} ${seed.placeholder}`));
+});
+
+test('a guest proposal and a review being filed wait for unlock before asking the vault to scrub either message', async (t) => {
+  const page = await open(t, { hold: 'Locked message' });
+  const result = await staged(
+    page,
+    'review while locked',
+    async (value) => {
+      const { local, viewer, call, vault, owner, until, history } = b;
+      const events = history([local.approvals, viewer.approvals]);
+      const seat = {
+        id: 'locked-seat',
+        label: 'Guest',
+        agentId: 'cone',
+        expiresAt: null,
+        gates: { messages: 'user', tools: 'user' },
+      };
+      await local.control.guestOpen(seat, BACKGROUND_CONTEXT);
+      const guest = await connectGuest(
+        await owner.port({ guest: { id: seat.id, label: seat.label } })
+      );
+      vault.welcome({ scrub: vault.pair, locked: true });
+      await until(() => local.vault.value.locked === 'passkey', 'the passkey hold');
+      const submitted = guest.propose({ text: 'Locked message A ' + value, requestId: 'first' });
+      const filed = call('reply', {
+        approve: {
+          id: 'apr-locked',
+          kind: 'guest-message',
+          agentId: 'cone',
+          tier: 'user',
+          requester: { kind: 'guest', name: 'Guest' },
+          detail: { text: 'Locked message B ' + value, attachments: [] },
+        },
+      });
+      await guest.propose({ text: '', requestId: 'barrier' });
+      await call('items');
+      const early = vault.log.filter(
+        (op) =>
+          op.op === 'redact' && op.texts.some((text) => String(text).includes('Locked message'))
+      ).length;
+      vault.welcome({ scrub: vault.pair, locked: false });
+      await until(() => vault.heldReplies, 'the admitted message');
+      vault.releaseReplies();
+      const proposal = await submitted;
+      await filed;
+      await until(
+        () => viewer.approvals.value.filter((i) => i.kind === 'guest-message').length === 2,
+        'both reviewed messages'
+      );
+      const texts = local.approvals.value.map((i) => i.detail.text).sort();
+      await guest.close();
+      await owner.release();
+      return { early, proposal, texts, events };
+    },
+    seed.value
+  );
+  assert.equal(result.early, 0);
+  assert.equal(result.proposal.state, 'queued');
+  assert.deepEqual(result.texts, [
+    'Locked message A ' + seed.placeholder,
+    'Locked message B ' + seed.placeholder,
+  ]);
+  clean(result.events);
 });
 
 test('owner and guest Always listings scrub decoded argument names and values without exposing or changing the match hash', async (t) => {
   const raw = JSON.stringify({ [seed.value]: { v: seed.value } });
   const rule = {
     approval: 'a-rule',
-    tool: 'bash',
+    tool: 'remembered-tool-name',
     argumentsHash: 'private-match-hash',
     arguments: raw,
     by: 'owner',
@@ -259,6 +388,7 @@ test('owner and guest Always listings scrub decoded argument names and values wi
   const exact = {
     ...rule,
     approval: 'exact',
+    tool: 'bash',
     arguments: args,
     argumentsHash: createHash('sha256').update(args).digest('hex'),
   };
@@ -304,6 +434,29 @@ test('owner and guest Always listings scrub decoded argument names and values wi
       'the guest rule'
     );
     const guest = viewer.guests.value[0].alwaysTools;
+    const calls = () =>
+      vault.log.filter((op) => op.op === 'redact' && op.texts.includes('remembered-tool-name'))
+        .length;
+    const before = calls();
+    const connection = await connectGuest(
+      await owner.port({ guest: { id: 'seat-b2', label: 'Guest' } })
+    );
+    await until(() => viewer.guests.value[0]?.connected, 'the joined guest');
+    const recounted = calls() - before;
+    const present = [];
+    for (const state of [viewer.guests, local.guests])
+      state.subscribe((seats) => present.push(seats.some((seat) => seat.id === 'seat-b2')));
+    const placeholder = 'fnox_proxy_' + String(2).padStart(24, '0');
+    vault.holdReplies('remembered-tool-name');
+    vault.add({ kind: 'secret', name: 'TOOL', value: 'remembered-tool-name', placeholder });
+    vault.publish({ needed: true, version: vault.version });
+    await until(() => vault.heldReplies, 'the guest rule after the stamp change');
+    vault.releaseReplies();
+    await until(
+      () => viewer.guests.value[0]?.alwaysTools[0]?.tool === placeholder,
+      'the newly scrubbed rule'
+    );
+    await connection.close();
     await local.control.approvalPolicySet({ owner: { tools: 'user' } }, BACKGROUND_CONTEXT);
     await local.control.send(
       { text: 'Run the remembered call.', whenBusy: 'followUp', requestId: null, agentId: 'cone' },
@@ -323,11 +476,13 @@ test('owner and guest Always listings scrub decoded argument names and values wi
       'the exact private rule'
     );
     await owner.release();
-    return { early, rows, guest, events, outcome };
+    return { early, rows, guest, events, outcome, recounted, present };
   });
   assert.deepEqual(result.early, { done: false, local: [], viewer: [] });
   clean([...result.events, JSON.stringify(result.rows)]);
   assert.equal(result.outcome, 'matched');
+  assert.equal(result.recounted, 0, 'changing seat attendance did not redact an unchanged rule');
+  assert.ok(result.present.length && result.present.every(Boolean), 'the seat stayed listed');
   for (const r of [...result.rows, ...result.guest]) {
     assert.equal(r.argumentsHash, undefined);
     assert.deepEqual(
@@ -424,8 +579,27 @@ test('monitor scrubs argv before cutting the full command or narrowing it to a b
         'the narrowed process'
       );
       const short = viewer.monitor.value.processes.find((r) => r.pid === full.pid);
+      const copies = () =>
+        vault.log.filter((op) => op.op === 'redact' && op.texts.includes('MONITOR-ARG')).length;
+      const before = copies();
+      await k.spawn(['bash', '-c', 'sleep 100; true', 'SECOND-MONITOR-ROW'], {});
+      await until(
+        () => local.monitor.value.processes?.some((r) => r.command.includes('SECOND-MONITOR-ROW')),
+        'the new process'
+      );
+      const repeated = copies() - before;
+      const placeholder = 'fnox_proxy_' + String(3).padStart(24, '0');
+      vault.add({ kind: 'secret', name: 'PROCESS', value: 'MONITOR-ARG', placeholder });
+      vault.publish({ needed: true, version: vault.version });
+      await until(
+        () =>
+          local.monitor.value.processes
+            ?.find((r) => r.pid === full.pid)
+            ?.command.includes(placeholder),
+        'the re-rendered argv'
+      );
       await owner.release();
-      return { first, events, full, short };
+      return { first, events, full, short, repeated };
     },
     seed.value
   );
@@ -433,6 +607,7 @@ test('monitor scrubs argv before cutting the full command or narrowing it to a b
   clean(result.events);
   assert.ok(result.full.command.includes(seed.placeholder.slice(0, 10)));
   assert.equal(result.short.command, 'bash');
+  assert.equal(result.repeated, 0, 'a new process did not re-send unchanged argv');
 });
 
 test('a run notice scrubs its displayed source and paths while keeping duplicate detection on the original notice id', async (t) => {

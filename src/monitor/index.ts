@@ -14,6 +14,7 @@ import type {
 import { type AgentsState, live } from '../agents.ts';
 import { contextTokens } from '../context.ts';
 import type { Report, Reports } from '../reports.ts';
+import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
 import { scrubValues } from '../secrets/scrub.ts';
 import type {
@@ -636,10 +637,11 @@ export function createMonitor(options: MonitorOptions): Monitor {
   let sweep: unknown;
   type Snapshot = { feed: MonitorFeed; words: readonly (readonly string[])[] };
   let latest: Snapshot | undefined;
+  const cache = displayCache((words: Snapshot['words'], signal) => scrubValues(words, { signal }));
   const panel = new Projection(
     options.floor,
     async ({ feed, words }: Snapshot, signal) => {
-      const shown = await scrubValues(words, { signal });
+      const shown = await cache.read(words, signal);
       const programs = new Map<number, string>();
       const processes =
         feed.processes?.map((row, i) => {
@@ -653,7 +655,8 @@ export function createMonitor(options: MonitorOptions): Monitor {
     (next) => {
       state.replace(context, next?.owner ?? emptyFeed());
       viewState.replace(context, next?.view ?? emptyFeed());
-    }
+    },
+    cache.clear
   );
   const publish = (feed: MonitorFeed, words: Snapshot['words']) => {
     latest = { feed, words };

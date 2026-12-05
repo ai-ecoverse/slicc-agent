@@ -1,23 +1,27 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
-import { type ScrubOptions, scrubValues } from '../secrets/scrub.ts';
+import { type Collect, type ScrubOptions, scrubBatch } from '../secrets/scrub.ts';
 import { createState, type State } from '../state.ts';
-import { OMITTED, shownArguments, summaryOf } from './arguments.ts';
+import { argumentReader, OMITTED, summaryOf } from './arguments.ts';
 import type { Approval, ApprovalDraft } from './record.ts';
-import { commandOf, shownWords } from './words.ts';
+import { commandOf, wordReader } from './words.ts';
 
 type Filed = Approval | ApprovalDraft;
 
-export async function shownDetail(item: Filed, options: ScrubOptions): Promise<Approval['detail']> {
+function detailReader(collect: Collect, item: Filed): () => Approval['detail'] {
   if (item.kind === 'sudo') {
     const { rootOnly, ...detail } = item.detail;
-    const words = item.replay ?? { argv: [], rootOnly };
-    const shown = await shownWords(words, options);
-    const clean = await scrubValues(detail, options);
-    return {
-      ...clean,
-      ...(item.replay && !clean.validate ? { command: commandOf(shown) } : {}),
-      ...(shown.rootOnly ? { rootOnly: shown.rootOnly } : {}),
+    const words = wordReader(collect, item.replay ?? { argv: [], rootOnly });
+    const read = collect(detail);
+    return () => {
+      const shown = words();
+      const clean = read();
+      return {
+        ...clean,
+        ...(item.replay && !clean.validate ? { command: commandOf(shown) } : {}),
+        ...(shown.rootOnly ? { rootOnly: shown.rootOnly } : {}),
+      };
     };
   }
   if (
@@ -25,68 +29,78 @@ export async function shownDetail(item: Filed, options: ScrubOptions): Promise<A
     item.detail.arguments !== undefined
   ) {
     const { arguments: args, ...rest } = item.detail;
-    const display = await shownArguments(args, options);
-    const summary = display === OMITTED ? 'Arguments unavailable' : summaryOf(JSON.parse(display));
-    return { ...(await scrubValues(rest, options)), summary, arguments: display };
+    const read = collect(rest);
+    const argumentsOf = argumentReader(collect, args);
+    return () => {
+      const display = argumentsOf();
+      const summary =
+        display === OMITTED ? 'Arguments unavailable' : summaryOf(JSON.parse(display));
+      return { ...read(), summary, arguments: display };
+    };
   }
-  return scrubValues(item.detail, options);
+  return collect(item.detail);
 }
 
-async function shownItem(item: Approval, signal: AbortSignal): Promise<Approval> {
-  const detail = await shownDetail(item, { signal });
+export function shownDetail(item: Filed, options: ScrubOptions): Promise<Approval['detail']> {
+  return scrubBatch((collect) => detailReader(collect, item), options);
+}
+
+function itemReader(collect: Collect, item: Approval): () => Approval {
+  const detail = detailReader(collect, item);
   const { requester, reason, verdict, verdictError, device } = item;
-  const display = await scrubValues(
-    {
-      requester,
-      reason,
-      verdict,
-      verdictError,
-      device,
-      run: item.kind === 'sudo' ? item.run : undefined,
-    },
-    { signal, keys: true }
-  );
+  const readVerdict = collect(verdict, true);
+  const read = collect({
+    requester,
+    reason,
+    verdictError,
+    device,
+    run: item.kind === 'sudo' ? item.run : undefined,
+  });
   const { replay: _replay, ...rest } = item as Approval & { replay?: unknown };
-  return {
-    ...rest,
-    detail,
-    requester: display.requester,
-    ...(reason !== undefined ? { reason: display.reason } : {}),
-    ...(verdict ? { verdict: display.verdict } : {}),
-    ...(verdictError !== undefined ? { verdictError: display.verdictError } : {}),
-    ...(device !== undefined ? { device: display.device } : {}),
-    ...(display.run ? { run: display.run } : {}),
-  } as Approval;
+  return () => {
+    const display = read();
+    return {
+      ...rest,
+      detail: detail(),
+      requester: display.requester,
+      ...(reason !== undefined ? { reason: display.reason } : {}),
+      ...(verdict ? { verdict: readVerdict() } : {}),
+      ...(verdictError !== undefined ? { verdictError: display.verdictError } : {}),
+      ...(device !== undefined ? { device: display.device } : {}),
+      ...(display.run ? { run: display.run } : {}),
+    } as Approval;
+  };
 }
 
 export function approvalPanel(state: State<Approval[]>, floor?: Floor) {
   const owner = createState<Approval[]>([]);
   const view = createState<Approval[]>([]);
-  const cache = new Map<string, { key: string; item: Approval }>();
+  const cache = displayCache((items: readonly Approval[], signal) =>
+    scrubBatch(
+      (collect) => {
+        const readers = items.map((item) => itemReader(collect, item));
+        return () => readers.map((read) => read());
+      },
+      { signal }
+    )
+  );
   const projection = new Projection(
     floor,
-    async (items: readonly Approval[], signal) =>
-      Promise.all(
-        items.map(async (raw) => {
-          const key = JSON.stringify(raw);
-          const prior = cache.get(raw.id);
-          return prior?.key === key ? prior : { key, item: await shownItem(raw, signal) };
-        })
-      ),
-    (rows) => {
-      cache.clear();
-      for (const row of rows ?? []) cache.set(row.item.id, row);
-      const items = rows?.map((row) => row.item) ?? [];
-      owner.replace(BACKGROUND_CONTEXT, items);
-      view.replace(
-        BACKGROUND_CONTEXT,
-        items.map((item) => {
-          if (item.kind !== 'sudo' || !item.run) return item;
-          const { stdout: _stdout, stderr: _stderr, ...run } = item.run;
-          return { ...item, run };
-        })
-      );
-    }
+    cache.read,
+    {
+      retain: (items) => {
+        owner.replace(BACKGROUND_CONTEXT, items);
+        view.replace(
+          BACKGROUND_CONTEXT,
+          items.map((item) => {
+            if (item.kind !== 'sudo' || !item.run) return item;
+            const { stdout: _stdout, stderr: _stderr, ...run } = item.run;
+            return { ...item, run };
+          })
+        );
+      },
+    },
+    cache.clear
   );
   const off = state.subscribe((items) => projection.set(items));
   return {

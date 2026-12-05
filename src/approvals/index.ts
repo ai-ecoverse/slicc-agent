@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { WatchHandle } from '@earendil-works/chord/watch';
 import type { Conversation, ConversationView, Harness } from '@earendil-works/pi-durable';
 import type { Clock } from '../clock.ts';
-import { scrubHold } from '../secrets/scrub.ts';
+import { retryWhenReady, scrubHold } from '../secrets/scrub.ts';
 import { createState, type State } from '../state.ts';
 import { type ApprovalJudge, ASK_MIN_MS, JUDGE_RESTARTED, type Judgement } from './judge.ts';
 import { type ApprovalPolicies, alwaysFor } from './policy.ts';
@@ -391,6 +391,7 @@ function judgeRunner(run: {
 
 async function forFiling<T extends ApprovalDraft>(draft: T, using: Context): Promise<T> {
   if (draft.kind === 'sudo' && draft.replay) return draft;
+  await scrubHold().ready(using.abortSignal);
   return { ...draft, detail: await shownDetail(draft, { signal: using.abortSignal }) };
 }
 
@@ -402,25 +403,28 @@ async function migrate(
   signal: AbortSignal
 ): Promise<void> {
   if (!initial.length) return;
-  await scrubHold().ready(signal);
-  const details = await Promise.all(initial.map((item) => shownDetail(item, { signal })));
+  await retryWhenReady(async () => {
+    const details = await Promise.all(initial.map((item) => shownDetail(item, { signal })));
+    signal.throwIfAborted();
+    const replacements = new Map(
+      initial.flatMap((item, i) => {
+        const before = JSON.stringify(item.detail);
+        const detail = details[i] as Approval['detail'];
+        return JSON.stringify(detail) === before ? [] : [[item.id, { before, detail }] as const];
+      })
+    );
+    if (replacements.size)
+      await serial((doc) => {
+        signal.throwIfAborted();
+        for (const item of doc.items) {
+          const match = replacements.get(item.id);
+          if (match && JSON.stringify(item.detail) === match.before) item.detail = match.detail;
+        }
+      }, BACKGROUND_CONTEXT);
+  }, signal);
   signal.throwIfAborted();
-  const replacements = new Map(
-    initial.flatMap((item, i) => {
-      const before = JSON.stringify(item.detail);
-      const detail = details[i] as Approval['detail'];
-      return JSON.stringify(detail) === before ? [] : [[item.id, { before, detail }] as const];
-    })
-  );
-  if (replacements.size)
-    await serial((doc) => {
-      signal.throwIfAborted();
-      for (const item of doc.items) {
-        const match = replacements.get(item.id);
-        if (match && JSON.stringify(item.detail) === match.before) item.detail = match.detail;
-      }
-    }, BACKGROUND_CONTEXT);
-  for (const item of state.value) if (initial.some((old) => old.id === item.id)) toScoop(item);
+  const ids = new Set(initial.map((item) => item.id));
+  for (const item of state.value) if (ids.has(item.id)) toScoop(item);
 }
 
 function following(

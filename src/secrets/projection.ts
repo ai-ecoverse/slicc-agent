@@ -1,5 +1,5 @@
 import type { State } from '../state.ts';
-import { scrubHold, scrubText } from './scrub.ts';
+import { retryWhenReady, scrubHold, scrubText } from './scrub.ts';
 import type { VaultState } from './vault.ts';
 
 export const STALE = 'This view has changed. Select the item again.';
@@ -21,15 +21,20 @@ export class Projection<T, V> {
   #closed = false;
   readonly #off: () => void;
   readonly #render: (raw: T, signal: AbortSignal) => Promise<V>;
-  readonly #publish: (shown: V | null) => void;
+  readonly #publish: (shown: V) => void;
+  readonly #clear?: () => void;
 
   constructor(
     floor: Floor | undefined,
     render: (raw: T, signal: AbortSignal) => Promise<V>,
-    publish: (shown: V | null) => void
+    publish: ((shown: V | null) => void) | { retain: (shown: V) => void },
+    invalidate?: () => void
   ) {
     this.#render = render;
-    this.#publish = publish;
+    if (typeof publish === 'function') {
+      this.#publish = publish;
+      this.#clear = () => publish(null);
+    } else this.#publish = publish.retain;
     let stamp = '';
     this.#off =
       floor?.subscribe(({ version, needed }) => {
@@ -37,7 +42,8 @@ export class Projection<T, V> {
         if (next === stamp) return;
         stamp = next;
         this.#revision++;
-        this.#publish(null);
+        invalidate?.();
+        this.#clear?.();
         this.#start();
       }) ?? (() => undefined);
   }
@@ -59,13 +65,19 @@ export class Projection<T, V> {
     try {
       for (;;) {
         const revision = this.#revision;
-        try {
-          await scrubHold().ready(signal);
-          if (revision !== this.#revision) continue;
+        const render = async () => {
+          if (revision !== this.#revision || signal.aborted) return;
           const shown = await this.#render(this.#input as T, signal);
           if (!signal.aborted && revision === this.#revision) this.#publish(shown);
+        };
+        try {
+          if (!this.#clear) await retryWhenReady(render, signal);
+          else {
+            await scrubHold().ready(signal);
+            await render();
+          }
         } catch {
-          if (!signal.aborted && revision === this.#revision) this.#publish(null);
+          if (!signal.aborted && revision === this.#revision) this.#clear?.();
         }
         if (signal.aborted || revision === this.#revision) break;
       }

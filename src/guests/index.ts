@@ -5,8 +5,9 @@ import type { Agents } from '../agents.ts';
 import { shownRules } from '../approvals/arguments.ts';
 import type { Approvals } from '../approvals/index.ts';
 import type { ApprovalPolicies } from '../approvals/policy.ts';
+import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
-import { scrubText } from '../secrets/scrub.ts';
+import { scrubHold, scrubText } from '../secrets/scrub.ts';
 import type { GuestPrincipal } from '../serving.ts';
 import { createState, type State } from '../state.ts';
 import {
@@ -155,7 +156,11 @@ async function deliver(
 
 type Prepared = { text: string; requestId: string };
 
-async function prepare(record: SeatRecord, request: ProposeRequest): Promise<Prepared | Proposed> {
+async function prepare(
+  record: SeatRecord,
+  request: ProposeRequest,
+  signal?: AbortSignal
+): Promise<Prepared | Proposed> {
   const text = typeof request?.text === 'string' ? request.text.trim() : '';
   if (!text) return unanswered('empty');
   if (text.length > MAX_PROPOSAL) return unanswered('too-long');
@@ -165,7 +170,11 @@ async function prepare(record: SeatRecord, request: ProposeRequest): Promise<Pre
     request.requestId.length <= MAX_REQUEST
       ? request.requestId
       : crypto.randomUUID();
-  return { text: await scrubText(text), requestId: `${GUEST_REQUEST}${record.id}:${asked}` };
+  await scrubHold().ready(signal);
+  return {
+    text: await scrubText(text, { signal }),
+    requestId: `${GUEST_REQUEST}${record.id}:${asked}`,
+  };
 }
 
 async function place(
@@ -321,6 +330,7 @@ async function migrateRules(
   records: Record<string, SeatRecord>,
   context: Context
 ) {
+  await scrubHold().ready(context.abortSignal);
   const changes = await Promise.all(
     Object.values(records).map(async (record) => {
       const before = record.alwaysTools ?? [];
@@ -353,16 +363,25 @@ const revokedAt = (record: SeatRecord, at: number) =>
     alwaysCaptures: [],
   });
 
-async function shownSeat(seat: GuestSeat, signal?: AbortSignal) {
-  return { ...seat, alwaysTools: await shownRules(seat.alwaysTools, signal) };
-}
-
 function guestPanel(floor: Floor | undefined, shown: () => GuestSeat[], context: Context) {
   const seats = createState<GuestSeat[]>([]);
+  const cache = displayCache(shownRules);
   const panel = new Projection(
     floor,
-    (rows: GuestSeat[], signal) => Promise.all(rows.map((seat) => shownSeat(seat, signal))),
-    (clean) => seats.replace(context, clean ?? [])
+    async (rows: GuestSeat[], signal) => {
+      const rules = await cache.read(
+        rows.flatMap((seat) => seat.alwaysTools),
+        signal
+      );
+      let end = 0;
+      return rows.map((seat) => {
+        const start = end;
+        end += seat.alwaysTools.length;
+        return { ...seat, alwaysTools: rules.slice(start, end) };
+      });
+    },
+    { retain: (clean) => seats.replace(context, clean) },
+    cache.clear
   );
   const recount = () => {
     const rows = shown();
@@ -526,7 +545,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     async propose(guest, request, using) {
       const record = current(guest);
       if (!record) return unanswered('revoked');
-      const prepared = await prepare(record, request);
+      const prepared = await prepare(record, request, using.abortSignal);
       if ('state' in prepared) return prepared;
       return locked(record.id, async () => {
         const still = current(guest);

@@ -1,19 +1,21 @@
 import type { ConversationView, EntryRecord } from '@earendil-works/pi-durable';
-import { formatLick, parseLick } from '../licks/lick.ts';
+import { formatLick, type Lick, parseLick } from '../licks/lick.ts';
 import type { Floor } from './projection.ts';
 import { scrubHold, scrubText, scrubValues } from './scrub.ts';
 
 type Message = { content?: unknown };
 type Item = { content?: unknown; entry?: EntryRecord };
 
-type ReadText = (text: string, lick: boolean) => string;
+type ReadText = (text: string, lick?: Lick) => string;
 const hidden = () => '';
 
 function content(value: unknown, marker: boolean, read: ReadText): unknown {
-  const text = (value: string) =>
-    marker || (value.startsWith('<lick ') && value.includes('channel="sudo-run"'))
-      ? read(value, !marker)
-      : value;
+  const text = (value: string) => {
+    if (marker) return read(value);
+    if (!value.startsWith('<lick ') || !value.includes('channel="sudo-run"')) return value;
+    const lick = parseLick(value);
+    return lick?.channel === 'sudo-run' ? read(value, lick) : value;
+  };
   if (typeof value === 'string') return text(value);
   if (!Array.isArray(value)) return value;
   let changed = false;
@@ -40,14 +42,12 @@ function record(raw: EntryRecord, read: ReadText): EntryRecord {
   return changed ? ({ ...raw, model } as unknown as EntryRecord) : raw;
 }
 
-async function shown(text: string, lick: boolean, signal: AbortSignal): Promise<string> {
+async function shown(text: string, lick: Lick | undefined, signal: AbortSignal): Promise<string> {
   await scrubHold().ready(signal);
   if (!lick) return scrubText(text, { signal });
-  const parsed = parseLick(text);
-  if (parsed?.channel !== 'sudo-run') return '';
-  const { source, title, text: line, body, summary, report } = parsed;
+  const { source, title, text: line, body, summary, report } = lick;
   const safe = await scrubValues({ source, title, text: line, body, summary, report }, { signal });
-  return formatLick({ ...parsed, ...safe });
+  return formatLick({ ...lick, ...safe });
 }
 
 export function deviceText(floor: Floor | undefined, refresh: () => void) {

@@ -1,5 +1,11 @@
 import type { ShownAlwaysTool } from '../guests/seats.ts';
-import { KEY_COLLISION, type ScrubOptions, scrubText, scrubValues } from '../secrets/scrub.ts';
+import {
+  type Collect,
+  KEY_COLLISION,
+  type ScrubOptions,
+  scrubBatch,
+  scrubValues,
+} from '../secrets/scrub.ts';
 
 export function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -27,30 +33,42 @@ export function summaryOf(args: Record<string, unknown>): string {
   return text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_LENGTH - 1)}…` : text;
 }
 
-export async function shownArguments(text: string, options?: ScrubOptions): Promise<string> {
+export function argumentReader(collect: Collect, text: string): () => string {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return OMITTED;
+    return () => OMITTED;
   }
-  try {
-    return canonical(await scrubValues(parsed, { ...options, keys: true }));
-  } catch (error) {
-    if (error instanceof Error && error.message === KEY_COLLISION) return OMITTED;
-    throw error;
-  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return () => OMITTED;
+  const read = collect(parsed, true);
+  return () => {
+    try {
+      return canonical(read());
+    } catch (error) {
+      if (error instanceof Error && error.message === KEY_COLLISION) return OMITTED;
+      throw error;
+    }
+  };
+}
+
+export function shownArguments(text: string, options?: ScrubOptions): Promise<string> {
+  return scrubBatch((collect) => argumentReader(collect, text), options);
 }
 
 export async function shownRules(
   rules: readonly ShownAlwaysTool[],
   signal?: AbortSignal
 ): Promise<ShownAlwaysTool[]> {
-  return Promise.all(
-    rules.map(async (rule) => ({
-      ...rule,
-      tool: await scrubText(rule.tool, { signal }),
-      arguments: await shownArguments(rule.arguments, { signal }),
-    }))
+  return scrubBatch(
+    (collect) => {
+      const readers = rules.map((rule) => {
+        const tool = collect(rule.tool);
+        const args = argumentReader(collect, rule.arguments);
+        return () => ({ ...rule, tool: tool(), arguments: args() });
+      });
+      return () => readers.map((read) => read());
+    },
+    { signal }
   );
 }

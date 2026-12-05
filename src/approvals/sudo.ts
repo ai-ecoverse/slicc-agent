@@ -295,18 +295,24 @@ const keyOf = (request: unknown): string | null => {
 
 export function ownedSudo(sudo: AgentSudo): AgentSudo & { release(): void } {
   const mine = new Map<string, string | null>();
-  const forget = () => {
-    for (const item of sudo.approvals.value) if (item.state !== 'pending') mine.delete(item.id);
-  };
+  const off = sudo.approvals.subscribe((items) => {
+    if (!mine.size) return;
+    const pending = new Set(
+      items.filter((item) => item.state === 'pending').map((item) => item.id)
+    );
+    for (const id of mine.keys()) if (!pending.has(id)) mine.delete(id);
+  });
   const filed = (id: string): string | undefined =>
     mine.has(id) ? id : [...mine].find(([, key]) => key === id)?.[0];
   return {
     approvals: sudo.approvals,
     capture: (request, where, context) => sudo.capture(request, where, context),
     async request(request, where, context) {
-      forget();
       const asked = await sudo.request(request, where, context);
-      if (asked.id) mine.set(asked.id, keyOf(request));
+      if (asked.id) {
+        const row = sudo.approvals.value.find((item) => item.id === asked.id);
+        if (!row || row.state === 'pending') mine.set(asked.id, keyOf(request));
+      }
       return asked;
     },
     async withdraw(id, reason, context) {
@@ -317,7 +323,7 @@ export function ownedSudo(sudo: AgentSudo): AgentSudo & { release(): void } {
       await sudo.withdraw(found, reason, context);
     },
     release() {
-      forget();
+      off();
       for (const id of mine.keys())
         void sudo.withdraw(id, REASONS.disconnected, BACKGROUND_CONTEXT).catch(() => undefined);
       mine.clear();
