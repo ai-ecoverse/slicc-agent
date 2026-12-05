@@ -119,9 +119,13 @@ export function scrubValues<T>(value: T, options: ValuesOptions = {}): Promise<T
 }
 
 export async function scrubItems<T extends { type: string; text?: string }>(
-  items: readonly T[]
+  items: readonly T[],
+  options?: ScrubOptions
 ): Promise<T[]> {
-  const scrubbed = await scrubTexts(items.map((item) => item.text ?? ''));
+  const scrubbed = await scrubTexts(
+    items.map((item) => item.text ?? ''),
+    options
+  );
   return items.map((item, at) => (item.type === 'text' ? { ...item, text: scrubbed[at] } : item));
 }
 
