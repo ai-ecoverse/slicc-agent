@@ -23,6 +23,7 @@ import { HOME } from '../kernel/env.ts';
 import { resolve } from '../kernel/paths.ts';
 import { type Layout, LEGACY, ROOT_HOME, ROOT_USER } from '../layout.ts';
 import type { LickTarget } from '../licks/lick.ts';
+import { HELD_ERROR } from '../secrets/device-text.ts';
 import { copyAgent, SELECTION, storedAgent } from '../selection.ts';
 import { createState, type State } from '../state.ts';
 import { cleanTitle, TITLE_TURNS, titleDue } from '../titles/extension.ts';
@@ -77,6 +78,8 @@ export interface FreezerAttach {
 
 export type Asker = { user: string | null; cwd: string };
 
+export type ShownError = (text: string, signal?: AbortSignal) => Promise<string>;
+
 export interface FreezerRuntime {
   readonly frozen: State<FrozenCone[]>;
   readonly importing: State<ImportProgress>;
@@ -94,6 +97,7 @@ export interface FreezerRuntime {
   refresh(): Promise<readonly FrozenCone[]>;
   touch(): void;
   frozenTarget(target: LickTarget): Frozen | undefined;
+  showErrors?(shown: ShownError): void;
   command(
     argv: readonly string[],
     caller: string | null,
@@ -338,7 +342,8 @@ async function importCommand(
   runtime: FreezerRuntime,
   args: readonly string[],
   asker: Asker | undefined,
-  context: Context
+  context: Context,
+  shown: ShownError
 ): Promise<Answer> {
   if (asker?.user && asker.user !== ROOT_USER)
     return { code: 1, out: 'freezer: only root can import; run sudo freezer import\n' };
@@ -354,7 +359,7 @@ async function importCommand(
     context
   );
   return result.error
-    ? { code: 1, out: `freezer: ${result.error}\n` }
+    ? { code: 1, out: `freezer: ${await shown(result.error, context.abortSignal)}\n` }
     : { code: 0, out: result.line };
 }
 
@@ -363,10 +368,11 @@ async function command(
   runtime: FreezerRuntime,
   argv: readonly string[],
   context: Context,
+  shown: ShownError,
   asker?: Asker
 ): Promise<Answer> {
   const verb = argv[0] ?? 'help';
-  if (verb === 'import') return importCommand(runtime, argv.slice(1), asker, context);
+  if (verb === 'import') return importCommand(runtime, argv.slice(1), asker, context, shown);
   const listed = await runtime.refresh();
   if (verb === 'list') {
     const lines = listed.map(
@@ -792,6 +798,7 @@ export function attachFreezer(options: FreezerAttach): FreezerRuntime {
   const { harness, agents } = options;
   const now = options.now ?? Date.now;
   const { named, seen } = titling(options);
+  let shownError: ShownError = async () => HELD_ERROR;
   const { frozen, refresh, touch, off } = listing(
     harness,
     agents,
@@ -941,7 +948,10 @@ export function attachFreezer(options: FreezerAttach): FreezerRuntime {
     touch,
     frozenTarget: (target) => frozenTarget(agents.state(), target),
     command: (argv, _caller, context, asker) =>
-      runtime.swept.then(() => command(options, runtime, argv, context, asker)),
+      runtime.swept.then(() => command(options, runtime, argv, context, shownError, asker)),
+    showErrors(shown) {
+      shownError = shown;
+    },
     close: () => off(),
   };
   return runtime;

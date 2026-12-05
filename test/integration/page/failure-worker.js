@@ -68,7 +68,27 @@ const note = defineTool({
     return { output: [{ type: 'text', text: 'Noted.' }] };
   },
 });
-registry.install({ ...secretsExtension({ vault, names }), ...(noted ? { tools: [note] } : {}) });
+const failing = query.has('fail') ? JSON.parse(query.get('fail')) : null;
+const fail = defineTool({
+  name: 'fail_tool',
+  description: 'Fail with a text.',
+  parameters: obj({}),
+  execute: async (_args, api) => {
+    if (failing.diagnostic) api.diagnostic({ severity: 'error', ...failing.diagnostic });
+    return {
+      isError: true,
+      output: [
+        ...failing.output.map((text) => ({ type: 'text', text })),
+        ...(failing.image
+          ? [{ type: 'image', data: 'A'.repeat(failing.image), mimeType: 'image/png' }]
+          : []),
+      ],
+      ...(failing.details ? { details: failing.details } : {}),
+    };
+  },
+});
+const tools = [...(noted ? [note] : []), ...(failing ? [fail] : [])];
+registry.install({ ...secretsExtension({ vault, names }), ...(tools.length ? { tools } : {}) });
 const broken = query.get('section');
 if (broken)
   registry.install(

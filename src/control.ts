@@ -23,6 +23,7 @@ import type { ChangesRuntime } from './changes/index.ts';
 import type { Cones } from './cone.ts';
 import type { Deliveries } from './deliveries.ts';
 import type { FreezerRuntime } from './freezer/index.ts';
+import type { ImportResult } from './freezer/v6.ts';
 import type { Guests } from './guests/index.ts';
 import type { LickSources, Licks } from './licks/index.ts';
 import { LICK_STATE_KIND } from './licks/state.ts';
@@ -105,8 +106,19 @@ type FreezerControl = Pick<
   'freeze' | 'newChat' | 'thaw' | 'discard' | 'importProfile' | 'cancelImport'
 >;
 
+async function shownImport(
+  running: Promise<ImportResult>,
+  shown: ShownText,
+  context: Context
+): Promise<ImportResult> {
+  const result = await running;
+  if (result.error === null) return result;
+  return { ...result, error: await shown(result.error, context.abortSignal) };
+}
+
 function freezerControl(
-  freezer: FreezerControl | undefined
+  freezer: FreezerControl | undefined,
+  shown: ShownText
 ): Pick<
   AgentControl,
   'freeze' | 'newChat' | 'thaw' | 'discard' | 'importProfile' | 'importCancel'
@@ -127,13 +139,17 @@ function freezerControl(
       }),
     importProfile: (request, context) =>
       freezer
-        ? freezer.importProfile(
-            request.inPlace
-              ? { inPlace: request.inPlace }
-              : request.data === null
-                ? { upload: request.upload ?? '' }
-                : { bytes: fromBase64(request.data) },
-            { again: request.again, preview: request.preview },
+        ? shownImport(
+            freezer.importProfile(
+              request.inPlace
+                ? { inPlace: request.inPlace }
+                : request.data === null
+                  ? { upload: request.upload ?? '' }
+                  : { bytes: fromBase64(request.data) },
+              { again: request.again, preview: request.preview },
+              context
+            ),
+            shown,
             context
           )
         : Promise.resolve({
@@ -705,7 +721,7 @@ export function createAgentControl(
     withdraw: (id, context) => withdraw(current(), id, context),
     ...sprinkleControl(sprinkles),
     ...memoryControl(memory),
-    ...freezerControl(freezer),
+    ...freezerControl(freezer, shown),
     ...changesControl(changes),
     ...guestControl(guests),
     ...monitorControl(monitor),

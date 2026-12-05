@@ -59,9 +59,9 @@ export function guestOpener(
       expiresAt: record.expiresAt,
       gates: { ...record.gates },
     });
-    let listed = JSON.stringify(proposalsOf(guests.reviews.value, record.id));
+    let listed = JSON.stringify(proposalsOf(guests.shownReviews.value, record.id));
     const proposals = createState<GuestProposal[]>(JSON.parse(listed) as GuestProposal[]);
-    const offProposals = guests.reviews.subscribe((state) => {
+    const offProposals = guests.shownReviews.subscribe((state) => {
       const next = JSON.stringify(proposalsOf(state, record.id));
       if (next === listed) return;
       listed = next;

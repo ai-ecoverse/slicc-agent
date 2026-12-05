@@ -1171,3 +1171,352 @@ test('a page hands out the held form of a buffered failure text while its vault 
   ]);
   assert.deepEqual(result.recovered.at(-1), { t: 'end', reason: 'error', message: refused });
 });
+
+test('a failed tool result sealed after it was written reaches no device, paged entry, remote history or watch with the value, its notes or details', async (t) => {
+  const fresh = 'TOOL-VALUE-1';
+  const failing = {
+    output: ['Broken TOOL-', 'VALUE-1 here\nsecond line'],
+    diagnostic: { code: `code ${fresh}`, message: `Noted ${fresh}` },
+    details: {
+      ran: { programs: [{ name: fresh, status: 1 }], ms: 1, intent: `Intent ${fresh}` },
+      patch: `patch ${fresh}`,
+      extra: `extra ${fresh}`,
+    },
+  };
+  const page = await open(
+    t,
+    [['fail', JSON.stringify(failing)], step({ tool: 'fail_tool' }), step({ answer: 'Done.' })],
+    null
+  );
+  const result = await staged(
+    page,
+    'a failed tool result sealed later',
+    async ({ fresh, sealed }) => {
+      const { local, viewer, owner, vault, until, events, record, pump } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      const seat = { id: 'seat-t', label: 'Tess' };
+      await local.control.guestOpen(
+        { ...seat, agentId: 'cone', expiresAt: null, gates: { messages: 'off', tools: 'user' } },
+        ctx
+      );
+      const guest = await connectGuest(await owner.port({ guest: seat }));
+      record(guest.transcript);
+      const all = [local, viewer, guest];
+      const entry = (c) =>
+        (c.transcript.value?.entries ?? []).find((e) => e.kind === 'pi.tool-result');
+      const result = (c) => entry(c)?.model[0].content[0]?.text;
+      const { agent } = createAgentModel(viewer);
+      await agent.ready();
+      const card = () =>
+        agent
+          .messages()
+          .flatMap((m) => m.parts ?? [])
+          .find((p) => p.type === 'tool')?.tool;
+      const sent = await local.control.send(
+        { text: 'Go.', whenBusy: 'followUp', requestId: null },
+        ctx
+      );
+      await local.control.wait(sent.submissionId, ctx);
+      await until(
+        () => all.every((c) => JSON.stringify(entry(c) ?? '').includes('VALUE-1 here')),
+        'the shown tool result'
+      );
+      const version = local.vault.value.version;
+      let cut = -1;
+      local.vault.subscribe((value) => {
+        if (cut < 0 && value.version > version) cut = events.length;
+      });
+      vault.add(sealed);
+      vault.publish({ needed: true, version: vault.version });
+      await until(() => local.vault.value.version > version, 'the newer vault version');
+      const settled = (check) =>
+        Promise.race([
+          until(check, 'the new placeholder'),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]);
+      await settled(() => all.every((c) => result(c)?.includes(sealed.placeholder)));
+      await settled(() => card()?.output?.includes(sealed.placeholder));
+      const remote = remoteControl(local);
+      const history = await remote.history({ before: null, limit: 50 });
+      const since = history.events.find((e) => e.t === 'user').id;
+      const watched = pump((await remote.watch({ since })).events);
+      await settled(() => watched.seen.some((e) => e.t === 'tool-result'));
+      await watched.stop();
+      await watched.done;
+      const paged = await viewer.control.entries({ agentId: null, limit: 50 }, ctx);
+      const shown = card();
+      const out = {
+        cut,
+        after: events.slice(cut),
+        shown: all.map(result),
+        stored: [local, viewer].map((c) => {
+          const { model, data } = entry(c);
+          return { content: model[0].content, details: model[0].details, data };
+        }),
+        card: { output: shown.output, notes: shown.notes },
+        history: history.events.filter((e) => e.t === 'tool-result'),
+        watched: watched.seen.filter((e) => e.t === 'tool-result'),
+        paged: paged.entries.find((e) => e.kind === 'pi.tool-result'),
+      };
+      await guest.close();
+      await owner.release();
+      return out;
+    },
+    { fresh, sealed: later('TOOLVALUE', fresh, 777) }
+  );
+  const ph = proxyId(777);
+  const shown = `Broken ${ph} here\nsecond line`;
+  assert.ok(result.cut > 0 && result.after.length > 0);
+  for (const text of result.after) assert.ok(!text.includes(fresh), text.slice(0, 300));
+  clean(
+    [result.history, result.watched, result.paged, result.card].map((x) => JSON.stringify(x)),
+    [fresh]
+  );
+  assert.deepEqual(result.shown, [shown, shown, shown]);
+  const note = { severity: 'error', message: `Noted ${ph}` };
+  const stored = {
+    content: [
+      { type: 'text', text: shown },
+      { type: 'text', text: '' },
+      { type: 'text', text: `<harness>\n[error] Noted ${ph}\n</harness>` },
+    ],
+    details: {
+      ran: { programs: [{ name: ph, status: 1 }], ms: 1, intent: `Intent ${ph}` },
+      patch: `patch ${ph}`,
+    },
+    data: { diagnostics: [note] },
+  };
+  assert.deepEqual(result.stored, [stored, stored]);
+  assert.deepEqual(result.paged.model[0].content, stored.content);
+  assert.deepEqual(result.paged.data, stored.data);
+  assert.deepEqual(result.card, {
+    output: shown,
+    notes: [{ severity: 'error', text: `Noted ${ph}` }],
+  });
+  for (const events of [result.history, result.watched])
+    assert.deepEqual(
+      events.map((e) => [e.ok, e.summary]),
+      [[false, `Broken ${ph} here`]]
+    );
+});
+
+test('an image in a failed tool result keeps its index on every surface, so its full image is found live and paged', async (t) => {
+  const failing = { output: ['Shot ', 'failed'], image: 70000 };
+  const page = await open(
+    t,
+    [['fail', JSON.stringify(failing)], step({ tool: 'fail_tool' }), step({ answer: 'Done.' })],
+    null
+  );
+  const result = await staged(
+    page,
+    'an image in a failed result',
+    async (size) => {
+      const { local, viewer, owner, until } = f;
+      const image = 'A'.repeat(size);
+      const ctx = BACKGROUND_CONTEXT;
+      const sent = await local.control.send(
+        { text: 'Go.', whenBusy: 'followUp', requestId: null },
+        ctx
+      );
+      await local.control.wait(sent.submissionId, ctx);
+      const failed = (entries) => entries.find((e) => e.kind === 'pi.tool-result');
+      const at = (entry) => entry.model[0].content.findIndex((p) => p.type === 'image');
+      const shown = {
+        owner: () => failed(local.transcript.value?.entries ?? []),
+        viewer: () => failed(viewer.transcript.value?.entries ?? []),
+        views: () => failed(viewer.views.value?.cone?.entries ?? []),
+      };
+      await until(
+        () =>
+          Object.values(shown).every((read) => read()?.model[0].content[0]?.text === 'Shot failed'),
+        'the shown result'
+      );
+      const paged = failed(
+        (await viewer.control.entries({ agentId: null, limit: 50 }, ctx)).entries
+      );
+      const surfaces = [
+        ['owner', local, shown.owner()],
+        ['viewer', viewer, shown.viewer()],
+        ['views', viewer, shown.views()],
+        ['paged', viewer, paged],
+      ];
+      const out = {};
+      for (const [name, seat, entry] of surfaces) {
+        const part = at(entry);
+        const full = await seat.control.image({ entry: entry.id, message: 0, part }, ctx);
+        out[name] = {
+          part,
+          found: full.data === image,
+          texts: entry.model[0].content.map((p) => (p.type === 'text' ? p.text : p.type)),
+        };
+      }
+      await owner.release();
+      return out;
+    },
+    failing.image
+  );
+  for (const name of ['owner', 'viewer', 'views', 'paged'])
+    assert.deepEqual(
+      result[name],
+      { part: 2, found: true, texts: ['Shot failed', '', 'image'] },
+      name
+    );
+});
+
+test("a guest's proposals, the asked and delivered copies of their texts and the owner's denial reason are scrubbed, masked and scrubbed again when a value is sealed later", async (t) => {
+  const fresh = 'REASON-VALUE-1';
+  const said = 'TEXT-VALUE-1';
+  const page = await open(t, [step({ answer: 'Sure.' })], null);
+  const result = await staged(
+    page,
+    'a delivered and a denied proposal',
+    async ({ fresh, said, sealed, spoken, early }) => {
+      const { local, viewer, owner, vault, until, events, record, answers } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      const seat = { id: 'seat-r', label: 'Rae' };
+      await local.control.guestOpen(
+        { ...seat, agentId: 'cone', expiresAt: null, gates: { messages: 'user', tools: 'user' } },
+        ctx
+      );
+      const guest = await connectGuest(await owner.port({ guest: seat }));
+      record(guest.transcript, guest.proposals);
+      vault.add(early);
+      vault.publish({ needed: true, version: vault.version });
+      const pending = () =>
+        local.approvals.value.find((i) => i.kind === 'guest-message' && i.state === 'pending');
+      await guest.propose({ text: `Please ${early.value} and ${said}`, requestId: 'p1' });
+      await until(pending, 'the first review');
+      await local.control.decide(pending().id, 'once', null, ctx);
+      await until(() => answers(local).length === 1, 'the delivered proposal');
+      await guest.propose({ text: 'Second', requestId: 'p2' });
+      await until(pending, 'the second review');
+      await local.control.decide(pending().id, 'deny', `No ${early.value} or ${fresh}`, ctx);
+      const rows = () => guest.proposals.value;
+      const kinds = ['slicc.guest-asked', 'slicc.guest-input'];
+      const copies = (c) =>
+        (c.transcript.value?.entries ?? []).filter((e) => kinds.includes(e.kind));
+      await until(
+        () =>
+          rows()[1]?.reason?.includes(fresh) &&
+          [local, viewer].every((c) => copies(c).length === 3) &&
+          copies(guest).length === 1,
+        'the shown proposals'
+      );
+      const before = { rows: rows(), copies: copies(viewer) };
+      const version = local.vault.value.version;
+      const cut = events.length;
+      vault.add(sealed);
+      vault.add(spoken);
+      vault.publish({ needed: true, version: vault.version });
+      await until(() => local.vault.value.version > version, 'the newer vault version');
+      const scrubbed = () =>
+        rows()[1]?.reason?.includes(sealed.placeholder) &&
+        rows()[0]?.text?.includes(spoken.placeholder) &&
+        [local, viewer, guest].every((c) => {
+          const shown = JSON.stringify(copies(c));
+          return shown.includes(spoken.placeholder) && !shown.includes(said);
+        });
+      await Promise.race([
+        until(scrubbed, 'the new placeholders'),
+        new Promise((r) => setTimeout(r, 3000)),
+      ]);
+      const out = {
+        before,
+        after: events.slice(cut),
+        rows: rows(),
+        copies: [local, viewer, guest].map(copies),
+        events,
+      };
+      await guest.close();
+      await owner.release();
+      return out;
+    },
+    {
+      fresh,
+      said,
+      sealed: later('REASONVALUE', fresh, 778),
+      spoken: later('TEXTVALUE', said, 780),
+      early: later('EARLYREASON', 'EARLY-REASON-1', 779),
+    }
+  );
+  clean(result.events, ['EARLY-REASON-1']);
+  assert.equal(result.before.rows[1].reason, `No ${proxyId(779)} or ${fresh}`);
+  assert.ok(JSON.stringify(result.before.copies).includes(said));
+  for (const text of result.after)
+    for (const value of [fresh, said]) assert.ok(!text.includes(value), text.slice(0, 300));
+  assert.deepEqual(
+    result.rows.map((row) => [row.state, row.text, row.reason]),
+    [
+      ['approved', `Please ${proxyId(779)} and ${proxyId(780)}`, null],
+      ['rejected', 'Second', `No ${proxyId(779)} or ${proxyId(778)}`],
+    ]
+  );
+  for (const copies of result.copies)
+    assert.ok(!JSON.stringify(copies).includes(said), JSON.stringify(copies).slice(0, 300));
+});
+
+test("a guest's proposal list shows a decision at once while its texts still wait for the vault", async (t) => {
+  const page = await open(t, [], null);
+  const result = await staged(
+    page,
+    'a decision during a held scrub',
+    async (dummy) => {
+      const { local, owner, vault, until } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      const seat = { id: 'seat-h', label: 'Hal' };
+      await local.control.guestOpen(
+        { ...seat, agentId: 'cone', expiresAt: null, gates: { messages: 'user', tools: 'user' } },
+        ctx
+      );
+      const guest = await connectGuest(await owner.port({ guest: seat }));
+      await guest.propose({ text: 'Held proposal one', requestId: 'h1' });
+      const pending = () =>
+        local.approvals.value.find((i) => i.kind === 'guest-message' && i.state === 'pending');
+      await until(
+        () => pending() && guest.proposals.value[0]?.text === 'Held proposal one',
+        'the review'
+      );
+      const id = pending().id;
+      vault.holdReplies('Held proposal');
+      const version = local.vault.value.version;
+      vault.add(dummy);
+      vault.publish({ needed: true, version: vault.version });
+      await until(
+        () =>
+          local.vault.value.version > version &&
+          vault.heldReplies &&
+          guest.proposals.value[0]?.text === 'waiting for the vault',
+        'the held text'
+      );
+      const masked = guest.proposals.value[0];
+      await local.control.decide(id, 'deny', 'Nope', ctx);
+      await Promise.race([
+        until(() => guest.proposals.value[0]?.state === 'rejected', 'the decision'),
+        new Promise((r) => setTimeout(r, 3000)),
+      ]);
+      const decided = guest.proposals.value[0];
+      const held = vault.heldReplies;
+      vault.releaseReplies();
+      await until(
+        () =>
+          guest.proposals.value[0]?.text === 'Held proposal one' &&
+          guest.proposals.value[0]?.reason === 'Nope',
+        'the text'
+      );
+      const out = { masked, decided, held, last: guest.proposals.value[0] };
+      await guest.close();
+      await owner.release();
+      return out;
+    },
+    later('HOLDDUMMY', 'UNUSED-HOLD-1', 781)
+  );
+  assert.equal(result.masked.text, 'waiting for the vault');
+  assert.ok(result.held > 0);
+  assert.deepEqual(
+    [result.decided.state, result.decided.text],
+    ['rejected', 'waiting for the vault']
+  );
+  assert.ok(['Nope', 'waiting for the vault'].includes(result.decided.reason));
+  assert.ok(result.decided.decidedAt > 0);
+  assert.deepEqual([result.last.state, result.last.reason], ['rejected', 'Nope']);
+});

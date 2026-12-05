@@ -299,7 +299,10 @@ test('a stopped bash call shows its abort note alone: no exit badge, and no prog
     );
     await window.agent.stop(window.agent.active());
     await window.until(
-      () => window.cards()[0]?.status !== 'running' && window.details().length,
+      () =>
+        window.cards()[0]?.status !== 'running' &&
+        window.details().length &&
+        window.cards()[0].output,
       'the stopped call'
     );
     return window.cards();

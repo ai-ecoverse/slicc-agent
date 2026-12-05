@@ -70,13 +70,12 @@ export function toolSummary(name: string, args: Json | undefined): string {
   return clip(`${mcpLabel(name) ?? name} ${detail}`);
 }
 
-export function resultSummary(message: ModelMessage): string {
+const firstLine = (text: string) =>
+  text.split('\n').find((line) => line.trim() && !/^<\/?harness>$/.test(line.trim())) ?? 'failed';
+
+export function resultSummary(message: ModelMessage, say: Say): string {
   const text = textOf(message.content);
-  if (message.isError)
-    return clip(
-      text.split('\n').find((line) => line.trim() && !/^<\/?harness>$/.test(line.trim())) ??
-        'failed'
-    );
+  if (message.isError) return say(text, (shown) => clip(firstLine(shown)));
   const lines = text ? text.split('\n').length : 0;
   return lines === 1 ? '1 line' : `${lines} lines`;
 }
@@ -213,7 +212,7 @@ export class Mapper {
           id,
           call: message.toolCallId ?? '',
           ok: !message.isError,
-          summary: resultSummary(message),
+          summary: resultSummary(message, this.say),
         },
       ];
     if (entry.kind === 'pi.compaction') return [{ t: 'notice', id, text: 'compacted' }];
