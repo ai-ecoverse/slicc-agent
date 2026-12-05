@@ -33,7 +33,7 @@ Inside the card, `slicc` has:
 
 - `slicc.lick({ action, data })` (or `slicc.lick('action')`): sends you a lick. Always put extra fields inside `data`.
 - A `data-action="pick"` attribute, with optional JSON in `data-action-data`, sends that lick on click without any script.
-- Licks need a user click or key press in the card; licks on load or from timers are dropped. Send them from buttons or `data-action`, never on load, from a timer or with a synthetic `.click()`.
+- Licks need a user click or key press in the card. Licks on load are dropped, and licks from timers are unreliable. Send them from buttons or `data-action` only.
 - `slicc.getState()` and `slicc.setState(value)`: keep a small JSON value (at most 64 KB) for this card, across reloads. Keep what the user picked, so the card shows it again.
 
 That's all. A dip can't read files, run `cgi-bin/` or reach the page. For that, or for anything that should stay open across turns, build a sprinkle (see the sprinkles skill).
