@@ -24,7 +24,8 @@ export interface DipPayload {
 }
 
 const DIP_ID = /^dip:([^/]+)\/e([1-9][0-9]{0,14})\/(0|[1-9][0-9]{0,3})$/;
-const FENCE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})(.*)$/;
+const OPENS = /^(?:[ \t]*(?:>|(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t])))*[ \t]*(`{3,}|~{3,})(.*)$/;
+const CLOSES = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$/;
 
 export function dipRef(id: string): DipRef | undefined {
   const match = DIP_ID.exec(id);
@@ -40,15 +41,17 @@ export function shtmlBlocks(text: string): string[] {
   const blocks: string[] = [];
   let open: { fence: string; shtml: boolean; lines: string[] } | undefined;
   for (const line of text.split(/\r?\n/)) {
-    const [, fence = '', info = ''] = FENCE.exec(line) ?? [];
     if (open) {
-      const closes = fence[0] === open.fence[0] && fence.length >= open.fence.length;
-      if (closes && !info.trim()) {
+      const [, fence = ''] = CLOSES.exec(line) ?? [];
+      if (fence[0] === open.fence[0] && fence.length >= open.fence.length) {
         if (open.shtml) blocks.push(open.lines.join('\n'));
         open = undefined;
       } else open.lines.push(line);
-    } else if (fence && !(fence[0] === '`' && info.includes('`')))
-      open = { fence, shtml: info.trim().split(/\s/)[0]?.toLowerCase() === 'shtml', lines: [] };
+      continue;
+    }
+    const [, fence = '', info = ''] = OPENS.exec(line) ?? [];
+    if (fence && !(fence[0] === '`' && info.includes('`')))
+      open = { fence, shtml: info.trim().split(/[ \t]/)[0] === 'shtml', lines: [] };
   }
   if (open?.shtml) blocks.push(open.lines.join('\n'));
   return blocks;
