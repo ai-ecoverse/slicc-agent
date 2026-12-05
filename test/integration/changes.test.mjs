@@ -273,6 +273,56 @@ test('changes with the real wasm-git: a local repo with a modified, an added and
     return { before, colon: await text('/home/proj/0:foo'), plain: await text('/home/proj/foo') };
   });
   assert.deepEqual(indexed, { before: 'colon base', colon: 'colon base', plain: 'plain dirty' });
+  const exact = await staged(page, 'actions on the shown revision', async () => {
+    const { client, until, model, text } = globalThis.git;
+    const shell = (line) => client.run(['bash', '-c', line], { cwd: '/home/proj' });
+    const names = ['take.txt', 'undo.txt'];
+    const row = (name) =>
+      model.changes.changes().find((item) => item.path === `/home/proj/${name}`);
+    const notices = () => model.agent.messages().filter((message) => message.kind === 'notice');
+    const index = async () => (await shell('git show :take.txt')).stdout;
+    await shell(
+      "printf 'base' > take.txt; printf 'base' > undo.txt; git add -A; printf 'shown' > take.txt; printf 'shown' > undo.txt"
+    );
+    await until(() => names.every((name) => row(name)?.after === 'shown'), 'the shown rows');
+    const [take, undo] = names.map(row);
+    await shell("printf 'newer' > take.txt; printf 'newer' > undo.txt");
+    await until(() => names.every((name) => row(name)?.after === 'newer'), 'the newer rows');
+    const seen = notices().length;
+    model.changes.accept(take.path, take.handle);
+    await until(() => notices().length > seen || !row('take.txt'), 'the stale accept');
+    const accepted = notices()
+      .slice(seen)
+      .map((message) => message.text);
+    const reverted = await model.changes.revert(undo.path, undo.handle).then(
+      () => null,
+      (error) => error.message
+    );
+    const kept = {
+      index: await index(),
+      undo: await text('/home/proj/undo.txt'),
+      rows: names.map((name) => row(name)?.after),
+    };
+    model.changes.accept(take.path);
+    const legacy = await model.changes.revert(undo.path).then(
+      () => null,
+      (error) => error.message
+    );
+    await until(() => names.every((name) => !row(name)), 'the latest revisions acted on');
+    const latest = { index: await index(), undo: await text('/home/proj/undo.txt'), legacy };
+    await shell("printf 'again' > take.txt");
+    await until(() => row('take.txt')?.after === 'again', 'a fresh row');
+    model.changes.accept(take.path, row('take.txt').handle);
+    await until(() => !row('take.txt'), 'the fresh handle acted on');
+    return { accepted, reverted, kept, latest, fresh: await index() };
+  });
+  assert.deepEqual(exact, {
+    accepted: ["Couldn't accept changes: This view has changed. Select the item again."],
+    reverted: 'This view has changed. Select the item again.',
+    kept: { index: 'base', undo: 'newer', rows: ['newer', 'newer'] },
+    latest: { index: 'newer', undo: 'base', legacy: null },
+    fresh: 'again',
+  });
   const rounds = await staged(page, 'the removed repository', async () => {
     const { client, model, until, listed, owner } = globalThis.git;
     const sh = (script) => client.run(['bash', '-c', script], { cwd: '/' });
