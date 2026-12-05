@@ -25,6 +25,7 @@ import { expandPromptTemplate, loadTemplates, type PromptTemplate } from './temp
 export const BUILTIN_SKILLS = [
   'agent',
   'browser',
+  'dips',
   'gelatiere',
   'licks',
   'memory',

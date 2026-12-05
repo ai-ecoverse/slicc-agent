@@ -6,6 +6,26 @@ import { attempt, type Report, warn } from './attempt.ts';
 import { Emitter } from './emitter.ts';
 
 type Payload = { action?: unknown; data?: unknown; target?: unknown } | null;
+type Sent = { action: string; data: JsonValue | null; target: string | null };
+
+export interface DipRef {
+  agentId: string;
+  messageId: string;
+  index: number;
+}
+
+function dipId(ref: DipRef): string {
+  return `dip:${ref.agentId}/${ref.messageId}/${ref.index}`;
+}
+
+function payloadOf(payload: unknown, targeted: boolean): Sent {
+  const value = (payload ?? null) as Payload;
+  return {
+    action: String(value?.action ?? ''),
+    data: (value?.data ?? null) as JsonValue | null,
+    target: targeted && typeof value?.target === 'string' ? value.target : null,
+  };
+}
 
 export class SprinkleAdapter extends Emitter<SprinkleEvents> implements SprinklePort {
   readonly #connection: AgentConnection;
@@ -25,20 +45,7 @@ export class SprinkleAdapter extends Emitter<SprinkleEvents> implements Sprinkle
   }
 
   send(id: string, payload: unknown): void {
-    const value = (payload ?? null) as Payload;
-    attempt(
-      this.#connection.control.sprinkleSend(
-        id,
-        {
-          action: String(value?.action ?? ''),
-          data: (value?.data ?? null) as JsonValue | null,
-          target: typeof value?.target === 'string' ? value.target : null,
-        },
-        BACKGROUND_CONTEXT
-      ),
-      'send sprinkle actions',
-      this.#report
-    );
+    this.#send(id, payloadOf(payload, true), 'send sprinkle actions');
   }
 
   call(id: string, method: string, args: readonly unknown[]): Promise<unknown> {
@@ -48,6 +55,27 @@ export class SprinkleAdapter extends Emitter<SprinkleEvents> implements Sprinkle
       method,
       given as JsonValue[],
       BACKGROUND_CONTEXT
+    );
+  }
+
+  dip(ref: DipRef, payload: unknown): void {
+    this.#send(dipId(ref), payloadOf(payload, false), 'send dip actions');
+  }
+
+  dipCall(ref: DipRef, method: string, args: readonly unknown[]): Promise<unknown> {
+    return this.#connection.control.sprinkleCall(
+      dipId(ref),
+      method,
+      args as JsonValue[],
+      BACKGROUND_CONTEXT
+    );
+  }
+
+  #send(id: string, payload: Sent, what: string): void {
+    attempt(
+      this.#connection.control.sprinkleSend(id, payload, BACKGROUND_CONTEXT),
+      what,
+      this.#report
     );
   }
 }

@@ -7,6 +7,8 @@ description: Build a sprinkle, a small HTML panel next to the chat (a dashboard,
 
 A sprinkle is an `.shtml` file in `/home/sprinkles/`, as `<name>.shtml` or `<name>/<name>.shtml`. `<name>` is 1–64 characters of `a-z 0-9 . _ -`. Every sprinkle there gets a button in the rail. The user opens it as a panel, and editing the file reloads it.
 
+For a small card inside your reply instead of a panel, answer with a dip: see the dips skill.
+
 ## Write one
 
 ```html
