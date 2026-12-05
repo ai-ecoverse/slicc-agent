@@ -39,9 +39,9 @@ const diagnosed = (message, marker) =>
     : message;
 faux.setResponses(
   query.getAll('step').map((step) => {
-    const { error, answer, diagnostics, tool } = JSON.parse(step);
+    const { error, answer, diagnostics, tool, args } = JSON.parse(step);
     const message = tool
-      ? fauxAssistantMessage([fauxToolCall(tool, {})], { stopReason: 'toolUse' })
+      ? fauxAssistantMessage([fauxToolCall(tool, args ?? {})], { stopReason: 'toolUse' })
       : error
         ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: error })
         : fauxAssistantMessage(answer);
@@ -150,4 +150,35 @@ self.addEventListener('message', ({ data }) => {
       host.agent.cone().submit(verdictEntry(item, { error: data.verdict }, 1), BACKGROUND_CONTEXT)
     )
     .then(() => data.done.postMessage(true));
+});
+const moving = { except: null, held: [] };
+void hosted.then((host) => {
+  const proto = Object.getPrototypeOf(host.agent.cone());
+  const watch = proto.watch;
+  proto.watch = async function (...args) {
+    if (moving.except !== null && Number(this.id) !== moving.except)
+      await new Promise((resolve) => moving.held.push(resolve));
+    return watch.apply(this, args);
+  };
+  self.addEventListener('message', ({ data }) => {
+    if (data?.holdMoves) {
+      moving.except = Number(host.agent.cone().id);
+      data.done.postMessage(moving.except);
+    }
+    if (data?.heldMoves) data.done.postMessage(moving.held.length);
+    if (data?.bulk) {
+      const cone = host.agent.cone();
+      void cone
+        .commit(async (tx) => {
+          for (let n = 0; n < data.bulk; n++)
+            await tx.appendEntry(cone.id, { kind: 'test.filler', data: { n } });
+        }, BACKGROUND_CONTEXT)
+        .then(() => data.done.postMessage(true));
+    }
+    if (data?.releaseMoves) {
+      moving.except = null;
+      for (const resolve of moving.held.splice(0)) resolve();
+      data.done.postMessage(true);
+    }
+  });
 });

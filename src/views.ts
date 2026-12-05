@@ -137,7 +137,11 @@ export async function agentViews(
     originals: originals.state,
     sync,
     refresh() {
-      for (const entry of mounted.values()) entry.put(entry.watch.value);
+      const shown = Object.entries(originals.state.value);
+      if (!shown.length) return;
+      views.change(context, (draft) => {
+        for (const [id, view] of shown) (draft as Record<string, unknown>)[id] = slim(view);
+      });
     },
     dispose() {
       offChange();
