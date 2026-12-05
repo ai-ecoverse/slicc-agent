@@ -26,21 +26,10 @@ const REASONS = new Set([
 
 export const knownReason = (reason: string): boolean => REASONS.has(reason);
 
-async function scrubbed(text: string, signal?: AbortSignal): Promise<string> {
-  await scrubHold().ready(signal);
-  return scrubValues(text, signal ? { signal } : {});
-}
-
-export async function shownError(text: string): Promise<string> {
-  try {
-    return await scrubbed(text);
-  } catch {
-    return UNSCRUBBED;
-  }
-}
-
-export function shownReason(reason: string): Promise<string> {
-  return knownReason(reason) ? Promise.resolve(reason) : shownError(reason);
+function scrubbed(text: string, signal: AbortSignal): Promise<string> {
+  return scrubHold()
+    .ready(signal)
+    .then(() => scrubValues(text, { signal }));
 }
 
 type Json = Record<string, unknown>;
@@ -76,8 +65,13 @@ function answer<T>(message: T, read: Reader): T {
 
 type Slot = { diagnostics?: Json[]; summary?: Json };
 
+function note(item: Json, read: Reader): Json {
+  const { severity, message } = said(item, 'message', read);
+  return { severity, message };
+}
+
 function slot<T extends Slot>(row: T, read: Reader): T {
-  const diagnostics = each(row.diagnostics, (note) => said(note, 'message', read));
+  const diagnostics = row.diagnostics?.map((item) => note(item, read));
   const next = within(row, 'diagnostics', diagnostics);
   return within(next, 'summary', without(row.summary, 'error'));
 }
@@ -148,6 +142,16 @@ function record(raw: EntryRecord, read: Reader, remote = false): EntryRecord {
   return within(raw, 'model', model);
 }
 
+function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
 async function shown(text: string, lick: Lick | undefined, signal: AbortSignal): Promise<string> {
   if (!lick) return scrubbed(text, signal);
   await scrubHold().ready(signal);
@@ -211,12 +215,12 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
       waits?.add(cell.ready);
       return cell.value;
     };
-  const settle = async <T>(build: (read: Reader) => T): Promise<T> => {
+  const settle = async <T>(build: (read: Reader) => T, signal?: AbortSignal): Promise<T> => {
     for (;;) {
       const generation = cache;
       const waits = new Set<Promise<void>>();
       build(reader(waits));
-      await Promise.all(waits);
+      await abortable(Promise.all(waits), signal);
       if (closed || generation === cache) return build(reader());
     }
   };
@@ -251,8 +255,9 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
       settle((read) => records.map((item) => record(item, read))),
     remote: (records: readonly EntryRecord[]) =>
       settle((read) => records.map((item) => record(item, read, true))),
-    async error(text: string): Promise<string> {
-      return (await settle((read) => read(loose)(text, undefined, UNSCRUBBED))) || UNSCRUBBED;
+    async error(text: string, signal?: AbortSignal): Promise<string> {
+      const shown = await settle((read) => read(loose)(text, undefined, UNSCRUBBED), signal);
+      return shown || UNSCRUBBED;
     },
     close() {
       closed = true;

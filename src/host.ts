@@ -495,7 +495,8 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     options.secrets?.list,
     options.uploads,
     options.labels,
-    guests
+    guests,
+    texts.error
   );
   const control: AgentControl = { ...made, ...runs.controls };
   const remote = createRemote({

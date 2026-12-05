@@ -15,6 +15,7 @@ const MARKERS = {
   compact: 'SEEDED-COMPACT-1',
   judge: 'SEEDED-JUDGE-1',
   admit: 'SEEDED-ADMIT-1',
+  note: 'SEEDED-NOTE-1',
 };
 const seeds = Object.entries(MARKERS).map(([name, value], at) => ({
   name: name.toUpperCase(),
@@ -362,48 +363,79 @@ test('a blocking compaction retry and failure, and the run failure with no answe
     ],
     'SEEDED-C'
   );
-  const result = await staged(page, 'held compaction texts', async () => {
-    const { local, viewer, owner, vault, until, events, live, answers, pump } = f;
-    const compacting = (c) => live(c)?.compactions?.[0];
-    await local.prompt('One.');
-    const remote = remoteControl(local);
-    const prompted = await remote.prompt({ text: 'Two.' });
-    const followed = pump(prompted.events);
-    await until(() => compacting(viewer)?.retry && vault.heldReplies, 'the held compaction retry');
-    const early = compacting(viewer).retry.error;
-    vault.releaseReplies();
-    await until(
-      () => compacting(viewer)?.retry?.error.startsWith('overloaded fnox_'),
-      'the compaction retry'
-    );
-    await until(
-      () => compacting(local)?.retry?.error.startsWith('overloaded fnox_'),
-      'the owner compaction retry'
-    );
-    const retry = compacting(local).retry.error;
-    await followed.done;
-    await until(
-      () => [local, viewer].every((c) => live(c)?.runFailure?.detail?.includes('fnox_')),
-      'the run failure'
-    );
-    const history = await remote.history({ before: null, limit: 50 });
-    const out = {
-      early,
-      retry,
-      failure: live(viewer).compactionFailure.error,
-      detail: live(viewer).runFailure.detail,
-      answers: answers(viewer).length,
-      followed: followed.seen,
-      history: history.events,
-      events,
-    };
-    await owner.release();
-    return out;
-  });
+  const result = await staged(
+    page,
+    'held compaction texts',
+    async (marker) => {
+      const { local, viewer, owner, vault, until, events, live, answers, pump } = f;
+      const compacting = (c) => live(c)?.compactions?.[0];
+      await local.prompt('One.');
+      const remote = remoteControl(local);
+      const prompted = await remote.prompt({ text: 'Two.' });
+      const followed = pump(prompted.events);
+      await until(
+        () => compacting(viewer)?.retry && vault.heldReplies,
+        'the held compaction retry'
+      );
+      const early = compacting(viewer).retry.error;
+      vault.releaseReplies();
+      await until(
+        () => compacting(viewer)?.retry?.error.startsWith('overloaded fnox_'),
+        'the compaction retry'
+      );
+      await until(
+        () => compacting(local)?.retry?.error.startsWith('overloaded fnox_'),
+        'the owner compaction retry'
+      );
+      const retry = compacting(local).retry.error;
+      vault.holdReplies(marker);
+      await until(
+        () =>
+          vault.heldReplies &&
+          [local, viewer].every((c) => live(c)?.compactionFailure && live(c)?.runFailure),
+        'the held compaction failure'
+      );
+      const masked = [local, viewer].map((c) => [
+        live(c).compactionFailure.error,
+        live(c).runFailure.detail,
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const ended = followed.seen.some(
+        (e) => e.t === 'end' || (e.t === 'run' && e.state === 'end')
+      );
+      vault.releaseReplies();
+      await followed.done;
+      await until(
+        () => [local, viewer].every((c) => live(c)?.runFailure?.detail?.includes('fnox_')),
+        'the run failure'
+      );
+      const history = await remote.history({ before: null, limit: 50 });
+      const out = {
+        early,
+        retry,
+        masked,
+        ended,
+        failure: live(viewer).compactionFailure.error,
+        detail: live(viewer).runFailure.detail,
+        answers: answers(viewer).length,
+        followed: followed.seen,
+        history: history.events,
+        events,
+      };
+      await owner.release();
+      return out;
+    },
+    MARKERS.compact
+  );
   clean([...result.events, JSON.stringify(result.followed), JSON.stringify(result.history)]);
   const failure = `Summarization failed: Summary refused ${ph('compact')}`;
   assert.equal(result.early, '');
   assert.equal(result.retry, `overloaded ${ph('cretry')}`);
+  assert.deepEqual(result.masked, [
+    ['', ''],
+    ['', ''],
+  ]);
+  assert.equal(result.ended, false, 'the prompt ended before its failure was scrubbed');
   assert.equal(result.failure, failure);
   assert.equal(result.detail, `Compaction failed: ${failure}`);
   assert.equal(result.answers, 1, 'the failed run left no answer');
@@ -444,35 +476,135 @@ test("the judge's audit entry error waits for the vault on every device and in p
   assert.equal(result.paged, shown);
 });
 
-test('a refused send waits for the vault and returns a scrubbed message', async (t) => {
+test('a refused send is shown at the vault version current when it is shown, and does not hold other sends', async (t) => {
   const page = await open(t, [], MARKERS.admit);
   const result = await staged(
     page,
     'a held refusal',
-    async (agentId) => {
+    async ({ agentId, late }) => {
       const { local, owner, vault, until } = f;
+      const ctx = BACKGROUND_CONTEXT;
       let done = false;
       const sent = local.control
-        .send({ text: 'Hi.', whenBusy: 'followUp', requestId: null, agentId }, BACKGROUND_CONTEXT)
+        .send({ text: 'Hi.', whenBusy: 'followUp', requestId: null, agentId }, ctx)
         .then((response) => {
           done = true;
           return response;
         });
       await until(() => vault.heldReplies || done, 'the held refusal');
       const early = done;
+      const listed = await Promise.race([
+        local.control.send({ text: '/secrets', whenBusy: 'followUp', requestId: null }, ctx),
+        new Promise((resolve) => setTimeout(() => resolve('blocked'), 3000)),
+      ]);
+      const meanwhile = { done, held: vault.heldReplies };
+      const version = local.vault.value.version;
+      vault.add(late);
+      vault.publish({ needed: true, version: vault.version });
+      await until(() => local.vault.value.version > version, 'the newer vault version');
+      await new Promise((resolve) => setTimeout(resolve, 200));
       vault.releaseReplies();
       const response = await sent;
+      const missing = await remoteControl(local, { agent: () => agentId })
+        .prompt({ text: 'Hi.' })
+        .then(
+          () => null,
+          (error) => ({ code: error.code, message: error.message })
+        );
       await owner.release();
-      return { early, response };
+      return { early, listed, meanwhile, response, missing };
     },
-    `agent ${MARKERS.admit}`
+    {
+      agentId: `agent ${MARKERS.admit} LATE-SEAL-VALUE-1`,
+      late: later('LATE', 'LATE-SEAL-VALUE-1', 773),
+    }
   );
   assert.equal(result.early, false);
+  assert.equal(result.listed.accepted, true, JSON.stringify(result.listed));
+  assert.equal(result.meanwhile.done, false);
+  assert.ok(result.meanwhile.held > 0);
   assert.deepEqual(result.response, {
     accepted: false,
     submissionId: null,
-    error: { code: 'failed', message: `There is no agent agent ${ph('admit')}.` },
+    error: {
+      code: 'failed',
+      message: `There is no agent agent ${ph('admit')} ${proxyId(773)}.`,
+    },
   });
+  assert.deepEqual(result.missing, {
+    code: 'ENOENT',
+    message: `ENOENT: There is no agent agent ${ph('admit')} ${proxyId(773)}.`,
+  });
+});
+
+test("a running tool call's diagnostics reach devices scrubbed and without their code", async (t) => {
+  const page = await open(
+    t,
+    [['note', MARKERS.note], step({ tool: 'note_failure' }), step({ answer: 'Noted it.' })],
+    MARKERS.note
+  );
+  const result = await staged(page, 'a held tool note', async () => {
+    const { local, viewer, owner, vault, until, events, live, answers, post } = f;
+    const ctx = BACKGROUND_CONTEXT;
+    const notes = (c) => live(c)?.tools?.[0]?.diagnostics;
+    const sent = await local.control.send(
+      { text: 'Note it.', whenBusy: 'followUp', requestId: null },
+      ctx
+    );
+    await until(
+      () => [local, viewer].every((c) => notes(c)?.length) && vault.heldReplies,
+      'the held tool note'
+    );
+    const early = [notes(local), notes(viewer)];
+    vault.releaseReplies();
+    await until(
+      () => [local, viewer].every((c) => notes(c)?.[0]?.message.includes('fnox_')),
+      'the tool note'
+    );
+    const shown = notes(viewer);
+    await post({ finish: true });
+    await local.control.wait(sent.submissionId, ctx);
+    await until(() => answers(viewer).length === 2, 'the answer');
+    await owner.release();
+    return { early, shown, events };
+  });
+  clean(result.events);
+  const held = [{ severity: 'error', message: '' }];
+  assert.deepEqual(result.early, [held, held]);
+  assert.deepEqual(result.shown, [{ severity: 'error', message: `Tool note ${ph('note')}` }]);
+});
+
+test('a watch resumed after a held error skips that anchor and hears a whole later turn while its scrub is still held', async (t) => {
+  const page = await open(
+    t,
+    [step({ error: `Refused ${MARKERS.turn}` }), step({ answer: 'Fine.' })],
+    MARKERS.turn
+  );
+  const result = await staged(page, 'a resumed watch', async () => {
+    const { local, owner, vault, until, answers, pump } = f;
+    const ctx = BACKGROUND_CONTEXT;
+    const ask = (text) => local.control.send({ text, whenBusy: 'followUp', requestId: null }, ctx);
+    await local.control.wait((await ask('First.')).submissionId, ctx);
+    await until(() => answers(local).length === 1 && vault.heldReplies, 'the held error');
+    const since = String(answers(local)[0].id);
+    const watched = await remoteControl(local).watch({ since, busy: true });
+    const seen = pump(watched.events);
+    await local.control.wait((await ask('Next.')).submissionId, ctx);
+    await until(() => seen.seen.some((e) => e.t === 'busy' && !e.busy), 'the idle line');
+    const held = vault.heldReplies;
+    vault.releaseReplies();
+    await seen.stop();
+    await seen.done;
+    await owner.release();
+    return { held, seen: seen.seen };
+  });
+  assert.ok(result.held > 0, 'the old error was still held');
+  clean([JSON.stringify(result.seen)]);
+  const shape = result.seen
+    .filter((e) => e.t !== 'notice')
+    .map((e) => (e.t === 'busy' ? `busy:${e.busy}` : e.t === 'run' ? `run:${e.state}` : e.t));
+  assert.deepEqual(shape, ['busy:true', 'run:start', 'user', 'text', 'run:end', 'busy:false']);
+  assert.ok(result.seen.some((e) => e.t === 'text' && e.delta === 'Fine.'));
 });
 
 test('a remote watch opens during a vault hold, hears the hold, and reports idle only after the error and end it waited for', async (t) => {

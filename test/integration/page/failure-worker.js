@@ -1,7 +1,12 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
-import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux';
-import { createRegistry, defineExtension, section } from '@earendil-works/pi-durable';
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+} from '@earendil-works/pi-ai/providers/faux';
+import { createRegistry, defineExtension, defineTool, section } from '@earendil-works/pi-durable';
+import { obj } from '@earendil-works/pi-schema';
 import { verdictEntry } from '../../../src/approvals/judge.ts';
 import { hostAgent, openAgent, serveConnections } from '../../../src/index.ts';
 import { secretsExtension } from '../../../src/secrets/extension.ts';
@@ -34,10 +39,12 @@ const diagnosed = (message, marker) =>
     : message;
 faux.setResponses(
   query.getAll('step').map((step) => {
-    const { error, answer, diagnostics } = JSON.parse(step);
-    const message = error
-      ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: error })
-      : fauxAssistantMessage(answer);
+    const { error, answer, diagnostics, tool } = JSON.parse(step);
+    const message = tool
+      ? fauxAssistantMessage([fauxToolCall(tool, {})], { stopReason: 'toolUse' })
+      : error
+        ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: error })
+        : fauxAssistantMessage(answer);
     return diagnosed(message, diagnostics);
   })
 );
@@ -48,7 +55,20 @@ const names = {
   settled: async () => {},
 };
 const registry = createRegistry();
-registry.install(secretsExtension({ vault, names }));
+const noted = query.get('note');
+const finished = Promise.withResolvers();
+const note = defineTool({
+  name: 'note_failure',
+  description: 'Record a failing note.',
+  parameters: obj({}),
+  execute: async (_args, api, context) => {
+    api.diagnostic({ severity: 'error', code: `code ${noted}`, message: `Tool note ${noted}` });
+    await api.details({ noting: true }, context);
+    await finished.promise;
+    return { output: [{ type: 'text', text: 'Noted.' }] };
+  },
+});
+registry.install({ ...secretsExtension({ vault, names }), ...(noted ? { tools: [note] } : {}) });
 const broken = query.get('section');
 if (broken)
   registry.install(
@@ -81,6 +101,10 @@ const hosted = openAgent({
 );
 serveConnections(self, hosted);
 self.addEventListener('message', ({ data }) => {
+  if (data?.finish) {
+    finished.resolve();
+    data.done.postMessage(true);
+  }
   if (!data?.verdict) return;
   const item = { id: 'apr-audit', kind: 'sudo', state: 'denied' };
   void hosted
