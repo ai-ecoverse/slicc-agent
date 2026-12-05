@@ -5,9 +5,10 @@ import type { Agents } from '../agents.ts';
 import { OMITTED, shownRules } from '../approvals/arguments.ts';
 import type { Approvals } from '../approvals/index.ts';
 import type { ApprovalPolicies } from '../approvals/policy.ts';
+import { UNSCRUBBED } from '../secrets/device-text.ts';
 import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
-import { scrubHold, scrubText, scrubValues } from '../secrets/scrub.ts';
+import { scrubbing, scrubHold, scrubText, scrubValues } from '../secrets/scrub.ts';
 import { WAITING } from '../secrets/vault.ts';
 import type { GuestPrincipal } from '../serving.ts';
 import { createState, type State } from '../state.ts';
@@ -28,6 +29,7 @@ import {
   liveReviews,
   MAX_QUEUED,
   pruneReviews,
+  type Review,
   type ReviewsState,
   told,
 } from './review.ts';
@@ -59,6 +61,7 @@ export interface ProposeRequest {
 export interface Guests {
   readonly seats: State<GuestSeat[]>;
   readonly reviews: State<ReviewsState | null>;
+  readonly shownReviews: State<ReviewsState | null>;
   open(draft: GuestDraft, context: Context): Promise<GuestOpened>;
   revoke(id: string, context: Context): Promise<{ revoked: boolean }>;
   forgetAlways(id: string, approval: string, context: Context): Promise<{ removed: boolean }>;
@@ -453,6 +456,67 @@ function guestPanel(floor: Floor | undefined, shown: () => GuestSeat[], context:
   return { seats, panel, recount };
 }
 
+function reviewPanel(floor: Floor | undefined, reviews: State<ReviewsState>, context: Context) {
+  const shown = createState<ReviewsState>({ next: reviews.value.next, reviews: {} });
+  let said = new Map<string, string>();
+  let life = new AbortController();
+  let stamp = '';
+  const plain = () => !scrubbing() || floor?.value.needed === false;
+  const settle = (generation: Map<string, string>, raw: string, text: string) => {
+    if (generation !== said || !said.has(raw) || life.signal.aborted) return;
+    said.set(raw, text);
+    publish();
+  };
+  const text = (raw: string, used: Set<string>): string => {
+    if (plain()) return raw;
+    used.add(raw);
+    const known = said.get(raw);
+    if (known !== undefined) return known;
+    said.set(raw, WAITING);
+    const generation = said;
+    const { signal } = life;
+    scrubHold()
+      .ready(signal)
+      .then(() => scrubValues(raw, { signal }))
+      .then(
+        (value) => settle(generation, raw, value),
+        () => settle(generation, raw, UNSCRUBBED)
+      );
+    return WAITING;
+  };
+  const publish = () => {
+    const used = new Set<string>();
+    const rows = Object.values(reviews.value.reviews).map((review): [string, Review] => [
+      review.id,
+      {
+        ...review,
+        text: text(review.text, used),
+        reason: review.reason === null ? null : text(review.reason, used),
+      },
+    ]);
+    for (const raw of [...said.keys()]) if (!used.has(raw)) said.delete(raw);
+    shown.replace(context, { ...reviews.value, reviews: Object.fromEntries(rows) });
+  };
+  const offFloor = floor?.subscribe(({ version, needed }) => {
+    const next = `${version}:${needed}`;
+    if (next === stamp) return;
+    stamp = next;
+    life.abort();
+    life = new AbortController();
+    said = new Map();
+    publish();
+  });
+  const off = reviews.subscribe(publish);
+  return {
+    shown,
+    close() {
+      off();
+      offFloor?.();
+      life.abort();
+    },
+  };
+}
+
 export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const { harness, agents } = options;
   const now = options.now ?? Date.now;
@@ -463,7 +527,8 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
   if (!seatsWatch) throw new Error('guests document is missing');
   const reviewsWatch = await harness.watchDoc(GuestReviewsDoc, context);
   if (!reviewsWatch) throw new Error('guest reviews document is missing');
-  const reviews = createState(copy(reviewsWatch.value));
+  const reviews = createState<ReviewsState>(copy(reviewsWatch.value));
+  const shownReviews = reviewPanel(options.floor, reviews, context);
   const links = new Map<string, number>();
   const ended = new Set<(id: string) => void>();
   const gone = new Map<string, Promise<void>>();
@@ -538,6 +603,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
   return {
     seats,
     reviews,
+    shownReviews: shownReviews.shown,
     async open(draft, using) {
       const at = now();
       const problem = checkDraft(draft, at, guestPolicy());
@@ -616,7 +682,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     policy: guestPolicy,
     dispose() {
       stopMigration();
-      panel.close();
+      for (const closed of [panel, shownReviews]) closed.close();
       if (timer) clearTimeout(timer);
       offPending?.();
       offReviews();

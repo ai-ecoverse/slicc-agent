@@ -29,6 +29,7 @@ import {
   REVIEWED_KIND,
   TAINTED_KIND,
 } from '../guests/attribution.ts';
+import { type Diagnostic, framing } from '../harness-text.ts';
 import { intentOf, withoutIntent } from '../intent/said.ts';
 import type { Ran } from '../kernel/trace.ts';
 import { type Lick, parseLick } from '../licks/lick.ts';
@@ -442,11 +443,6 @@ function tools(messages: Message[]): Map<string, ToolCall> {
   return found;
 }
 
-interface Diagnostic {
-  severity: string;
-  message: string;
-}
-
 interface Note {
   severity: 'error' | 'warn' | 'info';
   text: string;
@@ -455,32 +451,6 @@ interface Note {
 type Card = ToolCall & { notes?: Note[] };
 
 const RANK: Note['severity'][] = ['error', 'warn', 'info'];
-
-const LINE = /^\[(error|warn|info)\] (.*)$/;
-
-function rendered(diagnostics: readonly Diagnostic[]): string {
-  return `<harness>\n${diagnostics.map((item) => `[${item.severity}] ${item.message}`).join('\n')}\n</harness>`;
-}
-
-function parsed(text: string): Diagnostic[] | undefined {
-  const body = /^<harness>\n([\s\S]*)\n<\/harness>$/.exec(text)?.[1];
-  if (body === undefined) return undefined;
-  const found = body.split('\n').map((line) => LINE.exec(line));
-  if (!found.every((match): match is RegExpExecArray => match !== null)) return undefined;
-  return found.map(([, severity, message]) => ({ severity, message }) as Diagnostic);
-}
-
-function harness(
-  content: ModelMessage['content'],
-  data: unknown
-): { content: ModelMessage['content']; diagnostics: Diagnostic[] } {
-  const last = Array.isArray(content) ? content.at(-1) : undefined;
-  const stored = (data as { diagnostics?: unknown } | undefined)?.diagnostics;
-  const listed = Array.isArray(stored) ? (stored as Diagnostic[]) : parsed(last?.text ?? '');
-  if (!listed?.length || last?.type !== 'text' || last.text !== rendered(listed))
-    return { content, diagnostics: [] };
-  return { content: (content as Block[]).slice(0, -1), diagnostics: listed };
-}
 
 const count = (value: string | undefined): string => Number(value).toLocaleString('en');
 
@@ -558,7 +528,7 @@ function settle(
 ): void {
   const call = calls.get(result.toolCallId ?? '') as Card | undefined;
   if (!call) return;
-  const split = harness(result.content, data);
+  const split = framing(result.content, data);
   call.output = textOf(split.content);
   const code = split.diagnostics.map(exitedWith).find((item) => item !== undefined);
   const notes = split.diagnostics.filter((item) => exitedWith(item) === undefined);

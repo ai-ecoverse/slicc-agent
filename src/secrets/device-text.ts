@@ -1,6 +1,10 @@
 import type { ConversationView, EntryRecord } from '@earendil-works/pi-durable';
 import { JUDGE_KIND } from '../approvals/aligned.ts';
+import { ASKED_KIND, GUEST_INPUT_KIND } from '../guests/attribution.ts';
+import { framing, rendered } from '../harness-text.ts';
+import type { Ran } from '../kernel/trace.ts';
 import { formatLick, type Lick, parseLick } from '../licks/lick.ts';
+import { RAN_KEY, ranOf } from '../ran/shown.ts';
 import type { Floor } from './projection.ts';
 import { scrubbing, scrubHold, scrubValues } from './scrub.ts';
 
@@ -38,7 +42,7 @@ function scrubbed(text: string, signal: AbortSignal): Promise<string> {
 }
 
 type Json = Record<string, unknown>;
-type Message = { content?: unknown; stopReason?: unknown };
+type Message = { content?: unknown; stopReason?: unknown; isError?: unknown };
 type Item = { content?: unknown; entry?: EntryRecord };
 type ReadText = (text: string, lick?: Lick, failed?: string) => string;
 type Reader = (owner: object) => ReadText;
@@ -112,9 +116,9 @@ function live(doc: Live, read: Reader): Live {
   );
 }
 
-function content(value: unknown, marker: boolean, read: ReadText): unknown {
+function content(value: unknown, marker: boolean, read: ReadText, failed?: string): unknown {
   const text = (value: string) => {
-    if (marker) return read(value);
+    if (marker) return read(value, undefined, failed);
     if (!value.startsWith('<lick ') || !value.includes('channel="sudo-run"')) return value;
     const lick = parseLick(value);
     return lick?.channel === 'sudo-run' ? read(value, lick) : value;
@@ -132,8 +136,120 @@ function content(value: unknown, marker: boolean, read: ReadText): unknown {
   return changed ? parts : value;
 }
 
+type Part = { type: string; text?: string };
+type Show = (text: string) => string;
+type Result = Message & { details?: unknown };
+
+const projected = new WeakMap<EntryRecord, { key: string; entry: EntryRecord }>();
+
+function shownRan(ran: Ran, show: Show): Ran {
+  const { exit } = ran;
+  return {
+    programs: ran.programs.map(({ name, status, signal, quiet }) => ({
+      name: show(name),
+      ...(typeof status === 'number' ? { status } : {}),
+      ...(typeof signal === 'string' ? { signal: show(signal) } : {}),
+      ...(quiet === true ? { quiet } : {}),
+    })),
+    ms: ran.ms,
+    ...(typeof ran.more === 'number' ? { more: ran.more } : {}),
+    ...(typeof ran.dropped === 'number' ? { dropped: ran.dropped } : {}),
+    ...(exit
+      ? {
+          exit: {
+            status: exit.status,
+            ...(typeof exit.signal === 'string' ? { signal: show(exit.signal) } : {}),
+          },
+        }
+      : {}),
+    ...(typeof ran.intent === 'string' ? { intent: show(ran.intent) } : {}),
+  };
+}
+
+function shownDetails(details: unknown, show: Show): Json | undefined {
+  const ran = ranOf(details);
+  const patch = (details as Json | null | undefined)?.patch;
+  const shown = {
+    ...(ran ? { [RAN_KEY]: shownRan(ran, show) } : {}),
+    ...(typeof patch === 'string' ? { patch: show(patch) } : {}),
+  };
+  return Object.keys(shown).length ? shown : undefined;
+}
+
+function failedResult(raw: EntryRecord, read: Reader): EntryRecord {
+  const [message, ...more] = (raw.model ?? []) as readonly Result[];
+  if (!message?.isError) return raw;
+  const own = read(raw);
+  const said: string[] = [];
+  const show = (text: string) => {
+    const shown = own(text, undefined, UNSCRUBBED);
+    said.push(shown);
+    return shown;
+  };
+  const split = framing(message.content as string | readonly Part[] | undefined, raw.data);
+  const parts = typeof split.content === 'string' ? [] : [...(split.content ?? [])];
+  const output =
+    typeof split.content === 'string'
+      ? split.content
+      : parts.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('');
+  const whole = output ? show(output) : '';
+  const stored = (raw.data as { diagnostics?: unknown } | undefined)?.diagnostics;
+  const listed = (Array.isArray(stored) ? stored : split.diagnostics) as Part[];
+  const notes = listed.map((item) => ({
+    severity: String((item as { severity?: unknown }).severity),
+    message: show(String((item as { message?: unknown }).message ?? '')),
+  }));
+  const first = parts.findIndex((part) => part.type === 'text');
+  const content =
+    typeof split.content === 'string'
+      ? whole
+      : [
+          ...parts.map((part, at) =>
+            part.type === 'text' ? { ...part, text: at === first ? whole : '' } : part
+          ),
+          ...(split.diagnostics.length ? [{ type: 'text', text: rendered(notes) }] : []),
+        ];
+  const details = shownDetails(message.details, show);
+  const { details: _details, content: _content, ...rest } = message;
+  const { data: _data, ...entry } = raw;
+  const shown = {
+    ...entry,
+    model: [{ ...rest, content, ...(details ? { details } : {}) }, ...more],
+    ...(Array.isArray(stored) ? { data: { diagnostics: notes } } : {}),
+  } as unknown as EntryRecord;
+  const key = said.join('\u0000');
+  const known = projected.get(raw);
+  if (known?.key === key) return known.entry;
+  projected.set(raw, { key, entry: shown });
+  return shown;
+}
+
+function guestData(data: unknown, own: ReadText, keys: readonly string[]): unknown {
+  if (!data || typeof data !== 'object') return data;
+  let next = data as Json;
+  for (const key of keys) {
+    const text = next[key];
+    if (typeof text === 'string' && text)
+      next = within(next, key, own(text, undefined, UNSCRUBBED));
+  }
+  return next;
+}
+
+function guestEntry(raw: EntryRecord, read: Reader): EntryRecord {
+  const own = read(raw);
+  if (raw.kind === ASKED_KIND)
+    return within(raw, 'data', guestData(raw.data, own, ['name', 'text']));
+  const model = each(raw.model as readonly Message[] | undefined, (message) =>
+    within(message, 'content', content(message.content, true, own, UNSCRUBBED))
+  );
+  return within(within(raw, 'model', model), 'data', guestData(raw.data, own, ['name']));
+}
+
 function record(raw: EntryRecord, read: Reader, remote = false): EntryRecord {
   if (raw.kind === JUDGE_KIND && !remote) return within(raw, 'data', said(raw.data, 'error', read));
+  if (raw.kind === 'pi.tool-result') return failedResult(raw, read);
+  if (!remote && (raw.kind === ASKED_KIND || raw.kind === GUEST_INPUT_KIND))
+    return guestEntry(raw, read);
   const marker = raw.kind === 'pi.reset' || raw.kind === 'pi.compaction';
   const assistant = raw.kind === 'pi.assistant';
   if (!raw.model?.length || (!assistant && raw.kind !== 'pi.user' && (remote || !marker)))
@@ -399,7 +515,9 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
     const items = each(queue?.items, (item) => {
       const own = read(item);
       const entry = item.entry && record(item.entry, read);
-      return within(within(item, 'entry', entry), 'content', content(item.content, false, own));
+      const guest = item.entry?.kind === GUEST_INPUT_KIND;
+      const said = content(item.content, guest, own, UNSCRUBBED);
+      return within(within(item, 'entry', entry), 'content', said);
     });
     const doc = view.docs['pi.live'] as Live | undefined;
     const shownLive = doc && live(doc, read);

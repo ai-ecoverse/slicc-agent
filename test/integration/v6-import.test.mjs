@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { launch, staged } from './chrome.mjs';
+import { proxyId } from './fixtures/seeds.mjs';
 import {
   DIRECTORY,
   directory,
@@ -38,7 +39,10 @@ const helpers = () => {
     stage('the agent');
     const answers = Array.from({ length: 6 }, (_, n) => `answer=Answer ${n + 1}.`).join('&');
     const owner = await startAgent({
-      worker: () => new Worker(`/dist-test/main-worker.js?${answers}${query}`, { type: 'module' }),
+      worker: () =>
+        (window.worker = new Worker(`/dist-test/main-worker.js?${answers}${query}`, {
+          type: 'module',
+        })),
       kernel: {
         connect: (options) =>
           window.kernel.connect(options?.user ? { user: options.user } : undefined),
@@ -115,6 +119,12 @@ const helpers = () => {
     await out.write(end);
     await out.close();
   };
+  window.seal = (record) =>
+    new Promise((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => resolve();
+      window.worker.postMessage({ seal: record, sealed: channel.port2 }, [channel.port2]);
+    });
   window.imported = (path, flags = '') => window.sh(`freezer import ${flags} ${path}`);
   window.rows = () =>
     window.connection.frozen.value
@@ -1600,4 +1610,90 @@ test('a SLICC 6 tab that writes while the files move fails the in-place import, 
   assert.equal(after.homes, '');
   assert.equal(after.directory, 0);
   assert.equal(after.rows, 0);
+});
+
+test('a failed import shows its path and error to devices only scrubbed, and masks them again when a value in them is sealed later', async (t) => {
+  const page = await booted(t);
+  const sealed = {
+    kind: 'secret',
+    name: 'IMPORTDIR',
+    value: 'SEEDED-IMPORT-1',
+    placeholder: proxyId(790),
+  };
+  const late = {
+    kind: 'secret',
+    name: 'IMPORTLATE',
+    value: 'LATE-IMPORT-1',
+    placeholder: proxyId(791),
+  };
+  const seen = await staged(
+    page,
+    'a failed import',
+    async ({ sealed, late }) => {
+      const seen = [];
+      const add = () => seen.push(JSON.stringify(window.connection.importing.value));
+      add();
+      window.connection.importing.subscribe(add);
+      await window.seal(sealed);
+      const version = window.connection.vault.value.version;
+      await when(
+        [window.connection.vault],
+        () => window.connection.vault.value.version > version,
+        'the sealed path'
+      );
+      const cli = await window.imported(`/tmp/${sealed.value}/cli`, '--in-place');
+      const answer = await window.connection.control.importProfile(
+        {
+          upload: null,
+          data: null,
+          inPlace: `/tmp/${sealed.value}/${late.value}`,
+          again: false,
+          preview: false,
+        },
+        BACKGROUND_CONTEXT
+      );
+      const text = () => window.connection.importing.value.text;
+      await when(
+        [window.connection.importing],
+        () => window.connection.importing.value.phase === 'failed' && text() !== '',
+        'the shown failure'
+      );
+      const before = text();
+      const cut = seen.length;
+      const next = window.connection.vault.value.version;
+      await window.seal(late);
+      await when(
+        [window.connection.vault],
+        () => window.connection.vault.value.version > next,
+        'the later seal'
+      );
+      await Promise.race([
+        when(
+          [window.connection.importing],
+          () => text().includes(late.placeholder),
+          'the new text'
+        ),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+      return {
+        error: answer.error,
+        cli: { status: cli.status, out: cli.stdout + cli.stderr },
+        before,
+        after: seen.slice(cut),
+        last: text(),
+        seen,
+      };
+    },
+    { sealed, late }
+  );
+  const dir = `/tmp/${proxyId(790)}`;
+  assert.equal(seen.error, `${dir}/LATE-IMPORT-1 isn't a SLICC 6 upgrade in /slicc-v6-upgrade`);
+  assert.deepEqual(seen.cli, {
+    status: 1,
+    out: `freezer: ${dir}/cli isn't a SLICC 6 upgrade in /slicc-v6-upgrade\n`,
+  });
+  assert.equal(seen.before, seen.error);
+  for (const text of seen.seen) assert.ok(!text.includes('SEEDED-IMPORT'), text);
+  for (const text of seen.after) assert.ok(!text.includes('LATE-IMPORT'), text);
+  assert.equal(seen.last, `${dir}/${proxyId(791)} isn't a SLICC 6 upgrade in /slicc-v6-upgrade`);
 });

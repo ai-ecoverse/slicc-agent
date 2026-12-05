@@ -43,6 +43,7 @@ import type { ChangesRuntime } from './changes/index.ts';
 import { createAgentControl, type HostLicks, type HostScoops } from './control.ts';
 import { trackDeliveries } from './deliveries.ts';
 import type { FreezerRuntime, FrozenCone } from './freezer/index.ts';
+import { shownImports } from './freezer/shown.ts';
 import { IDLE, type ImportProgress } from './freezer/v6.ts';
 import { captureGate } from './guests/capture.ts';
 import { createGuests, type Guests } from './guests/index.ts';
@@ -499,6 +500,9 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     texts.error
   );
   const control: AgentControl = { ...made, ...runs.controls };
+  const imports =
+    options.freezer && shownImports(options.freezer.importing, options.secrets?.vault);
+  options.freezer?.showErrors?.(texts.error);
   const remote = createRemote({
     displayEntries: texts.remote,
     displayError: texts.error,
@@ -526,7 +530,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     memories: options.memory?.memories ?? createState<MemoryEntry[]>([]),
     memoryScopes: options.memory?.scopes ?? createState<MemoryScope[]>([]),
     frozen: options.freezer?.frozen ?? createState<FrozenCone[]>([]),
-    importing: options.freezer?.importing ?? createState<ImportProgress>(IDLE),
+    importing: imports?.state ?? createState<ImportProgress>(IDLE),
     changes: options.changes?.view ?? createState<ChangesView>({ unavailable: null, changes: [] }),
     monitor: monitor.state,
     vault: options.secrets?.vault ?? idleVault,
@@ -587,6 +591,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
       mounted.dispose();
       labels.dispose();
       texts.close();
+      imports?.close();
       slims.dispose();
       for (const off of untouch) off();
       options.freezer?.close();

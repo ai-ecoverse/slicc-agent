@@ -575,7 +575,12 @@ for (const mode of ['ok', 'refusal', 'frozen'])
         }
         await turn;
         await until(
-          () => entries(viewer.transcript.value).some((e) => e.kind === 'pi.tool-result'),
+          () =>
+            [local, viewer].every((c) =>
+              entries(c.transcript.value).some(
+                (e) => e.kind === 'pi.tool-result' && e.model?.[0]?.content?.[0]?.text
+              )
+            ),
           'tool result'
         );
         if (mode === 'ok')
