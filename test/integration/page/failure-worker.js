@@ -1,0 +1,133 @@
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { createModels } from '@earendil-works/pi-ai/models';
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+} from '@earendil-works/pi-ai/providers/faux';
+import { createRegistry, defineExtension, defineTool, section } from '@earendil-works/pi-durable';
+import { obj } from '@earendil-works/pi-schema';
+import { verdictEntry } from '../../../src/approvals/judge.ts';
+import { hostAgent, openAgent, serveConnections } from '../../../src/index.ts';
+import { secretsExtension } from '../../../src/secrets/extension.ts';
+import { scrubWith } from '../../../src/secrets/scrub.ts';
+import { listenVault, Vault } from '../../../src/secrets/vault.ts';
+import { createState } from '../../../src/state.ts';
+
+const vault = new Vault();
+listenVault(self, vault);
+scrubWith(vault);
+const query = new URLSearchParams(self.location.search);
+const faux = fauxProvider(
+  query.has('tps')
+    ? { tokensPerSecond: Number(query.get('tps')), tokenSize: { min: 1, max: 1 } }
+    : {}
+);
+const diagnosed = (message, marker) =>
+  marker
+    ? {
+        ...message,
+        diagnostics: [
+          {
+            type: 'provider_error',
+            timestamp: 1,
+            error: { name: 'Error', message: `Diagnosed ${marker}`, stack: `Error: ${marker}` },
+            details: { body: `Body ${marker}` },
+          },
+        ],
+      }
+    : message;
+faux.setResponses(
+  query.getAll('step').map((step) => {
+    const { error, answer, diagnostics, tool } = JSON.parse(step);
+    const message = tool
+      ? fauxAssistantMessage([fauxToolCall(tool, {})], { stopReason: 'toolUse' })
+      : error
+        ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: error })
+        : fauxAssistantMessage(answer);
+    return diagnosed(message, diagnostics);
+  })
+);
+const models = createModels();
+models.setProvider(faux.provider);
+const names = {
+  state: createState({ names: [], exposed: [], error: null, files: [] }),
+  settled: async () => {},
+};
+const registry = createRegistry();
+const noted = query.get('note');
+const finished = Promise.withResolvers();
+const note = defineTool({
+  name: 'note_failure',
+  description: 'Record a failing note.',
+  parameters: obj({}),
+  execute: async (_args, api, context) => {
+    api.diagnostic({ severity: 'error', code: `code ${noted}`, message: `Tool note ${noted}` });
+    await api.details({ noting: true }, context);
+    await finished.promise;
+    return { output: [{ type: 'text', text: 'Noted.' }] };
+  },
+});
+registry.install({ ...secretsExtension({ vault, names }), ...(noted ? { tools: [note] } : {}) });
+const broken = query.get('section');
+if (broken)
+  registry.install(
+    defineExtension({
+      name: 'broken-notes',
+      sections: [
+        section('notes', () => {
+          throw new Error(broken);
+        }),
+      ],
+    })
+  );
+const delay = Number(query.get('delay') ?? 600000);
+const compaction = {
+  enabled: true,
+  reserveTokens: 127999,
+  keepRecentTokens: 1,
+  backgroundTokens: 0,
+};
+const hosted = openAgent({
+  registry,
+  models,
+  model: { provider: 'faux', modelId: 'faux-1' },
+  settings: {
+    retry: { maxRetries: 1, baseDelayMs: delay, maxAgentDelayMs: delay },
+    ...(query.has('compact') ? { compaction } : {}),
+  },
+}).then((agent) =>
+  hostAgent(agent, { secrets: { vault: vault.state, list: () => names.state.value } })
+);
+serveConnections(self, hosted);
+const watches = { open: 0 };
+void hosted.then((host) => {
+  const proto = Object.getPrototypeOf(host.agent.cone());
+  const watch = proto.watch;
+  proto.watch = async function (...args) {
+    const made = await watch.apply(this, args);
+    const stop = made.stop.bind(made);
+    let stopped = false;
+    watches.open += 1;
+    made.stop = () => {
+      if (!stopped) watches.open -= 1;
+      stopped = true;
+      return stop();
+    };
+    return made;
+  };
+});
+self.addEventListener('message', ({ data }) => {
+  if (data?.watches) data.done.postMessage(watches.open);
+  if (data?.finish) {
+    finished.resolve();
+    data.done.postMessage(true);
+  }
+  if (!data?.verdict) return;
+  const item = { id: 'apr-audit', kind: 'sudo', state: 'denied' };
+  void hosted
+    .then((host) =>
+      host.agent.cone().submit(verdictEntry(item, { error: data.verdict }, 1), BACKGROUND_CONTEXT)
+    )
+    .then(() => data.done.postMessage(true));
+});

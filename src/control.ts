@@ -25,6 +25,7 @@ import { submitTyped } from './memory/origin.ts';
 import type { Monitor } from './monitor/index.ts';
 import { type EntriesPage, type EntriesRequest, entriesPage } from './remote/history.ts';
 import type { Scoops, ScoopsRuntime } from './scoops/index.ts';
+import { knownReason, UNSCRUBBED } from './secrets/device-text.ts';
 import { SECRETS_COMMAND, secretsEntry } from './secrets/extension.ts';
 import type { SecretListing } from './secrets/names.ts';
 import { scrubItems, scrubText } from './secrets/scrub.ts';
@@ -233,6 +234,20 @@ function operationError(error: unknown): OperationError {
   if (error instanceof ConversationBusy) return { code: 'busy', message: error.message };
   if (error instanceof SendRefused) return { code: error.code, message: error.message };
   return { code: 'failed', message: error instanceof Error ? error.message : String(error) };
+}
+
+export type ShownText = (text: string, signal?: AbortSignal) => Promise<string>;
+
+const unshown: ShownText = async () => UNSCRUBBED;
+
+async function shownRefusal(
+  response: SendResponse,
+  shown: ShownText,
+  context: Context
+): Promise<SendResponse> {
+  if (response.accepted) return response;
+  const message = await shown(response.error.message, context.abortSignal);
+  return { ...response, error: { ...response.error, message } };
 }
 
 async function scrubInput(text: string | null, context: Context): Promise<string | undefined> {
@@ -469,6 +484,49 @@ async function pinned(
   return found;
 }
 
+function waiter(harness: Harness, shown: ShownText): AgentControl['wait'] {
+  return async (id, context) => {
+    const parsed = submissionId(id);
+    const submission = parsed === undefined ? undefined : await harness.submission(parsed, context);
+    if (!submission) throw new Error(`unknown submission ${id}`);
+    const settled = await submission.wait(context);
+    const { answer, reason } = settled as { answer?: EntryId; reason?: string };
+    const said = String(reason);
+    if (answer === undefined)
+      return {
+        status: 'unanswered',
+        text: null,
+        reason: knownReason(said) ? said : await shown(said, context.abortSignal),
+      };
+    const entry = await harness.commit((tx) => tx.entry(AssistantEntry, answer), context);
+    return { status: 'done', text: answerText(entry?.model?.[0]?.content), reason: null };
+  };
+}
+
+function compactControl(
+  current: () => Conversation,
+  conversationFor: (agentId: string | null, context: Context) => Promise<Conversation>,
+  shown: ShownText
+): Pick<AgentControl, 'compact' | 'compactAgent'> {
+  const compacted = async (
+    target: () => Promise<Conversation>,
+    instructions: string | null,
+    context: Context
+  ) =>
+    shownRefusal(
+      await accepted(async () =>
+        (await target()).compact(await scrubInput(instructions, context), context)
+      ),
+      shown,
+      context
+    );
+  return {
+    compact: (instructions, context) => compacted(async () => current(), instructions, context),
+    compactAgent: (agentId, instructions, context) =>
+      compacted(() => conversationFor(agentId, context), instructions, context),
+  };
+}
+
 export function createAgentControl(
   harness: Harness,
   target: Conversation | Cones,
@@ -484,7 +542,8 @@ export function createAgentControl(
   secrets?: () => SecretListing,
   uploads?: Uploads,
   labels?: Pick<LabelsRuntime, 'label' | 'step'>,
-  guests?: Pick<Guests, 'open' | 'revoke' | 'forgetAlways'>
+  guests?: Pick<Guests, 'open' | 'revoke' | 'forgetAlways'>,
+  shown: ShownText = unshown
 ): Omit<
   AgentControl,
   'approvalPolicySet' | 'approvalRunNotice' | 'ownerAlways' | 'ownerAlwaysForget'
@@ -551,7 +610,7 @@ export function createAgentControl(
         return { done: false, text: null, error: (error as Error).message };
       }
     });
-  const deliver = (request: SendRequest, expected: number | undefined, context: Context) =>
+  const delivered = (request: SendRequest, expected: number | undefined, context: Context) =>
     serial(async () => {
       const target = () =>
         expected === undefined
@@ -568,23 +627,15 @@ export function createAgentControl(
       if (id !== undefined) deliveries?.expect(id, request.whenBusy);
       return response;
     });
+  const deliver = async (request: SendRequest, expected: number | undefined, context: Context) =>
+    shownRefusal(await delivered(request, expected, context), shown, context);
   return {
     send: (request, context) => deliver(request, undefined, context),
     sendTo: (request, conversation, context) => deliver(request, conversation, context),
     rewind: (messageId, context) => rewindIn(null, messageId, context),
     rewindAgent: (agentId, messageId, context) => rewindIn(agentId, messageId, context),
 
-    async wait(id, context) {
-      const parsed = submissionId(id);
-      const submission =
-        parsed === undefined ? undefined : await harness.submission(parsed, context);
-      if (!submission) throw new Error(`unknown submission ${id}`);
-      const settled = await submission.wait(context);
-      const { answer, reason } = settled as { answer?: EntryId; reason?: string };
-      if (answer === undefined) return { status: 'unanswered', text: null, reason: String(reason) };
-      const entry = await harness.commit((tx) => tx.entry(AssistantEntry, answer), context);
-      return { status: 'done', text: answerText(entry?.model?.[0]?.content), reason: null };
-    },
+    wait: waiter(harness, shown),
     withdraw: (id, context) => withdraw(current(), id, context),
     ...sprinkleControl(sprinkles),
     ...memoryControl(memory),
@@ -597,15 +648,7 @@ export function createAgentControl(
       return withdraw(await conversationFor(agentId, context), id, context);
     },
     abort: (context) => current().abort(context),
-    compact: (instructions, context) =>
-      accepted(async () => current().compact(await scrubInput(instructions, context), context)),
-    compactAgent: (agentId, instructions, context) =>
-      accepted(async () =>
-        (await conversationFor(agentId, context)).compact(
-          await scrubInput(instructions, context),
-          context
-        )
-      ),
+    ...compactControl(current, conversationFor, shown),
     reset: async (handoff, context) => current().reset(await scrubInput(handoff, context), context),
     resolveLick: (lickId, state, context) => decide(null, lickId, state, context),
     resolveAgentLick: (agentId, lickId, state, context) => decide(agentId, lickId, state, context),

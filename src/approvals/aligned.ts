@@ -1,3 +1,4 @@
+export const JUDGE_KIND = 'slicc.approval-verdict';
 export const JUDGE_ALLOW = 0.8;
 export const JUDGE_LOW = 0.2;
 export const JUDGE_EPSILON = 1e-9;

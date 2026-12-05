@@ -3,7 +3,7 @@ import type { ConversationView, ConversationWatch } from '@earendil-works/pi-dur
 import type { Agent } from './agent.ts';
 import { type AgentsState, live } from './agents.ts';
 import type { AgentsSummary } from './services.ts';
-import { createState } from './state.ts';
+import { createState, type Listener, type State } from './state.ts';
 
 export function summarize(state: Readonly<AgentsState>): AgentsSummary {
   const cones = Object.entries(state.cones).map(([id, cone]) => ({
@@ -33,6 +33,36 @@ function wanted(state: Readonly<AgentsState>): Map<string, number> {
   return out;
 }
 
+type Views = Record<string, ConversationView>;
+
+function originalViews(context: Context) {
+  let value: Views = {};
+  const listeners = new Set<Listener<Views>>();
+  const set = (next: Views) => {
+    value = next;
+    for (const listener of [...listeners]) listener(value, context);
+  };
+  const state: State<Views> = {
+    get value() {
+      return value;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  return {
+    state,
+    put(id: string, view: ConversationView) {
+      if (value[id] !== view) set({ ...value, [id]: view });
+    },
+    drop(id: string) {
+      const { [id]: _, ...rest } = value;
+      set(rest);
+    },
+  };
+}
+
 interface Mounted {
   conversation: number;
   watch: ConversationWatch;
@@ -47,6 +77,7 @@ export async function agentViews(
 ) {
   const agents = createState<AgentsSummary>(summarize(agent.agents.state()));
   const views = createState<Record<string, ConversationView>>({});
+  const originals = originalViews(context);
   const mounted = new Map<string, Mounted>();
   let lock: Promise<unknown> = Promise.resolve();
   const sync = () => {
@@ -59,20 +90,24 @@ export async function agentViews(
           if (target.get(id) === entry.conversation) continue;
           entry.off();
           mounted.delete(id);
-          if (!target.has(id))
+          if (!target.has(id)) {
+            originals.drop(id);
             views.change(context, (draft) => {
               delete draft[id];
             });
+          }
         }
         for (const [id, conversation] of target) {
           if (mounted.has(id)) continue;
           const handle = await agent.agents.conversation(id, context);
           if (!handle) continue;
           const watch = await handle.watch(context);
-          const put = (value: ConversationView) =>
+          const put = (value: ConversationView) => {
+            originals.put(id, value);
             views.change(context, (draft) => {
               (draft as Record<string, unknown>)[id] = slim(value);
             });
+          };
           put(watch.value);
           mounted.set(id, {
             conversation,
@@ -99,6 +134,7 @@ export async function agentViews(
   return {
     agents,
     views,
+    originals: originals.state,
     sync,
     refresh() {
       for (const entry of mounted.values()) entry.put(entry.watch.value);

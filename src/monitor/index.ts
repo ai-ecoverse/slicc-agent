@@ -14,6 +14,7 @@ import type {
 import { type AgentsState, live } from '../agents.ts';
 import { contextTokens } from '../context.ts';
 import type { Report, Reports } from '../reports.ts';
+import { UNSCRUBBED } from '../secrets/device-text.ts';
 import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
 import { scrubValues } from '../secrets/scrub.ts';
@@ -209,6 +210,27 @@ function liveAgents(state: Readonly<AgentsState>) {
       conversation: scoop.conversation,
     }));
   return [...cones, ...scoops];
+}
+
+function noted(feed: MonitorFeed, say: (text: string) => string): MonitorFeed {
+  return {
+    ...feed,
+    agents: feed.agents.map((row) => ({
+      ...row,
+      retry: row.retry && { ...row.retry, error: say(row.retry.error) },
+      failed: row.failed === null ? null : say(row.failed),
+    })),
+    problems: feed.problems.map((row) => ({ ...row, message: say(row.message) })),
+  };
+}
+
+async function notes(texts: readonly string[], signal: AbortSignal): Promise<readonly string[]> {
+  try {
+    return await scrubValues(texts, { signal });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return texts.map(() => UNSCRUBBED);
+  }
 }
 
 export function narrowed(feed: MonitorFeed, programs: ReadonlyMap<number, string>): MonitorFeed {
@@ -414,7 +436,7 @@ class Session {
       at: report.at,
       agentId: owner,
       kind: report.id.startsWith('task:') ? 'task' : 'report',
-      message: redacted(report.message),
+      message: report.message,
       report: { type: report.type, source: report.source },
       ...(report.taskId === null ? {} : { taskId: String(report.taskId) }),
     });
@@ -429,7 +451,7 @@ class Session {
       at: this.#settings.now(),
       agentId: conversations(this.#options.agents.state()).get(task.conversationId) ?? null,
       kind: 'task',
-      message: redacted(outcome.status === 'faulted' ? outcome.error.message : outcome.reason),
+      message: outcome.status === 'faulted' ? outcome.error.message : outcome.reason,
     });
     return true;
   }
@@ -461,7 +483,7 @@ class Session {
       ? {
           attempt: generation.attempt,
           since: this.#since(`retry:${agent.id}`),
-          error: redacted(generation.retry.error),
+          error: generation.retry.error,
         }
       : null;
     if (retry)
@@ -474,7 +496,7 @@ class Session {
       });
     const last = lastAssistant(view);
     const failed =
-      last?.message.stopReason === 'error' ? redacted(last.message.errorMessage || 'error') : null;
+      last?.message.stopReason === 'error' ? last.message.errorMessage || 'error' : null;
     if (failed && last)
       this.#problem({
         id: `turn:${last.id}`,
@@ -638,9 +660,17 @@ export function createMonitor(options: MonitorOptions): Monitor {
   type Snapshot = { feed: MonitorFeed; words: readonly (readonly string[])[] };
   let latest: Snapshot | undefined;
   const cache = displayCache((words: Snapshot['words'], signal) => scrubValues(words, { signal }));
+  const texts = displayCache(notes);
   const panel = new Projection(
     options.floor,
-    async ({ feed, words }: Snapshot, signal) => {
+    async ({ feed: raw, words }: Snapshot, signal) => {
+      const found: string[] = [];
+      noted(raw, (text) => {
+        found.push(text);
+        return text;
+      });
+      const said = await texts.read(found, signal);
+      const feed = noted(raw, () => redacted(said.shift() as string));
       const shown = await cache.read(words, signal);
       const programs = new Map<number, string>();
       const processes =
@@ -656,7 +686,10 @@ export function createMonitor(options: MonitorOptions): Monitor {
       state.replace(context, next?.owner ?? emptyFeed());
       viewState.replace(context, next?.view ?? emptyFeed());
     },
-    cache.clear
+    () => {
+      cache.clear();
+      texts.clear();
+    }
   );
   const publish = (feed: MonitorFeed, words: Snapshot['words']) => {
     latest = { feed, words };

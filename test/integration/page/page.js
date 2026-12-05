@@ -1,4 +1,4 @@
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, withCancel } from '@earendil-works/chord/context';
 import { SliccKernelEnv, startAgent } from '../../../src/index.ts';
 import {
   acceptWorkerMessage,
@@ -17,6 +17,7 @@ globalThis.startAgent = startAgent;
 globalThis.SliccKernelEnv = SliccKernelEnv;
 globalThis.createAgentModel = createAgentModel;
 globalThis.BACKGROUND_CONTEXT = BACKGROUND_CONTEXT;
+globalThis.withCancel = withCancel;
 globalThis.remoteControl = remoteControl;
 globalThis.connectAgent = connectAgent;
 globalThis.connectGuest = connectGuest;

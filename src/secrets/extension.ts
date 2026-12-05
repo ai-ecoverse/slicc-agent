@@ -67,6 +67,12 @@ async function rebuiltResult(
       get: () => item.message,
       set: (message) => void (diagnostics[at] = { ...item, message }),
     });
+    const { code } = item;
+    if (code !== undefined)
+      found.push({
+        get: () => code,
+        set: (next) => void (diagnostics[at] = { ...(diagnostics[at] as typeof item), code: next }),
+      });
   });
   let replaced = details;
   if (details !== undefined)
