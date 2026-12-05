@@ -28,7 +28,9 @@ export class MemoryAdapter extends Emitter<MemoryEvents> implements MemoryPort {
 
   save(draft: MemoryDraft): Memory {
     const previous = this.list().find((row) => row.id === draft.id);
-    const scope = this.scopes().find((row) => row.id === draft.scope);
+    const scope = this.scopes().find((row) =>
+      draft.scope === 'global' ? row.name === 'global' && !row.group : row.id === draft.scope
+    );
     attempt(
       scope
         ? this.#connection.control.memorySave(

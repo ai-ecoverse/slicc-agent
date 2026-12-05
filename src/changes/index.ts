@@ -116,7 +116,7 @@ const piped = (words: readonly string[], command: string) =>
   `printf '%s\\n' ${words.map(quote).join(' ')} | ${command}`;
 
 async function shownOne(env: Env, repo: string, path: string, context: Context) {
-  const ran = await git(env, repo, ['show', `:${path}`], context);
+  const ran = await git(env, repo, ['show', `:0:${path}`], context);
   return ran.code === 0 ? shown(ran.out) : null;
 }
 
@@ -148,7 +148,7 @@ async function befores(
     : await run(
         env,
         piped(
-          paths.map((path) => `:${path}`),
+          paths.map((path) => `:0:${path}`),
           gitIn(repo, 'cat-file --batch-check')
         ),
         ROOT,
@@ -198,7 +198,7 @@ async function sideOf(
   const after = read?.ok ? textOf(read.value) : null;
   const index =
     before === null && pending.status !== 'added'
-      ? await git(env, repo, ['rev-parse', '--verify', `:${pending.path}`], context)
+      ? await git(env, repo, ['rev-parse', '--verify', `:0:${pending.path}`], context)
       : null;
   const work =
     read?.ok && after === null

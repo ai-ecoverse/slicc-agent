@@ -247,6 +247,32 @@ test('changes with the real wasm-git: a local repo with a modified, an added and
     return { sibling, left: listed().map((row) => row.path) };
   });
   assert.deepEqual(literal, { sibling: 'dirty', left: ['/home/proj/star1.txt'] });
+  const indexed = await staged(page, 'two index paths starting at stage zero', async () => {
+    const { client, listed, until, model, text } = globalThis.git;
+    await client.run(
+      [
+        'bash',
+        '-c',
+        "printf 'plain base' > foo; printf 'colon base' > '0:foo'; git add -- foo '0:foo'; printf 'plain dirty' > foo; printf 'colon dirty' > '0:foo'",
+      ],
+      { cwd: '/home/proj' }
+    );
+    await until(
+      () =>
+        listed().some(
+          (row) =>
+            row.path === '/home/proj/0:foo' &&
+            row.status === 'modified' &&
+            row.before !== null &&
+            row.after === 'colon dirty'
+        ),
+      'the colon filename'
+    );
+    const before = listed().find((row) => row.path === '/home/proj/0:foo').before;
+    await model.changes.revert('/home/proj/0:foo');
+    return { before, colon: await text('/home/proj/0:foo'), plain: await text('/home/proj/foo') };
+  });
+  assert.deepEqual(indexed, { before: 'colon base', colon: 'colon base', plain: 'plain dirty' });
   const rounds = await staged(page, 'the removed repository', async () => {
     const { client, model, until, listed, owner } = globalThis.git;
     const sh = (script) => client.run(['bash', '-c', script], { cwd: '/' });

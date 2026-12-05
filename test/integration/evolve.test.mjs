@@ -7,6 +7,30 @@ after(() => chrome.close());
 
 const EMPTY = { models: [], accounts: [] };
 
+test('a v2 follower receives EVERSION for handle-based Changes actions on a v1 owner', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const codes = await staged(page, 'v1 Changes owner', async () => {
+    await import('/dist-test/page.js');
+    const owner = await startTracked({
+      worker: () => new Worker('/dist-test/next-agent-worker.js?control-v1', { type: 'module' }),
+    });
+    const follower = await connectAgent(await owner.port({ pages: false }));
+    const outcomes = await Promise.all(
+      ['changeAcceptHandle', 'changeRevertHandle'].map((name) =>
+        follower.control[name]('old', BACKGROUND_CONTEXT).then(
+          () => 'accepted',
+          (error) => error.code
+        )
+      )
+    );
+    await follower.close();
+    await owner.release();
+    return outcomes;
+  });
+  assert.deepEqual(codes, ['EVERSION', 'EVERSION']);
+});
+
 const settingsSentence =
   "That SLICC runs another version of the agent's settings service, so this tab can't use it. Update both SLICCs, then reload this page.";
 

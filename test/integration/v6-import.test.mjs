@@ -922,8 +922,14 @@ test('a boot after an interrupted import never shows the skills and memory that 
         .map((command) => command.name)
         .filter((name) => name.startsWith('skill:imported')),
       memory: window.connection.memories.value
-        .map((item) => item.id)
-        .filter((id) => id.startsWith('global/projects/')),
+        .filter(
+          (item) =>
+            item.section === 'Projects' &&
+            window.connection.memoryScopes.value?.some(
+              (scope) => scope.id === item.scope && scope.name === 'global'
+            )
+        )
+        .map((item) => item.title),
     });
     stage('the half-imported state');
     const steps = [
@@ -951,7 +957,7 @@ test('a boot after an interrupted import never shows the skills and memory that 
       await terminal.fs.writeFile(path, text);
     }
     const dirty = await when(
-      [window.connection.commands, window.connection.memories],
+      [window.connection.commands, window.connection.memories, window.connection.memoryScopes],
       () => {
         const now = view();
         return now.skills.length > 0 && now.memory.length > 0 && now;
@@ -966,6 +972,7 @@ test('a boot after an interrupted import never shows the skills and memory that 
     const offs = await Promise.all([
       window.connection.commands.subscribe(look),
       window.connection.memories.subscribe(look),
+      window.connection.memoryScopes.subscribe(look),
     ]);
     look();
     const clean = await when(
@@ -973,7 +980,7 @@ test('a boot after an interrupted import never shows the skills and memory that 
       async () =>
         (await window.sh(`test -e ${dir}`)).status === 1 &&
         view().skills.length === 0 &&
-        view().memory.includes('global/projects/mine') &&
+        view().memory.includes('Mine') &&
         view(),
       'the rolled-back skills and memory'
     );
@@ -982,10 +989,14 @@ test('a boot after an interrupted import never shows the skills and memory that 
   });
   assert.deepEqual(seen.dirty, {
     skills: ['skill:imported-skill'],
-    memory: ['global/projects/imported'],
+    memory: ['Imported'],
   });
-  assert.deepEqual(seen.clean, { skills: [], memory: ['global/projects/mine'] });
-  assert.deepEqual(seen.views, [JSON.stringify(seen.clean)]);
+  assert.deepEqual(seen.clean, { skills: [], memory: ['Mine'] });
+  for (const snapshot of seen.views) {
+    const view = JSON.parse(snapshot);
+    assert.deepEqual(view.skills, []);
+    assert.ok(view.memory.length === 0 || JSON.stringify(view.memory) === '["Mine"]');
+  }
 });
 
 test('freezer import never writes memory through a symlink, and leaves its target and everything else alone', async (t) => {

@@ -44,7 +44,7 @@ const helpers = () => {
       );
     }
     const vault = fakeVault([seed]);
-    vault.holdReplies(seed.value);
+    vault.holdReplies(script ? `${repo}/plain.txt` : seed.value);
     let worker;
     const owner = await startTracked({
       worker: () => {
@@ -182,8 +182,8 @@ test('memory publishes empty snapshots while held, then only scrubbed scopes, ro
       await p.until(() => p.rows().some((row) => row.body.includes('Draft ')), 'the real save');
       const prior = p.rows()[0];
       const invalidated = await p.reseal(late, 'memories', (rows) => rows);
-      const afterVersion = await ok(edit(prior.id, 'not written'));
       const fresh = p.rows()[0];
+      const retained = prior.id === fresh.id && old.scope === fresh.scope;
       await p.local.control.memoryRemove(fresh.id, ctx);
       await p.until(() => !p.rows(p.viewer).length, 'the removal');
       const events = p.snapshots;
@@ -198,7 +198,7 @@ test('memory publishes empty snapshots while held, then only scrubbed scopes, ro
         stale,
         draft,
         pending,
-        afterVersion,
+        retained,
         invalidated,
         fresh,
         file,
@@ -215,10 +215,139 @@ test('memory publishes empty snapshots while held, then only scrubbed scopes, ro
   assert.equal(result.saved.body, `Edited ${seed.placeholder}`);
   assert.equal(result.stale, false);
   assert.ok(!JSON.stringify([result.draft, result.pending]).includes('Draft '));
-  assert.equal(result.afterVersion, false);
+  assert.ok(result.retained);
   assert.ok(result.invalidated);
   assert.equal(result.fresh.body, `Draft ${seed.placeholder} ${late.placeholder}`);
   assert.equal(result.file, '');
+});
+
+test('a memory edit survives an unrelated reload in Spectrum, and Remember from Everyone creates in Shared', async (t) => {
+  const page = await open(t);
+  const seen = await staged(page, 'the open memory edit', async () => {
+    p.vault.releaseReplies();
+    await p.until(() => p.rows().length, 'the memory row');
+    await import('/node_modules/@ai-ecoverse/slicc-spectrum/dist/slicc-ui.js');
+    const ui = document.createElement('slicc-memory');
+    ui.model = p.model;
+    document.body.append(ui);
+    const find = (selector) => ui.shadowRoot?.querySelector(selector);
+    const row = p.rows()[0];
+    await p.until(() => find('.head'), 'the Memory panel');
+    const select = async (scope) => {
+      const picker = find('[data-action="scope"]');
+      picker.value = scope;
+      picker.dispatchEvent(new Event('change'));
+      await ui.updateComplete;
+    };
+    await select(row.scope);
+    find('.head').click();
+    await ui.updateComplete;
+    find('[data-action="edit"]').click();
+    await ui.updateComplete;
+    find('[name="body"]').value = 'My unfinished edit.';
+    const file = '/home/.pi/agent/memory/MEMORY.md';
+    await p.write(file, '## Shared\n\n### Separate file\n\nWritten during editing.\n');
+    await p.until(
+      () => p.rows().some((entry) => entry.title === 'Separate file'),
+      'the unrelated reload'
+    );
+    await ui.updateComplete;
+    const open = {
+      scope: find('[data-action="scope"]').value,
+      body: find('[name="body"]')?.value,
+      id: p.rows().find((entry) => entry.section === row.section)?.id,
+    };
+    if (open.scope !== row.scope || open.id !== row.id || open.body !== 'My unfinished edit.')
+      throw new Error('the open edit was reset');
+    find('.editor swc-button').click();
+    await p.until(
+      () => p.rows().some((entry) => entry.body === 'My unfinished edit.'),
+      'the edit saved'
+    );
+    await select('*');
+    find('[data-action="remember"]').click();
+    await ui.updateComplete;
+    find('[name="title"]').value = 'Remember from Everyone';
+    find('[name="body"]').value = 'Saved in Shared.';
+    find('.editor swc-button').click();
+    await p.until(
+      () => p.rows().some((entry) => entry.title === 'Remember from Everyone'),
+      'the new Shared entry'
+    );
+    const text = await p.read(file);
+    const events = p.snapshots;
+    ui.remove();
+    await p.owner.release();
+    return { text, events };
+  });
+  clean(seen.events);
+  assert.ok(seen.text.includes('Saved in Shared.'));
+});
+
+test('a failed memory scrub publishes empty on both devices and revokes actions until a successful reload', async (t) => {
+  const page = await open(t);
+  const seen = await staged(page, 'refused memory publication', async () => {
+    p.vault.releaseReplies();
+    await p.until(() => p.rows(p.viewer).length === 1, 'the first safe row');
+    const old = p.rows()[0];
+    p.vault.fail('redact', 'EINVAL');
+    await p.write(p.file, '## Retry\n\n### Changed\n\nSEEDED-VALUE-1\n');
+    await p.until(
+      () =>
+        p.vault.errors.length &&
+        [p.local, p.viewer].every((c) => !p.rows(c).length && !p.scopes(c).length),
+      'failure clears both views'
+    );
+    const removed = await p.local.control.memoryRemove(old.id, BACKGROUND_CONTEXT).then(
+      () => true,
+      () => false
+    );
+    await p.write(p.file, '## Retry\n\n### Changed again\n\nSEEDED-VALUE-1\n');
+    await p.until(() => p.rows(p.viewer)[0]?.title === 'Changed again', 'the successful retry');
+    await p.owner.release();
+    return { removed, events: p.snapshots };
+  });
+  clean(seen.events);
+  assert.equal(seen.removed, false);
+});
+
+test('a completed memory write returns the scrubbed row it wrote if a later edit is published first', async (t) => {
+  const page = await open(t);
+  const result = await staged(
+    page,
+    'the completed save',
+    async (seed) => {
+      p.vault.releaseReplies();
+      await p.until(() => p.rows().length, 'the original entry');
+      const old = p.rows()[0];
+      p.vault.holdReplies('"global","Shared"');
+      const saved = p.local.control.memorySave(
+        { ...old, body: 'Written ' + seed.value },
+        BACKGROUND_CONTEXT
+      );
+      await p.until(
+        async () => p.vault.heldReplies && (await p.read(p.file)).includes('Written'),
+        'the new file with its publication held'
+      );
+      await p.write(p.file, '## New\n\n### Other\n\nLater edit.\n');
+      await p.sh('memory scopes');
+      p.vault.releaseReplies();
+      const receipt = await saved;
+      await p.until(() => p.rows(p.viewer)[0]?.body === 'Later edit.', 'the later row');
+      const denied = await p.local.control.memoryRemove(receipt.id, BACKGROUND_CONTEXT).then(
+        () => false,
+        () => true
+      );
+      const disk = await p.read(p.file);
+      await p.owner.release();
+      return { receipt, denied, disk, events: p.snapshots };
+    },
+    seed
+  );
+  clean(result.events);
+  assert.equal(result.receipt.body, 'Written ' + seed.placeholder);
+  assert.ok(result.denied);
+  assert.ok(result.disk.includes('Later edit.'));
 });
 
 test('while a memory scrub is held, reloads publish only the latest revision', async (t) => {
@@ -293,6 +422,76 @@ test('memory show and memory scopes scrub the response before the command spool 
   assert.equal(result.cmd, result.show.text);
 });
 
+test('Changes prunes a departed file without letting an old Spectrum confirmation select a different file', async (t) => {
+  const page = await open(t, true);
+  const seen = await staged(
+    page,
+    'a departed display name',
+    async (seed) => {
+      const status = async (names) => {
+        await p.write(`${p.repo}/.git/status`, names.map((name) => ` M ${name}\n`).join(''));
+        await p.write(`${p.repo}/.git/index`, JSON.stringify(names));
+      };
+      await status([seed.value]);
+      p.vault.releaseReplies();
+      p.model.changes.changes();
+      await p.until(() => p.listed().length === 1, 'first file');
+      const old = p.model.changes.changes()[0];
+      await status([]);
+      await p.until(() => !p.listed().length, 'first file gone');
+      await status([seed.placeholder]);
+      await p.until(() => p.listed().length === 1, 'different file, same display name');
+      const wire = p.listed()[0];
+      const next = p.model.changes.changes()[0];
+      const refused = await p.model.changes.revert(old.path).then(
+        () => false,
+        () => true
+      );
+      await p.model.changes.revert(next.path);
+      const restored = await p.read(`${p.repo}/${seed.placeholder}`);
+      const untouched = await p.read(`${p.repo}/${seed.value}`);
+      await p.owner.release();
+      return { old, next, wire, refused, restored, untouched, events: p.snapshots };
+    },
+    seed
+  );
+  clean(seen.events);
+  assert.equal(seen.wire.path, seen.old.path);
+  assert.notEqual(seen.next.path, seen.old.path);
+  assert.ok(seen.refused);
+  assert.equal(seen.restored, `before ${seed.value}\n`);
+  assert.equal(seen.untouched, `after ${seed.value}\n`);
+});
+
+test('a failed Changes scrub clears both views and a later scan republishes without restoring stale handles', async (t) => {
+  const page = await open(t, true);
+  const seen = await staged(page, 'a refused Changes scrub', async () => {
+    p.vault.releaseReplies();
+    await p.local.control.changesOpen(BACKGROUND_CONTEXT);
+    await p.until(
+      () => p.listed().length === 3 && p.listed(p.viewer).length === 3,
+      'both Changes views'
+    );
+    const row = p.listed().find((item) => item.path.endsWith('plain.txt'));
+    p.vault.fail('redact', 'EINVAL');
+    await p.write(row.path, 'New revision.');
+    await p.until(
+      () => p.vault.errors.length && !p.listed().length && !p.listed(p.viewer).length,
+      'the failed projection clears'
+    );
+    const rejected = await p.local.control.changeRevertHandle(row.handle, BACKGROUND_CONTEXT);
+    await p.write(row.path, 'Final revision.');
+    await p.until(
+      () => p.listed(p.viewer).some((item) => item.after === 'Final revision.'),
+      'both views can recover'
+    );
+    await p.owner.release();
+    return { rejected, events: p.snapshots };
+  });
+  clean(seen.events);
+  assert.ok(seen.rejected.error);
+});
+
 test('Changes publishes only scrubbed snapshots and binds colliding displayed paths to separate files', async (t) => {
   const page = await open(t, true);
   const first = await staged(page, 'the held Changes snapshot', async () => {
@@ -317,20 +516,31 @@ test('Changes publishes only scrubbed snapshots and binds colliding displayed pa
         'the changed files'
       );
       const initial = p.listed();
+      const at = p.vault.log.length;
       const same = initial.filter((row) => row.path.includes(seed.placeholder));
       const plain = initial.find((row) => row.path.endsWith('plain.txt'));
-      const guessed = await p.local.control.changeRevert(plain.path, BACKGROUND_CONTEXT);
+      const oldCalls = await Promise.all(
+        ['changeAccept', 'changeRevert'].map((name) =>
+          p.local.control[name](plain.path, BACKGROUND_CONTEXT)
+        )
+      );
+      const guessed = await p.local.control.changeRevertHandle(plain.path, BACKGROUND_CONTEXT);
       await p.write(`${p.repo}/.git/locked`, 'locked');
       const errors = await Promise.all(
-        same.map((row) => p.local.control.changeRevert(row.handle, BACKGROUND_CONTEXT))
+        same.map((row) => p.local.control.changeRevertHandle(row.handle, BACKGROUND_CONTEXT))
       );
       await p.sh(`rm ${p.repo}/.git/locked`);
       await p.client.fs.writeFile(plain.path, `new ${late.value}`);
-      const stale = await p.local.control.changeAccept(plain.handle, BACKGROUND_CONTEXT);
+      const stale = await p.local.control.changeAcceptHandle(plain.handle, BACKGROUND_CONTEXT);
       await p.until(
         () => p.listed().some((row) => row.after?.includes(late.value)),
         'the changed contents'
       );
+      const redacts = p.vault.log
+        .slice(at)
+        .filter((op) => op.op === 'redact' && op.texts.includes(plain.path));
+      const cached =
+        redacts.length > 0 && redacts.every((op) => !op.texts.includes(`${p.repo}/${seed.value}`));
       const invalidated = await p.reseal(late, 'changes', (view) => view.changes);
       await p.model.changes.revert(plain.path);
       const restored = await p.read(plain.path);
@@ -349,6 +559,8 @@ test('Changes publishes only scrubbed snapshots and binds colliding displayed pa
       await p.owner.release();
       return {
         initial,
+        oldCalls,
+        cached,
         guessed,
         stale,
         restored,
@@ -371,6 +583,10 @@ test('Changes publishes only scrubbed snapshots and binds colliding displayed pa
       (row) => row.before.includes(seed.placeholder) && row.after.includes(seed.placeholder)
     )
   );
+  assert.ok(
+    result.oldCalls.every(({ id, error }) => id === null && error.startsWith('Update this SLICC'))
+  );
+  assert.ok(result.cached, 'an unchanged diff was sent to the vault again');
   assert.ok(result.guessed.error);
   assert.ok(result.invalidated);
   assert.ok(

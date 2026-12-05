@@ -56,6 +56,14 @@ test('a panel edit or create never replaces a second heading that displays the s
         );
       const edit = await save(a.id, a.title, 'edited');
       const create = await save(null, a.title, 'new row');
+      const other = local.memoryScopes.value.find((scope) => scope.name === 'global');
+      const cross = await local.control
+        .memorySave({ ...a, scope: other.id, title: 'Unexpected' }, ctx)
+        .then(
+          () => true,
+          () => false
+        );
+      const movedFile = await fs.exists('/home/.pi/agent/memory/MEMORY.md');
       const invalid = await save('', 'not a create', 'wrong');
       if (edit || create || invalid)
         throw new Error('A colliding or unbound edit changed the file');
@@ -83,6 +91,8 @@ test('a panel edit or create never replaces a second heading that displays the s
         b,
         edit,
         create,
+        cross,
+        movedFile,
         invalid,
         before,
         intact,
@@ -103,6 +113,8 @@ test('a panel edit or create never replaces a second heading that displays the s
     [seen.edit, seen.create, seen.invalid, seen.old, seen.stale],
     Array(5).fill(false)
   );
+  assert.equal(seen.cross, false);
+  assert.equal(seen.movedFile, false);
   assert.equal(seen.intact, seen.before);
   assert.ok(!seen.remaining.includes('First.') && seen.remaining.includes('Second.'));
   assert.equal(seen.final, seen.newer);

@@ -1,30 +1,40 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { textHash } from '../memory/origin.ts';
 import { type Floor, Projection, STALE } from '../secrets/projection.ts';
 import { scrubValues } from '../secrets/scrub.ts';
 import { createState } from '../state.ts';
-import type { ChangesView, FileChange } from './git.ts';
+import { type ChangesView, displayName, type FileChange } from './git.ts';
 
 export type Working = FileChange & { revision: string | null };
 type Scan = { unavailable: string | null; changes: Working[] };
-type Row = { raw: Working; base: string; path: string; handle: string };
+type Display = Pick<FileChange, 'path' | 'repo' | 'before' | 'after'>;
+type Row = { raw: Working; shown: Display; path: string; handle: string; binding: string };
+
+const keyOf = ({ repo, path }: FileChange) => JSON.stringify([repo, path]);
 
 export class ChangePanel {
   readonly view = createState<ChangesView>({ unavailable: null, changes: [] });
   readonly #projection: Projection<Scan, { rows: Row[]; view: ChangesView }>;
-  #rows: Row[] = [];
-  readonly #valid = new Set<string>();
-  readonly #owners = new Map<string, string>();
+  readonly #salt = crypto.randomUUID();
+  readonly #cache = new Map<string, Row>();
+  readonly #actions = new Map<string, Working>();
+  readonly #bindings = new Map<string, { base: string; path: string; binding: string }>();
+  #signature = '';
 
   constructor(floor?: Floor) {
     this.#projection = new Projection(
       floor,
       (scan, signal) => this.#render(scan, signal),
       (page) => {
-        this.#rows = page?.rows ?? [];
-        this.#valid.clear();
-        for (const { raw, path, handle } of this.#rows) {
-          this.#owners.set(path, JSON.stringify([raw.repo, raw.path]));
-          this.#valid.add(handle);
+        this.#cache.clear();
+        this.#actions.clear();
+        if (!page) this.#signature = '';
+        if (page) this.#bindings.clear();
+        for (const row of page?.rows ?? []) {
+          const key = keyOf(row.raw);
+          this.#bindings.set(key, { base: row.shown.path, path: row.path, binding: row.binding });
+          this.#cache.set(key, row);
+          this.#actions.set(row.handle, row.raw);
         }
         this.view.replace(BACKGROUND_CONTEXT, page?.view ?? { unavailable: null, changes: [] });
       }
@@ -32,72 +42,77 @@ export class ChangePanel {
   }
 
   async #render(scan: Scan, signal: AbortSignal) {
+    const cachedRows = new Map(this.#cache);
+    const pending = new Map<string, Display>();
+    for (const raw of scan.changes) {
+      const key = keyOf(raw);
+      if (!cachedRows.has(key)) {
+        const { path, repo, before, after } = raw;
+        pending.set(key, { path, repo, before, after });
+      }
+    }
     const { unavailable, changes } = await scrubValues(
-      {
-        unavailable: scan.unavailable,
-        changes: scan.changes.map(({ path, repo, before, after }) => ({
-          path,
-          repo,
-          before,
-          after,
-        })),
-      },
+      { unavailable: scan.unavailable, changes: [...pending.values()] },
       { signal }
     );
-    const old = changes.map(({ path }, i) => {
-      const raw = scan.changes[i] as Working;
-      return this.#rows.find(
-        (row) => row.raw.path === raw.path && row.raw.repo === raw.repo && row.base === path
-      );
-    });
-    const names = new Set(old.map((row) => row?.path));
-    const bases = new Set(changes.map(({ path }) => path));
-    const rows = changes.map(({ path: base }, i) => {
-      const raw = scan.changes[i] as Working;
-      const previous = old[i];
-      let path = previous?.path ?? base;
-      const owner = JSON.stringify([raw.repo, raw.path]);
-      const taken = (name: string) =>
-        names.has(name) || (this.#owners.has(name) && this.#owners.get(name) !== owner);
-      if (!previous && taken(path)) {
-        let n = 2;
-        do path = `${base} (${n++})`;
-        while (taken(path) || bases.has(path));
-      }
-      names.add(path);
-      const handle =
-        previous && this.#valid.has(previous.handle) ? previous.handle : crypto.randomUUID();
-      return { base, path, raw, handle };
-    });
-    const view = rows.map(({ raw, handle, path }, i) => ({
-      ...(changes[i] as Pick<FileChange, 'before' | 'after' | 'repo'>),
+    const fresh = new Map([...pending.keys()].map((key, i) => [key, changes[i] as Display]));
+    const displays = scan.changes.map(
+      (raw) => (cachedRows.get(keyOf(raw))?.shown ?? fresh.get(keyOf(raw))) as Display
+    );
+    const bases = new Set(displays.map(({ path }) => path));
+    const names = new Map<string, string>();
+    for (const [i, raw] of scan.changes.entries()) {
+      const key = keyOf(raw);
+      const prior = this.#bindings.get(key);
+      if (prior && prior.base === displays[i]?.path) names.set(prior.path, key);
+    }
+    const rows = await Promise.all(
+      scan.changes.map(async (raw, i) => {
+        const key = keyOf(raw);
+        const cached = cachedRows.get(key);
+        if (cached) return cached;
+        const shown = displays[i] as Display;
+        const prior = this.#bindings.get(key);
+        const path =
+          prior?.base === shown.path ? prior.path : displayName(shown.path, key, names, bases);
+        return {
+          raw,
+          shown,
+          path,
+          handle: crypto.randomUUID(),
+          binding: prior?.binding ?? (await textHash(this.#salt + key)),
+        };
+      })
+    );
+    const view = rows.map(({ raw, shown, path, handle, binding }) => ({
+      ...shown,
       path,
       handle,
-      kind: raw.kind,
+      binding,
       status: raw.status,
+      kind: raw.kind,
     }));
     return { rows, view: { unavailable, changes: view } };
   }
 
   load(scan: Scan): void {
-    for (const row of this.#rows) {
-      if (
-        !scan.changes.some(
-          (item) =>
-            item.path === row.raw.path &&
-            item.repo === row.raw.repo &&
-            item.revision === row.raw.revision
-        )
-      )
-        this.#valid.delete(row.handle);
+    const revisions = new Map(scan.changes.map((raw) => [keyOf(raw), raw.revision]));
+    const signature = JSON.stringify([scan.unavailable, [...revisions].sort()]);
+    if (this.#signature === signature && !scan.changes.some((row) => row.revision === null)) return;
+    this.#signature = signature;
+    for (const [key, row] of this.#cache) {
+      if (row.raw.revision !== null && row.raw.revision === revisions.get(key)) continue;
+      this.#cache.delete(key);
+      this.#actions.delete(row.handle);
     }
+    for (const key of this.#bindings.keys()) if (!revisions.has(key)) this.#bindings.delete(key);
     this.#projection.set(scan);
   }
 
   resolve(handle: string): Working {
-    const row = this.#rows.find((item) => item.handle === handle);
-    if (!row?.raw.revision || !this.#valid.has(handle)) throw new Error(STALE);
-    return row.raw;
+    const raw = this.#actions.get(handle);
+    if (!raw?.revision) throw new Error(STALE);
+    return raw;
   }
 
   close(): void {

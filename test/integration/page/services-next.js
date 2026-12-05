@@ -2,6 +2,8 @@ import {
   CONTROL_READS,
   CONTROL_METHODS as controlMethods,
   CONTRACTS as current,
+  AgentControl as currentControl,
+  AgentSettings as currentSettings,
   AgentTranscript as currentTranscript,
   OWNER_DEVICE_METHODS,
   OWNER_SETTINGS_METHODS,
@@ -10,21 +12,26 @@ import {
   transcriptMember,
   TRANSCRIPT_STATES as transcriptStates,
 } from '../../../src/services.ts';
-import { contract, fingerprints } from '../../../src/serving.ts';
+import { contract, fingerprints, historyOf } from '../../../src/serving.ts';
 import { CHORD_PROTOCOL, WIRE } from '../../../src/wire.ts';
 
 export * from '../../../src/services.ts';
 
-export const CONTROL_METHODS = [...controlMethods, 'echo'];
+const previous = new URLSearchParams(globalThis.location.search).has('control-v1');
+export const CONTROL_METHODS = previous
+  ? controlMethods.filter((name) => !['changeAcceptHandle', 'changeRevertHandle'].includes(name))
+  : [...controlMethods, 'echo'];
 
-export const AgentControl = contract(
-  'slicc.agent.control',
-  {
-    control: { methods: CONTROL_METHODS },
-    view: { methods: [...CONTROL_READS, ...OWNER_DEVICE_METHODS] },
-  },
-  { added: { 2: ['echo'] } }
-);
+export const AgentControl = previous
+  ? historyOf(currentControl)[0]
+  : contract(
+      'slicc.agent.control',
+      {
+        control: { methods: CONTROL_METHODS },
+        view: { methods: [...CONTROL_READS, ...OWNER_DEVICE_METHODS] },
+      },
+      { added: { 2: ['changeAcceptHandle', 'changeRevertHandle'], 3: ['echo'] } }
+    );
 
 const follower = typeof window === 'object';
 
@@ -38,15 +45,17 @@ export const AgentTranscript = follower
     )
   : currentTranscript;
 
-export const AgentSettings = contract(
-  'slicc.agent.settings',
-  {
-    owner: { state: [SETTINGS_MEMBER], methods: OWNER_SETTINGS_METHODS },
-    settings: { state: [SETTINGS_MEMBER], methods: SETTINGS_METHODS },
-    view: { state: [SETTINGS_MEMBER] },
-  },
-  { since: 2 }
-);
+export const AgentSettings = previous
+  ? currentSettings
+  : contract(
+      'slicc.agent.settings',
+      {
+        owner: { state: [SETTINGS_MEMBER], methods: OWNER_SETTINGS_METHODS },
+        settings: { state: [SETTINGS_MEMBER], methods: SETTINGS_METHODS },
+        view: { state: [SETTINGS_MEMBER] },
+      },
+      { since: 2 }
+    );
 
 const AgentExtra = contract('slicc.agent.extra', { extra: { methods: ['ping'] } });
 

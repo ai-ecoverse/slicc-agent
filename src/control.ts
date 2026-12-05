@@ -156,9 +156,17 @@ function guestControl(
 
 const NO_GUESTS = 'This agent has no guest seats.';
 
+const updateChanges = async (): Promise<Created> => ({
+  id: null,
+  error: 'Update this SLICC to accept or revert changes, then reload the page.',
+});
+
 function changesControl(
   changes: Pick<ChangesRuntime, 'open' | 'accept' | 'revert'> | undefined
-): Pick<AgentControl, 'changesOpen' | 'changeAccept' | 'changeRevert'> {
+): Pick<
+  AgentControl,
+  'changesOpen' | 'changeAccept' | 'changeRevert' | 'changeAcceptHandle' | 'changeRevertHandle'
+> {
   const needed = () => {
     if (!changes) throw new Error('This agent tracks no changes.');
     return changes;
@@ -170,8 +178,12 @@ function changesControl(
     });
   return {
     changesOpen: async (context) => changes?.open(context),
-    changeAccept: (path, context) => done(path, (runtime) => runtime.accept(path, context)),
-    changeRevert: (path, context) => done(path, (runtime) => runtime.revert(path, context)),
+    changeAccept: updateChanges,
+    changeRevert: updateChanges,
+    changeAcceptHandle: (handle, context) =>
+      done(handle, (runtime) => runtime.accept(handle, context)),
+    changeRevertHandle: (handle, context) =>
+      done(handle, (runtime) => runtime.revert(handle, context)),
   };
 }
 

@@ -119,6 +119,8 @@ export interface AgentControl {
   changesOpen(context: Context): Promise<void>;
   changeAccept(path: string, context: Context): Promise<Created>;
   changeRevert(path: string, context: Context): Promise<Created>;
+  changeAcceptHandle(handle: string, context: Context): Promise<Created>;
+  changeRevertHandle(handle: string, context: Context): Promise<Created>;
   monitorOpen(lease: string | null, resync: boolean, context: Context): Promise<MonitorLease>;
   monitorClose(lease: string, context: Context): Promise<void>;
   image(ref: ImageRef, context: Context): Promise<StoredImage>;
@@ -327,6 +329,8 @@ export const CONTROL_METHODS = keys<AgentControl>({
   changesOpen: true,
   changeAccept: true,
   changeRevert: true,
+  changeAcceptHandle: true,
+  changeRevertHandle: true,
   monitorOpen: true,
   monitorClose: true,
   image: true,
@@ -370,10 +374,14 @@ export const CONTROL_READS: readonly (keyof AgentControl & string)[] = [
   'entries',
 ];
 
-export const AgentControl: Contract = contract('slicc.agent.control', {
-  control: { methods: CONTROL_METHODS },
-  view: { methods: [...CONTROL_READS, ...OWNER_DEVICE_METHODS] },
-});
+export const AgentControl: Contract = contract(
+  'slicc.agent.control',
+  {
+    control: { methods: CONTROL_METHODS },
+    view: { methods: [...CONTROL_READS, ...OWNER_DEVICE_METHODS] },
+  },
+  { added: { 2: ['changeAcceptHandle', 'changeRevertHandle'] } }
+);
 
 export type Delivered = 'run' | 'steer' | 'follow-up';
 

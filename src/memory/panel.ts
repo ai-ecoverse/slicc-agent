@@ -1,5 +1,5 @@
 import type { Context } from '@earendil-works/chord/context';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { awaitWithContext, BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { displayError, type Floor, Projection, STALE } from '../secrets/projection.ts';
 import { scrubTexts } from '../secrets/scrub.ts';
 import { createState } from '../state.ts';
@@ -11,39 +11,36 @@ export type Listed = Place & { group?: 'cones' | 'roles'; name: string };
 export type ScopeFile = { place: Listed; text: string | null };
 export type Contents = { files: ScopeFile[]; entries: MemoryEntry[] };
 
+type FileRevision = { file: ScopeFile; ids: Map<string, string> };
+type Scope = { revision: FileRevision; shown: MemoryScope };
 type Row = { original: MemoryEntry; shown: MemoryEntry };
-type Scope = { file: ScopeFile; shown: MemoryScope };
-type Page = { contents: Contents; rows: Row[]; scopes: Scope[] };
+type Page = { scopes: Scope[]; rows: Row[] };
 
-async function page(contents: Contents, signal: AbortSignal): Promise<Page> {
-  const names = contents.files.flatMap(({ place }) => [place.scope, place.name]);
-  const fields = contents.entries.flatMap(({ section, title, body }) => [section, title, body]);
-  const shown = await scrubTexts([...names, ...fields], { signal });
-  const scopes = contents.files.map((file, i) => ({
-    file,
-    shown: {
-      id: crypto.randomUUID(),
-      name: shown[i * 2] as string,
-      label: shown[i * 2 + 1] as string,
-      ...(file.place.group ? { group: file.place.group } : {}),
-    },
-  }));
-  const ids = new Map(scopes.map(({ file, shown }) => [file.place.scope, shown.id]));
-  const rows = contents.entries.map((original, i) => {
-    const at = names.length + i * 3;
-    return {
-      original,
-      shown: {
-        ...original,
-        id: crypto.randomUUID(),
-        scope: ids.get(original.scope) as string,
-        section: shown[at] as string,
-        title: shown[at + 1] as string,
-        body: shown[at + 2] as string,
-      },
-    };
-  });
-  return { contents, scopes, rows };
+function handle(ids: Map<string, string>, key: string): string {
+  const prior = ids.get(key);
+  if (prior) return prior;
+  const id = crypto.randomUUID();
+  ids.set(key, id);
+  return id;
+}
+
+const fields = (row: MemoryEntry) => [row.section, row.title, row.body];
+
+function entry(
+  row: MemoryEntry,
+  id: string,
+  scope: string,
+  texts: string[],
+  i: number
+): MemoryEntry {
+  return {
+    ...row,
+    id,
+    scope,
+    section: texts[i] as string,
+    title: texts[i + 1] as string,
+    body: texts[i + 2] as string,
+  };
 }
 
 export class MemoryPanel {
@@ -51,16 +48,51 @@ export class MemoryPanel {
   readonly scopes = createState<MemoryScope[]>([]);
   readonly #projection: Projection<Contents, Page>;
   readonly #files: MemoryFiles;
+  readonly #scopeIds = new Map<string, string>();
+  #revisions = new Map<string, FileRevision>();
   #contents: Contents = { files: [], entries: [] };
   #page: Page | null = null;
 
   constructor(files: MemoryFiles, floor?: Floor) {
     this.#files = files;
-    this.#projection = new Projection(floor, page, (next) => {
-      this.#page = next;
-      this.scopes.replace(BACKGROUND_CONTEXT, next?.scopes.map(({ shown }) => shown) ?? []);
-      this.memories.replace(BACKGROUND_CONTEXT, next?.rows.map(({ shown }) => shown) ?? []);
+    this.#projection = new Projection(
+      floor,
+      (raw, signal) => this.#render(raw, signal),
+      (next) => {
+        this.#page = next;
+        this.scopes.replace(BACKGROUND_CONTEXT, next?.scopes.map(({ shown }) => shown) ?? []);
+        this.memories.replace(BACKGROUND_CONTEXT, next?.rows.map(({ shown }) => shown) ?? []);
+      }
+    );
+  }
+
+  async #render(contents: Contents, signal: AbortSignal): Promise<Page> {
+    const revisions = this.#revisions;
+    const names = contents.files.flatMap(({ place }) => [place.scope, place.name]);
+    const texts = await scrubTexts([...names, ...contents.entries.flatMap(fields)], { signal });
+    const scopes = contents.files.map(({ place }, i) => ({
+      revision: revisions.get(place.scope) as FileRevision,
+      shown: {
+        id: handle(this.#scopeIds, place.scope),
+        name: texts[i * 2] as string,
+        label: texts[i * 2 + 1] as string,
+        ...(place.group ? { group: place.group } : {}),
+      },
+    }));
+    const rows = contents.entries.map((original, i) => {
+      const revision = revisions.get(original.scope) as FileRevision;
+      return {
+        original,
+        shown: entry(
+          original,
+          handle(revision.ids, original.id),
+          this.#scopeIds.get(original.scope) as string,
+          texts,
+          names.length + i * 3
+        ),
+      };
     });
+    return { scopes, rows };
   }
 
   get contents(): Contents {
@@ -69,12 +101,26 @@ export class MemoryPanel {
 
   load(next: Contents): void {
     if (JSON.stringify(next) === JSON.stringify(this.#contents) && this.#page) return;
+    this.#revisions = new Map(
+      next.files.map((file) => {
+        const prior = this.#revisions.get(file.place.scope);
+        return [
+          file.place.scope,
+          prior && prior.file.text === file.text && prior.file.place.file === file.place.file
+            ? prior
+            : { file, ids: new Map() },
+        ];
+      })
+    );
     this.#contents = next;
     this.#projection.set(next);
   }
 
-  #current(view: Page | null): view is Page {
-    return !!view && view === this.#page && view.contents === this.#contents;
+  #current(scope: Scope): boolean {
+    return (
+      this.#revisions.get(scope.revision.file.place.scope) === scope.revision &&
+      !!this.#page?.scopes.some((item) => item.revision === scope.revision)
+    );
   }
 
   async save(
@@ -82,15 +128,18 @@ export class MemoryPanel {
     reload: () => Promise<void>,
     context: Context
   ): Promise<MemoryEntry> {
-    const view = this.#page;
-    if (!this.#current(view)) throw new Error(STALE);
-    const scope = view.scopes.find(({ shown }) => shown.id === draft.scope);
-    const row = view.rows.find(({ shown }) => shown.id === draft.id);
-    if (!scope || (draft.id !== undefined && (!row || row.shown.scope !== draft.scope)))
+    const scope = this.#page?.scopes.find(({ shown }) => shown.id === draft.scope);
+    const row = this.#page?.rows.find(({ shown }) => shown.id === draft.id);
+    if (
+      !scope ||
+      !this.#current(scope) ||
+      (draft.id !== undefined && row?.shown.scope !== draft.scope)
+    )
       throw new Error(STALE);
+    const { file } = scope.revision;
     try {
       const written = await this.#files.change(
-        scope.file.place,
+        file.place,
         {
           kind: 'save',
           section: draft.section,
@@ -101,45 +150,43 @@ export class MemoryPanel {
           ...(row ? { id: row.original.id } : {}),
         },
         context,
-        { panel: { before: scope.file.text, current: () => this.#current(view) } }
+        { panel: { before: file.text, current: () => this.#current(scope) } }
       );
-      await reload();
-      await this.#projection.settled();
-      const next = this.#page;
-      if (
-        !this.#current(next) ||
-        !next.scopes.some(
-          ({ file }) => file.place.file === scope.file.place.file && file.text === written.snapshot
-        )
-      )
-        throw new Error(STALE);
-      const saved = next.rows.find(
-        ({ original }) =>
-          original.id === written.entry?.id &&
-          original.section === written.entry.section &&
-          original.title === written.entry.title &&
-          original.body === written.entry.body &&
-          original.tag === written.entry.tag
+      const original = written.entry as MemoryEntry;
+      await awaitWithContext(
+        reload().catch(() => undefined),
+        context
       );
-      if (!saved) throw new Error(STALE);
-      return saved.shown;
+      await awaitWithContext(this.#projection.settled(), context);
+      const current = this.#revisions.get(original.scope);
+      if (current && current.file.text === written.snapshot) {
+        const saved = this.#page?.rows.find(
+          (item) => item.shown.id === current.ids.get(original.id)
+        );
+        if (saved) return saved.shown;
+      }
+      const texts = await scrubTexts(fields(original), { signal: context.abortSignal }).catch(
+        () => ['', '', '']
+      );
+      context.abortSignal?.throwIfAborted();
+      return entry(original, crypto.randomUUID(), scope.shown.id, texts, 0);
     } catch (error) {
+      context.abortSignal?.throwIfAborted();
       throw await displayError(error);
     }
   }
 
   async remove(id: string, reload: () => Promise<void>, context: Context): Promise<boolean> {
-    const view = this.#page;
-    if (!this.#current(view)) throw new Error(STALE);
-    const row = view.rows.find(({ shown }) => shown.id === id);
-    const scope = view.scopes.find(({ shown }) => shown.id === row?.shown.scope);
-    if (!row || !scope) throw new Error(STALE);
+    const row = this.#page?.rows.find(({ shown }) => shown.id === id);
+    const scope = this.#page?.scopes.find(({ shown }) => shown.id === row?.shown.scope);
+    if (!row || !scope || !this.#current(scope)) throw new Error(STALE);
+    const { file } = scope.revision;
     try {
       const written = await this.#files.change(
-        scope.file.place,
+        file.place,
         { kind: 'remove', id: row.original.id },
         context,
-        { panel: { before: scope.file.text, current: () => this.#current(view) } }
+        { panel: { before: file.text, current: () => this.#current(scope) } }
       );
       await reload();
       return written.found;

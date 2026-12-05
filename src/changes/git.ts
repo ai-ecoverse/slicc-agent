@@ -27,7 +27,24 @@ export interface FileChange {
 
 export interface ChangesView {
   unavailable: string | null;
-  changes: (FileChange & { handle: string })[];
+  changes: (FileChange & { handle: string; binding: string })[];
+}
+
+export function displayName(
+  base: string,
+  key: string,
+  owners: Map<string, string>,
+  bases: Set<string>
+): string {
+  let path = base;
+  let n = 2;
+  while (
+    (owners.has(path) && owners.get(path) !== key) ||
+    (path !== base && bases.has(path) && owners.get(path) !== key)
+  )
+    path = `${base} (${n++})`;
+  owners.set(path, key);
+  return path;
 }
 
 export interface Pending {
