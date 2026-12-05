@@ -12,9 +12,14 @@ const card = [
   '<title>Pick a color</title>',
   "<button onclick=\"slicc.lick({action: 'pick', data: {color: 'red'}})\">Red</button>",
   '```',
+  '',
+  'Or this one, still open:',
+  '',
+  '```shtml',
+  '<button data-action="later">Later</button>',
 ].join('\n');
 
-test('a dip in an assistant message licks its cone and keeps its own state, and nothing else gets through', async (t) => {
+test('a closed dip in an assistant message licks its cone and keeps its own state, and nothing else gets through', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await staged(
@@ -63,8 +68,10 @@ test('a dip in an assistant message licks its cone and keeps its own state, and 
       await sprinkles.dipCall(ref, 'setState', [{ picked: 'red' }]);
       const kept = await sprinkles.dipCall(ref, 'getState', []);
       const files = await refused(() => sprinkles.dipCall(ref, 'readFile', ['/etc/passwd']));
-      const missing = await refused(() => sprinkles.dipCall({ ...ref, index: 1 }, 'getState', []));
-      sprinkles.dip({ ...ref, index: 1 }, { action: 'ghost' });
+      const unclosed = await refused(() => sprinkles.dipCall({ ...ref, index: 1 }, 'getState', []));
+      const missing = await refused(() => sprinkles.dipCall({ ...ref, index: 2 }, 'getState', []));
+      sprinkles.dip({ ...ref, index: 1 }, { action: 'later' });
+      sprinkles.dip({ ...ref, index: 2 }, { action: 'ghost' });
       sprinkles.dip({ ...ref, messageId: user }, { action: 'spoof' });
       sprinkles.dip({ ...ref, messageId: welcome }, { action: 'welcome' });
       sprinkles.dip({ ...ref, agentId: 'cone-9' }, { action: 'stray' });
@@ -77,6 +84,7 @@ test('a dip in an assistant message licks its cone and keeps its own state, and 
         before,
         kept,
         files,
+        unclosed,
         missing,
         licks: licks().map(({ channel, title, text, body }) => ({ channel, title, text, body })),
       };
@@ -86,6 +94,7 @@ test('a dip in an assistant message licks its cone and keeps its own state, and 
   assert.equal(seen.before, null);
   assert.deepEqual(seen.kept, { picked: 'red' });
   assert.match(seen.files, /dip/i);
+  assert.match(seen.unclosed, /there is no dip/);
   assert.match(seen.missing, /there is no dip/);
   assert.deepEqual(seen.licks, [
     {
