@@ -41,7 +41,9 @@ export interface ShtmlBlock {
   closed: boolean;
 }
 
-const LINES = /\r\n|\r|\n/;
+const LINES = /(\r\n|\r|\n)/;
+const LANG = /^[ \t]*([^ \t]*)/;
+const REFERENCE = /&#(?:([0-9]{1,7})|[xX]([0-9a-fA-F]{1,6}));/g;
 const BLANK = /^[ \t]*$/;
 const QUOTE = /^ {0,3}>/;
 const ITEM = /^ {0,3}(?:[-+*]|([0-9]{1,9})[.)])(?=[ \t]|$)/;
@@ -69,7 +71,7 @@ interface Line {
   column: number;
 }
 
-type Container = { quote: true } | { width: number };
+type Container = { quote: true } | { width: number; blank: 0 | 1 | 2 };
 
 type Leaf =
   | { kind: 'text' | 'code' | 'loose' | 'done' }
@@ -111,7 +113,12 @@ function continues(container: Container, line: Line): Line | undefined {
     const quote = QUOTE.exec(line.text);
     return quote ? skip(past(line, quote[0].length), 1) : undefined;
   }
-  if (BLANK.test(line.text)) return { text: '', column: line.column };
+  if (BLANK.test(line.text)) {
+    if (container.blank) container.blank = 2;
+    return { text: '', column: line.column };
+  }
+  if (container.blank === 2) return undefined;
+  container.blank = 0;
   return indent(line) >= container.width ? skip(line, container.width) : undefined;
 }
 
@@ -125,15 +132,21 @@ function opens(line: Line, interrupt: boolean): { container: Container; rest: Li
   if (interrupt && (blank || (item[1] !== undefined && Number(item[1]) !== 1))) return undefined;
   const gap = blank || indent(after) >= 5 ? 1 : indent(after);
   const rest = blank ? { text: '', column: after.column + 1 } : skip(after, gap);
-  return { container: { width: item[0].length + gap }, rest };
+  return { container: { width: item[0].length + gap, blank: blank ? 1 : 0 }, rest };
 }
 
 function fenceOf(line: Line): Leaf | undefined {
   const fence = FENCE.exec(line.text);
   if (!fence || (fence[2]?.[0] === '`' && fence[3]?.includes('`'))) return undefined;
   const [, spaces = '', mark = '', info = ''] = fence;
-  const shtml = info.trim().split(/[ \t]/)[0] === 'shtml';
+  const shtml = langOf(info) === 'shtml';
   return { kind: 'fence', mark, indent: spaces.length, shtml, lines: [] };
+}
+
+function langOf(info: string): string {
+  return (LANG.exec(info)?.[1] ?? '').replace(REFERENCE, (_, decimal, hex) =>
+    String.fromCharCode(Math.min(Number.parseInt(decimal ?? hex, decimal ? 10 : 16), 0xfffd))
+  );
 }
 
 function htmlOf(line: Line, interrupt: boolean): Leaf | undefined {
@@ -160,15 +173,16 @@ export function shtmlBlocks(text: string): ShtmlBlock[] {
   const blocks: ShtmlBlock[] = [];
   const stack: Container[] = [];
   let leaf: Leaf | undefined;
+  let ending = '';
   const close = (closed = false): void => {
-    if (leaf?.kind === 'fence' && leaf.shtml) blocks.push({ html: leaf.lines.join('\n'), closed });
+    if (leaf?.kind === 'fence' && leaf.shtml) blocks.push({ html: leaf.lines.join(''), closed });
     leaf = undefined;
   };
   const inside = (line: Line): boolean => {
     if (leaf?.kind === 'fence') {
       const end = CLOSES.exec(line.text)?.[1];
       if (end?.[0] === leaf.mark[0] && end.length >= leaf.mark.length) close(true);
-      else leaf.lines.push(skip(line, leaf.indent).text);
+      else leaf.lines.push((leaf.lines.length ? ending : '') + skip(line, leaf.indent).text);
       return true;
     }
     if (leaf?.kind === 'html') {
@@ -190,8 +204,10 @@ export function shtmlBlocks(text: string): ShtmlBlock[] {
       leaf = next?.kind === 'done' ? undefined : (next ?? { kind: 'text' });
     }
   };
-  for (const source of text.split(LINES)) {
-    let line: Line = { text: source, column: 0 };
+  const parts = text.split(LINES);
+  for (let at = 0; at < parts.length; at += 2) {
+    ending = parts[at - 1] ?? '';
+    let line: Line = { text: parts[at] ?? '', column: 0 };
     let matched = 0;
     for (const container of stack) {
       const next = continues(container, line);
@@ -201,7 +217,10 @@ export function shtmlBlocks(text: string): ShtmlBlock[] {
     }
     const exited = matched < stack.length;
     if (exited) {
-      if (leaf?.kind === 'text' && !starts(line)) continue;
+      if (leaf?.kind === 'text' && !starts(line)) {
+        if (TAG.test(line.text)) leaf = { kind: 'html', end: undefined };
+        continue;
+      }
       close();
       stack.length = matched;
     }
