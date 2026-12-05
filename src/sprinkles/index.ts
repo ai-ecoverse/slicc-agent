@@ -7,6 +7,7 @@ import type { Licks } from '../licks/licks.ts';
 import { createState, type State } from '../state.ts';
 import { cgiBridge, folderOf, NO_OWNER, type SprinkleLick, targetOf } from './bridge.ts';
 import type { CgiKernel } from './cgi-run.ts';
+import { dipBridge, withDips } from './dips.ts';
 import {
   describe,
   homePath,
@@ -227,6 +228,12 @@ export function setupSprinkles() {
       const reader = readerFor(options, owners, inside);
       const offCone = agents.onCone(() => reload(context).catch(() => undefined));
       const find = (id: string) => sprinkles.value.find((item) => item.id === id);
+      const dips = dipBridge({
+        harness,
+        agents,
+        licks,
+        owner: (agentId) => liveOwner(agents, agentId),
+      });
       const post = async (id: string, agentId: string, using: Context) => {
         const conversation = await agents.conversation(agentId, using);
         if (!conversation) throw new Error(`there is no agent ${agentId}`);
@@ -266,7 +273,7 @@ export function setupSprinkles() {
         watcher = watched.ok ? watched.value : undefined;
       };
       await watch(context);
-      return {
+      const runtime: SprinklesRuntime = {
         sprinkles,
         async send(id, payload, using) {
           const sprinkle = find(id);
@@ -354,6 +361,7 @@ export function setupSprinkles() {
           await watcher?.stop(using);
         },
       };
+      return withDips(runtime, dips);
     },
   };
 }

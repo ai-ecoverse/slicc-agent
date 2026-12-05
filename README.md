@@ -365,12 +365,12 @@ Root's global pnpm (`/usr/local/share/pnpm`) isn't scanned. The first name wins.
 - **Templates:** `/parallel-review` and `/review-loop`, from [pi-subagents](https://github.com/nicobailon/pi-subagents) (MIT). Their wording is kept, and they're rewritten to use `agent --async --agent reviewer|worker`, `agent wait --notify`, `agent send` and `agent stop` instead of pi-subagents' `subagent` tool. The parts that need workflow scripts or forked contexts are left out.
 
 **v6 skills.** None of the 29 skills SLICC v6 ships runs here unchanged. They name v6 paths (`/shared`, `/workspace`) or commands this kernel doesn't have. By what they wait for:
-- **Rewritten here:** `delegation` (now the `agent` skill), `automation` (now `licks`), `skill-authoring`, `sprinkles`, `welcome` and `transcript-export` (now `freezer show`).
+- **Rewritten here:** `delegation` (now the `agent` skill), `automation` (now `licks`), `skill-authoring`, `sprinkles`, `dips` (no `dips` command, see Dips), `welcome` and `transcript-export` (now `freezer show`).
 - **Memory:** `memory` is rewritten here (below); its `status`, `log`, `curate` and `dream` and the curation ledger are not ported. `gelatiere` is rewritten here (below), reading v6's www.sliccy.com catalog; `wiki` needs its `wiki` CLI.
 - **The tray hub, upskill or the Install/Update panel:** `upgrade` (`upgrade apply`, bios#70), `handoff`, `slicc`, `ssh`, `cherry`.
 - **A browser and CDP:** `playwright-cli` is rewritten as the `browser` skill (below); `computer` and `v86` don't apply.
 - **v6's JS realm, `.jsh` and `ipk` (slicc-kernel#68):** `jshd`, `mcp`, `package-execution`, `biome`, `ffmpeg`. `workflows` is replaced by `agent workflow` (below).
-- **Commands the kernel doesn't have:** `mount`, `theme`, `dips`, `image-processing` (ImageMagick), `dns` (`dig`), `meminfo`, `x-search` (xAI credentials).
+- **Commands the kernel doesn't have:** `mount`, `theme`, `image-processing` (ImageMagick), `dns` (`dig`), `meminfo`, `x-search` (xAI credentials).
 
 ### Codemode
 
@@ -772,10 +772,17 @@ A sprinkle is a small HTML panel next to the chat. pi has nothing for this; it's
 **There's no `sprinkle` command.** An agent opens a sprinkle with `panel open sprinkle:<name>` and lists them with `panel list` (see Panels). An agent version that installed `sprinkle` leaves a copy in `/usr/local/bin` or `$PNPM_HOME/bin`; the worker removes it when that copy is slicc-agent's.
 
 **Shipped sprinkles.** Only `welcome` and `suggestions`, with slicc-spectrum's reviewed copy.
-- **Welcome.** The worker posts it inline in the active cone's chat (the first cone in a new session) once per session, as a `slicc.sprinkle` entry that the adapter shows as an inline sprinkle. It's the only inline sprinkle. Its `onboarding-complete` send writes `/home/.welcomed`, which the card checks, and the profile to `/home/.welcome.json` for the gelatiere's catalog ranking, and the built-in `welcome` skill answers the lick.
+- **Welcome.** The worker posts it inline in the active cone's chat (the first cone in a new session) once per session, as a `slicc.sprinkle` entry that the adapter shows as an inline sprinkle. It's the only inline sprinkle the worker posts; an agent's own are dips (below). Its `onboarding-complete` send writes `/home/.welcomed`, which the card checks, and the profile to `/home/.welcome.json` for the gelatiere's catalog ranking, and the built-in `welcome` skill answers the lick.
 - **Suggestions.** It's listed once the gelatiere's store `/home/.gelatiere/suggestions.json` exists, and owned by the active cone. Its `gelatiere-dismiss` send marks the suggestion in the store and never reaches an agent; `gelatiere-install` and `gelatiere-try` mark it taken and go to the owner as licks. Its `exec` for use cases is refused, so it shows its static empty state.
 
 The built-in `sprinkles` skill teaches the files, the bridge, `cgi-bin/` and `panel open sprinkle:<name>`.
+
+**Dips.** An agent's reply can hold inline cards, SLICC 6's dips: a fenced code block with the language `shtml`. slicc-spectrum (with `SprinklePort.dip`) finds them in an assistant message's text and shows each in an inline sprinkle frame, with the same sandbox, theme and bridge. The worker stores nothing new, so a reloaded transcript draws them again from the message. A dip is named by `{ agentId, messageId, index }`: the agent whose chat shows it, the committed message's id `e<entry>`, and its place among that message's `shtml` fences (``` or ~~~), counted from 0 across its text parts. A message still streaming (`live`) has no dips yet.
+- **Sends.** `SprinklePort.dip(ref, { action, data })` becomes `AgentControl.sprinkleSend` with the id `dip:<agentId>/e<entry>/<index>`. Sprinkle ids never contain `:`, so the control contract is unchanged. The worker checks that the entry is an assistant message (pi's, or a thawed v6 one) in that agent's conversation with that many `shtml` fences, and that the agent is a cone or a live scoop; otherwise nothing is sent (`delivered: false`). The lick goes to that agent on the `sprinkle` channel with the source `dip:e<entry>/<index>`, the block's `<title>` (else `Dip`) as its title, the action as its text and the data as JSON in its body, and coalesces per dip. A `target` is ignored.
+- **Calls.** `SprinklePort.dipCall(ref, method, args)` becomes `AgentControl.sprinkleCall` with the same id. Only `getState` and `setState` answer: one JSON value of at most 64 KB per dip in `slicc.sprinkles`, where `null` removes it, and only the newest 200 dips (by entry, then place) keep theirs. `readFile`, `exists`, `cgi` and anything else are refused with an error telling the agent to build a sprinkle, and a dip the worker can't find rejects.
+- **Who.** As for sprinkles, guests and view-only devices can't call `sprinkleSend` or `sprinkleCall`. An older spectrum shows the code block; an older worker answers `delivered: false` and rejects the calls.
+
+The built-in `dips` skill tells agents to answer with an `shtml` block, what its bridge has, and how its licks come back.
 
 ### Panels
 
