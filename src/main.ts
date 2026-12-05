@@ -5,9 +5,11 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import {
   createRegistry,
   type ModelRef,
+  type Registry,
   type Storage,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import {
   createToolSearchExtension,
   TOOL_SEARCH_TOOL_NAME,
@@ -34,6 +36,7 @@ import {
 } from './codemode/index.ts';
 import { codexFetch } from './codex.ts';
 import { COPILOT, COPILOT_BASES, copilotFetch } from './copilot.ts';
+import { extensionLick, installPiExtensions } from './extensions/index.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
 import { runTag } from './guests/tags.ts';
@@ -54,7 +57,7 @@ import {
   createWorkerLease,
   installWorkerLease,
 } from './lease/wire.ts';
-import { type Licks, setupLicks } from './licks/index.ts';
+import { type LickSources, type Licks, setupLicks } from './licks/index.ts';
 import { lickTriage } from './licks/triage.ts';
 import { LOCAL, LOCAL_BASE } from './local.ts';
 import { type McpAccounts, setupMcp } from './mcp/index.ts';
@@ -142,6 +145,7 @@ export interface AgentWorkerOptions {
   approvalMs?: number;
   stagedMs?: number;
   runTimes?: RunTimes;
+  piExtensions?: boolean;
 }
 
 type WorkerStartOptions = AgentWorkerOptions & {
@@ -557,6 +561,28 @@ function attachSprinkles(
   );
 }
 
+async function setupPiExtensions(registry: Registry, env: ExecutionEnv, enabled?: boolean) {
+  const problems = enabled
+    ? await installPiExtensions(registry, { env, cwd: HOME }, BACKGROUND_CONTEXT)
+    : [];
+  return async (licks: Licks) => {
+    for (const problem of problems)
+      await licks.deliver(extensionLick(problem, HOME), BACKGROUND_CONTEXT).catch(() => undefined);
+  };
+}
+
+async function bootSources(
+  sources: LickSources,
+  client: KernelClient,
+  version: string,
+  booted: () => Promise<void>
+) {
+  const facts = { version, boot: await kernelBoot(client) };
+  await sources.boot(facts, BACKGROUND_CONTEXT);
+  await booted();
+  return facts;
+}
+
 function kernelParts(client: KernelClient) {
   return [createActivity(), processGroups(client), backgroundJobs(client)] as const;
 }
@@ -592,6 +618,7 @@ export async function start(
   const scoops = setupScoops(registry, licks.licks, [...coding, ...codemode, ...memory.tools]);
   const skills = setupSkills(registry, licks.licks);
   registry.install(secretsExtension({ names, vault }));
+  const extensions = await setupPiExtensions(registry, home, options.piExtensions);
   const titles = setupTitles(registry, models, home, at, () => opened);
   const [activity, groups, jobs] = kernelParts(client);
   const model = options.model ?? (await ready.defaultModel());
@@ -622,8 +649,7 @@ export async function start(
     ...(people ? { dirs: () => people.lickDirs(), cronUser: people.cronUser.bind(people) } : {}),
   });
   await sources.start(BACKGROUND_CONTEXT);
-  const booted = { version: facts.version, boot: await kernelBoot(client) };
-  await sources.boot(booted, BACKGROUND_CONTEXT);
+  const booted = await bootSources(sources, client, facts.version, () => extensions(licks.licks));
   const skillsRuntime = await skills.attach(
     {
       env: home,

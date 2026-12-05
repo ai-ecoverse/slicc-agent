@@ -1455,6 +1455,7 @@ const running = runAgentWorker(self, {
   ...(params.has('ttl') ? { approvalMs: Number(params.get('ttl')) } : {}),
   ...(params.has('staged-ms') ? { stagedMs: Number(params.get('staged-ms')) } : {}),
   ...(params.has('run-times') ? { runTimes: JSON.parse(params.get('run-times')) } : {}),
+  ...(params.has('pi-extensions') ? { piExtensions: true } : {}),
   ...(params.get('hold-lease') === 'published' || params.get('hold-lease') === 'reserve'
     ? { holdLease: params.get('hold-lease') }
     : {}),
