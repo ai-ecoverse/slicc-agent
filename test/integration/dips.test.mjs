@@ -8,6 +8,12 @@ after(() => chrome.close());
 const card = [
   'Pick one:',
   '',
+  '<!--',
+  '```shtml',
+  '<title>Hidden</title>',
+  '```',
+  '-->',
+  '',
   '```shtml',
   '<title>Pick a color</title>',
   "<button onclick=\"slicc.lick({action: 'pick', data: {color: 'red'}})\">Red</button>",
@@ -17,9 +23,10 @@ const card = [
   '',
   '```shtml',
   '<button data-action="later">Later</button>',
+  '    ```',
 ].join('\n');
 
-test('a closed dip in an assistant message licks its cone and keeps its own state, and nothing else gets through', async (t) => {
+test('a closed dip in an assistant message, counted as spectrum counts fences, licks its cone and keeps its own state, and nothing else gets through', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await staged(
