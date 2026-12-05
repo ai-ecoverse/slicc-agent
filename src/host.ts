@@ -15,6 +15,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ConversationView } from '@earendil-works/pi-durable';
 import type { Agent } from './agent.ts';
 import {
+  type Approval,
   type ApprovalJudge,
   type Approvals,
   type Attendance,
@@ -25,7 +26,7 @@ import {
 } from './approvals/index.ts';
 import { ownerAlways, ownerAlwaysForget } from './approvals/owner-tools.ts';
 import { type ApprovalPolicies, attachApprovalPolicy } from './approvals/policy.ts';
-import { publishedApprovals } from './approvals/published.ts';
+import { approvalPanel } from './approvals/published.ts';
 import type { RunKernel, Runner, SudoRunHost } from './approvals/run.ts';
 import { deliverNotice } from './approvals/run-notice.ts';
 import {
@@ -58,6 +59,7 @@ import { viewRemote } from './readonly.ts';
 import { linkDecide } from './remote/decide.ts';
 import { type AgentRemote, createRemote } from './remote/host.ts';
 import { createPages, ownedPages, type Pages } from './remote/pages.ts';
+import { deviceText } from './secrets/device-text.ts';
 import type { SecretListing } from './secrets/names.ts';
 import type { VaultState } from './secrets/vault.ts';
 import {
@@ -273,6 +275,7 @@ async function approving(
     approvals,
     agents: agent.agents,
     harness: agent.harness,
+    migrated: approvals.migrated,
     ...(options.intent ? { intent: options.intent } : {}),
   });
   return approvals;
@@ -295,7 +298,8 @@ async function guestsOf(
   agent: Agent,
   approvals: Approvals,
   policy: ApprovalPolicies,
-  context: Context
+  context: Context,
+  floor?: HostSecrets['vault']
 ): Promise<Guests> {
   const guests = await createGuests({
     harness: agent.harness,
@@ -304,6 +308,7 @@ async function guestsOf(
     policy,
     reviews: agent.reviews,
     context,
+    ...(floor ? { floor } : {}),
   });
   agent.gate.bind({ approvals, policy: () => guests.policy() });
   agent.ownerGate.bind({ approvals, tools: () => policy.state.value?.owner.tools ?? 'off' });
@@ -403,18 +408,20 @@ const captureOf = (agent: Agent, approvals: Approvals, guests: Guests, options: 
     ...(options.scoops ? { lineage: options.scoops.scoops.lineage } : {}),
   });
 
-const sudoOf = (agent: Agent, approvals: Approvals, guests: Guests, options: HostOptions) =>
+const sudoOf = (
+  agent: Agent,
+  approvals: Approvals,
+  guests: Guests,
+  options: HostOptions,
+  published: State<Approval[]>
+) =>
   createSudo({
     approvals,
+    published,
     capture: captureOf(agent, approvals, guests, options),
     agents: () => agent.agents.state(),
     ...(options.licks ? { licks: options.licks.licks } : {}),
   });
-
-const viewStates = (viewMonitor: State<unknown>, approvals: Approvals['state']) => ({
-  viewMonitor,
-  viewApprovals: publishedApprovals(approvals, true),
-});
 
 const seatOf = (options: ConnectOptions | undefined): Exclude<Seat, 'guest'> =>
   options?.readOnly ? 'view' : options?.pages === false ? 'control' : 'owner';
@@ -443,13 +450,16 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
   const serverId = options.serverId ?? crypto.randomUUID();
   let refresh = () => {};
   const slims = slimmer(options.thumbnail ?? thumbnail, () => refresh());
-  const transcript = await follow(agent, context, slims.slim);
+  const texts = deviceText(options.secrets?.vault, () => refresh());
+  const slim = (view: ConversationView) => slims.slim(texts.view(view));
+  const transcript = await follow(agent, context, slim);
   const { state } = transcript;
-  const mounted = await agentViews(agent, context, slims.slim);
+  const mounted = await agentViews(agent, context, slim);
   refresh = () => {
     transcript.refresh();
     mounted.refresh();
   };
+  refresh();
   const touch = () => options.freezer?.touch();
   const inventory = inventoryOf(agent, mounted.views, context);
   const untouch = [state.subscribe(touch), mounted.views.subscribe(touch), inventory.dispose];
@@ -457,8 +467,10 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
   const deliveries = trackDeliveries(agent.harness, state, context);
   const policy = await attachApprovalPolicy(agent.harness, context);
   const { approvals, serving } = await approvalsOf(agent, policy, options, context);
+  const panel = approvalPanel(approvals.state, options.secrets?.vault);
   const monitor = createMonitor({
     ...options.monitor,
+    floor: options.secrets?.vault,
     harness: agent.harness,
     agents: agent.agents,
     views: mounted.views,
@@ -466,7 +478,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     timings: agent.timings,
     context,
   });
-  const guests = await guestsOf(agent, approvals, policy, context);
+  const guests = await guestsOf(agent, approvals, policy, context, options.secrets?.vault);
   const runs = runsOf(agent, { policy, approvals, agents: mounted.agents }, options, serverId);
   const { sendTo, ...made } = createAgentControl(
     agent.harness,
@@ -487,6 +499,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
   );
   const control: AgentControl = { ...made, ...runs.controls };
   const remote = createRemote({
+    displayEntries: texts.entries,
     harness: agent.harness,
     send: sendTo,
     vault: options.secrets?.vault ?? idleVault,
@@ -514,19 +527,25 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     vault: options.secrets?.vault ?? idleVault,
     labels: labels.state,
     guests: guests.seats,
-    approvals: publishedApprovals(approvals.state, false),
+    approvals: panel.owner,
     approvalPolicy: policy.state,
     approvalRunnable: runs.runnable.state,
   };
-  const sudo = sudoOf(agent, approvals, guests, options);
+  const sudo = sudoOf(agent, approvals, guests, options, panel.owner);
   const settings = options.settings ?? noSettings;
-  const { trusted, viewed } = gatedControls(control, slims, shownViews, labels.state);
+  const { trusted, viewed } = gatedControls(
+    control,
+    { shown: slims.shown, entries: async (records) => texts.entries(await slims.entries(records)) },
+    shownViews,
+    labels.state
+  );
   const host = await serveAgent(
     {
       trusted,
       viewed,
       transcript: transcriptService,
-      ...viewStates(monitor.viewState, approvals.state),
+      viewMonitor: monitor.viewState,
+      viewApprovals: panel.view,
       sudo,
       settings,
       remote,
@@ -557,10 +576,12 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
       deliveries.dispose();
       sudo.close();
       runs.runnable.dispose();
+      panel.close();
       approvals.close();
       transcript.dispose();
       mounted.dispose();
       labels.dispose();
+      texts.close();
       slims.dispose();
       for (const off of untouch) off();
       options.freezer?.close();

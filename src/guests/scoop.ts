@@ -48,6 +48,7 @@ export const ScoopRoutesDoc = defineDoc<{ routes: Record<string, number> }>({
 });
 
 export interface ScoopReviewHost {
+  migrated?: Promise<void>;
   approvals: Pick<Approvals, 'decide' | 'assign'>;
   agents: { state(): Readonly<AgentsState> };
   harness: Pick<Harness, 'commit'>;
@@ -295,7 +296,11 @@ export function scoopReviews(): ScoopReviews {
   const bound = new Promise<ScoopReviewHost>((resolve) => {
     bind = resolve;
   });
-  const lookup = () => bound;
+  const lookup = async () => {
+    const host = await bound;
+    await host.migrated;
+    return host;
+  };
   const tool = decideTool(lookup);
   const task = defineTask<Input, Phase, null>({
     name: SCOOP_REVIEW_TASK,
@@ -328,7 +333,7 @@ export function scoopReviews(): ScoopReviews {
   return {
     extension: defineExtension({ name: SCOOP_APPROVALS, tools: [tool], tasks: [task] }),
     async route(item) {
-      const host = await bound;
+      const host = await lookup();
       const reviewer = reviewerOf(host.agents.state(), item.agentId, item.tier);
       if (!reviewer) return deny(host, item, REASONS.noScoop);
       if (!live(reviewer.record)) return deny(host, item, REASONS.scoopStopped);

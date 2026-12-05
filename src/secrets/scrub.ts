@@ -1,3 +1,5 @@
+import { sleep } from '../clock.ts';
+
 export type Scrubbable = string | Uint8Array;
 
 export interface ScrubStream {
@@ -48,6 +50,20 @@ export function scrubHold(): ScrubHold {
   return { ready: (signal) => scrub.ready?.(signal) ?? Promise.resolve() };
 }
 
+export async function retryWhenReady<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  let delay = 50;
+  for (;;) {
+    signal.throwIfAborted();
+    try {
+      await scrubHold().ready(signal);
+      return await work();
+    } catch {
+      await sleep(delay, signal);
+      delay = Math.min(delay * 2, 2000);
+    }
+  }
+}
+
 export const KEY_COLLISION = 'two keys scrub to the same name';
 
 function strings(value: unknown, found: string[], keys: boolean): void {
@@ -77,13 +93,27 @@ function rebuilt(value: unknown, at: Rebuild): unknown {
 
 export type ValuesOptions = ScrubOptions & { keys?: boolean };
 
-export async function scrubValues<T>(value: T, options: ValuesOptions = {}): Promise<T> {
-  const keys = options.keys === true;
-  const found: string[] = [];
-  strings(value, found, keys);
-  const { keys: _keys, ...given } = options;
-  const texts = await scrubTexts(found, given);
-  return rebuilt(value, { texts, next: 0, keys }) as T;
+export type Collect = <T>(value: T, keys?: boolean) => () => T;
+
+export async function scrubBatch<T>(
+  plan: (collect: Collect) => () => T,
+  options?: ScrubOptions
+): Promise<T> {
+  const input: string[] = [];
+  const finish = plan((value, keys = false) => {
+    const next = input.length;
+    strings(value, input, keys);
+    return () => rebuilt(value, { texts, next, keys }) as typeof value;
+  });
+  const texts = await scrubTexts(input, options);
+  if (texts.length !== input.length || input.some((_, at) => typeof texts[at] !== 'string'))
+    throw new Error('The vault returned an incomplete text display.');
+  return finish();
+}
+
+export function scrubValues<T>(value: T, options: ValuesOptions = {}): Promise<T> {
+  const { keys, ...given } = options;
+  return scrubBatch((collect) => collect(value, keys), given);
 }
 
 export async function scrubItems<T extends { type: string; text?: string }>(

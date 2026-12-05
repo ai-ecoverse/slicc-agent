@@ -1,3 +1,4 @@
+import { sleep } from '../clock.ts';
 import type { KernelClient } from '../kernel/client.ts';
 import { tagsOf } from '../kernel/sightings.ts';
 
@@ -119,19 +120,7 @@ export async function watchExits(kernel: RunKernel, tag: string): Promise<Watche
   };
 }
 
-export const sleep = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    const abort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', abort);
-      resolve();
-    }, ms);
-    if (signal?.aborted) abort();
-    else signal?.addEventListener('abort', abort, { once: true });
-  });
+export { sleep };
 
 async function alive(kernel: RunKernel, pid: number): Promise<boolean> {
   const rows = await kernel.ps?.().catch(() => undefined);

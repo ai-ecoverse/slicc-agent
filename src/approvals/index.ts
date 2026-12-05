@@ -3,10 +3,12 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { WatchHandle } from '@earendil-works/chord/watch';
 import type { Conversation, ConversationView, Harness } from '@earendil-works/pi-durable';
 import type { Clock } from '../clock.ts';
+import { retryWhenReady, scrubHold } from '../secrets/scrub.ts';
 import { createState, type State } from '../state.ts';
 import { type ApprovalJudge, ASK_MIN_MS, JUDGE_RESTARTED, type Judgement } from './judge.ts';
 import { type ApprovalPolicies, alwaysFor } from './policy.ts';
 import { type Attendance, ownerPresent } from './present.ts';
+import { shownDetail } from './published.ts';
 import {
   APPROVAL_MS,
   type Approval,
@@ -52,6 +54,7 @@ const deciderOf = (decider: Decider) => (typeof decider === 'string' ? { by: dec
 
 export interface Approvals {
   readonly state: State<Approval[]>;
+  readonly migrated?: Promise<void>;
   request(draft: ApprovalDraft & { id?: string }, context: Context): Promise<Approval>;
   decide(
     id: string,
@@ -386,6 +389,44 @@ function judgeRunner(run: {
   };
 }
 
+async function forFiling<T extends ApprovalDraft>(draft: T, using: Context): Promise<T> {
+  if (draft.kind === 'sudo' && draft.replay) return draft;
+  await scrubHold().ready(using.abortSignal);
+  return { ...draft, detail: await shownDetail(draft, { signal: using.abortSignal }) };
+}
+
+async function migrate(
+  initial: Approval[],
+  state: State<Approval[]>,
+  serial: Serial,
+  toScoop: (item: Approval) => void,
+  signal: AbortSignal
+): Promise<void> {
+  if (!initial.length) return;
+  await retryWhenReady(async () => {
+    const details = await Promise.all(initial.map((item) => shownDetail(item, { signal })));
+    signal.throwIfAborted();
+    const replacements = new Map(
+      initial.flatMap((item, i) => {
+        const before = JSON.stringify(item.detail);
+        const detail = details[i] as Approval['detail'];
+        return JSON.stringify(detail) === before ? [] : [[item.id, { before, detail }] as const];
+      })
+    );
+    if (replacements.size)
+      await serial((doc) => {
+        signal.throwIfAborted();
+        for (const item of doc.items) {
+          const match = replacements.get(item.id);
+          if (match && JSON.stringify(item.detail) === match.before) item.detail = match.detail;
+        }
+      }, BACKGROUND_CONTEXT);
+  }, signal);
+  signal.throwIfAborted();
+  const ids = new Set(initial.map((item) => item.id));
+  for (const item of state.value) if (ids.has(item.id)) toScoop(item);
+}
+
 function following(
   watch: WatchHandle<Readonly<ApprovalsState>>,
   changed: (using: Context, items: Approval[]) => void
@@ -519,7 +560,9 @@ export async function attachApprovals(
     if (options.scoops && item.state === 'pending' && scoopTier(item.tier))
       void options.scoops.route(item).catch(() => undefined);
   };
-  for (const item of startup.items) toScoop(item);
+  const migration = new AbortController();
+  const migrated = migrate(startup.items, state, serial, toScoop, migration.signal);
+  void migrated.catch(() => undefined);
   const withdrawWhere = (match: (item: Approval) => boolean, reason: string | undefined) =>
     withdrawIn(match, reason, now);
   const judging = judgeRunner({
@@ -531,17 +574,20 @@ export async function attachApprovals(
   });
   return {
     state,
+    migrated,
     async request(draft, using) {
       let created = true;
       const held = heldKind(draft.kind) && halts.halted(draft.agentId);
       if (held) await halts.idle(draft.agentId);
+      const filed = await forFiling(draft, using);
       const made = await serial((doc) => {
         const kept = draft.id && doc.items.find((entry) => entry.id === draft.id);
         if (kept) {
           created = false;
           return copy([kept])[0] as Approval;
         }
-        const item = fresh(draft, now(), ttl, options);
+        using.abortSignal?.throwIfAborted();
+        const item = fresh(filed, now(), ttl, options);
         if (item.state === 'pending' && heldKind(item.kind) && (held || halts.halted(item.agentId)))
           settle(item, { state: 'withdrawn', by: 'host', reason: REASONS.stopped });
         doc.items.push(item);
@@ -600,6 +646,7 @@ export async function attachApprovals(
     },
     close() {
       closed = true;
+      migration.abort();
       for (const timer of timers.values()) timer();
       timers.clear();
       void watch.stop();

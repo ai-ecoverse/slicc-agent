@@ -1,10 +1,14 @@
 import type { Context } from '@earendil-works/chord/context';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, withCancel } from '@earendil-works/chord/context';
 import { type Harness, InboxDoc } from '@earendil-works/pi-durable';
 import type { Agents } from '../agents.ts';
+import { OMITTED, shownRules } from '../approvals/arguments.ts';
 import type { Approvals } from '../approvals/index.ts';
 import type { ApprovalPolicies } from '../approvals/policy.ts';
-import { scrubText } from '../secrets/scrub.ts';
+import { displayCache } from '../secrets/display-cache.ts';
+import { type Floor, Projection } from '../secrets/projection.ts';
+import { scrubHold, scrubText, scrubValues } from '../secrets/scrub.ts';
+import { WAITING } from '../secrets/vault.ts';
 import type { GuestPrincipal } from '../serving.ts';
 import { createState, type State } from '../state.ts';
 import {
@@ -69,6 +73,7 @@ export interface Guests {
 }
 
 export interface GuestsOptions {
+  floor?: Floor;
   harness: Pick<Harness, 'commit' | 'abortSubmission' | 'watchDoc'>;
   agents: Pick<Agents, 'state' | 'conversation'>;
   approvals?: Pick<Approvals, 'state' | 'request' | 'withdrawSeat' | 'expire' | 'withdraw'>;
@@ -152,7 +157,11 @@ async function deliver(
 
 type Prepared = { text: string; requestId: string };
 
-async function prepare(record: SeatRecord, request: ProposeRequest): Promise<Prepared | Proposed> {
+async function prepare(
+  record: SeatRecord,
+  request: ProposeRequest,
+  signal?: AbortSignal
+): Promise<Prepared | Proposed> {
   const text = typeof request?.text === 'string' ? request.text.trim() : '';
   if (!text) return unanswered('empty');
   if (text.length > MAX_PROPOSAL) return unanswered('too-long');
@@ -162,7 +171,11 @@ async function prepare(record: SeatRecord, request: ProposeRequest): Promise<Pre
     request.requestId.length <= MAX_REQUEST
       ? request.requestId
       : crypto.randomUUID();
-  return { text: await scrubText(text), requestId: `${GUEST_REQUEST}${record.id}:${asked}` };
+  await scrubHold().ready(signal);
+  return {
+    text: await scrubText(text, { signal }),
+    requestId: `${GUEST_REQUEST}${record.id}:${asked}`,
+  };
 }
 
 async function place(
@@ -302,12 +315,45 @@ function openedSeats(
   return harness.commit(async (tx) => {
     await tx.doc(GuestReviewsDoc);
     const seats = (await tx.doc(GuestsDoc)).seats;
-    for (const record of Object.values(seats)) {
-      const rules = await sealedRules(record.alwaysTools ?? []);
-      if (rules) record.alwaysTools = rules;
-    }
     return Object.assign(Object.create(null), copy(seats));
   }, using);
+}
+
+async function loadSeats(harness: GuestsOptions['harness'], context: Context) {
+  const records = await openedSeats(harness, context);
+  const migration = withCancel(context);
+  void migrateRules(harness, records, migration.context).catch(() => undefined);
+  return { records, stopMigration: migration.cancel };
+}
+
+async function migrateRules(
+  harness: GuestsOptions['harness'],
+  records: Record<string, SeatRecord>,
+  context: Context
+) {
+  await scrubHold().ready(context.abortSignal);
+  const changes = await Promise.all(
+    Object.values(records).map(async (record) => {
+      const before = record.alwaysTools ?? [];
+      const after = await sealedRules(before, context.abortSignal);
+      return after ? { seat: record.id, before, after } : null;
+    })
+  );
+  if (!changes.some(Boolean)) return;
+  await harness.commit(async (tx) => {
+    const doc = await tx.doc(GuestsDoc);
+    for (const change of changes)
+      if (change) {
+        const record = seatIn(doc.seats, change.seat);
+        if (record?.alwaysTools)
+          record.alwaysTools = record.alwaysTools.map((rule) => {
+            const at = change.before.findIndex(
+              (old) => !old.argumentsHash && JSON.stringify(old) === JSON.stringify(rule)
+            );
+            return at < 0 ? rule : (change.after[at] as typeof rule);
+          });
+      }
+  }, context);
 }
 
 const revokedAt = (record: SeatRecord, at: number) =>
@@ -318,12 +364,101 @@ const revokedAt = (record: SeatRecord, at: number) =>
     alwaysCaptures: [],
   });
 
+const seatNames = ({ label, agentId }: Pick<GuestSeat, 'label' | 'agentId'>) => ({
+  label,
+  agentId,
+});
+
+async function openedSeat(
+  record: SeatRecord,
+  links: Map<string, number>,
+  at: number,
+  signal?: AbortSignal
+): Promise<GuestSeat> {
+  const [seat] = shownSeats({ [record.id]: record }, links, at, () => 0);
+  try {
+    await scrubHold().ready(signal);
+    return { ...(seat as GuestSeat), ...(await scrubValues(seatNames(record), { signal })) };
+  } catch {
+    return maskedSeat(seat as GuestSeat);
+  }
+}
+
+function maskedSeat(seat: GuestSeat): GuestSeat {
+  const { id, createdAt, expiresAt, connected, pending, gates } = seat;
+  return {
+    id,
+    createdAt,
+    expiresAt,
+    connected,
+    pending,
+    gates,
+    label: WAITING,
+    agentId: WAITING,
+    alwaysTools: seat.alwaysTools.map(({ approval, at }) => ({
+      approval,
+      at,
+      by: null,
+      tool: OMITTED,
+      arguments: OMITTED,
+    })),
+    alwaysCaptures: seat.alwaysCaptures.map(({ approval, at, what, mode }) => ({
+      approval,
+      at,
+      by: null,
+      what,
+      mode,
+    })),
+  };
+}
+
+function guestPanel(floor: Floor | undefined, shown: () => GuestSeat[], context: Context) {
+  const seats = createState<GuestSeat[]>([]);
+  const cache = displayCache(shownRules);
+  const names = displayCache((rows: readonly ReturnType<typeof seatNames>[], signal) =>
+    scrubValues(rows, { signal })
+  );
+  const panel = new Projection(
+    floor,
+    async (rows: GuestSeat[], signal) => {
+      const [rules, labels] = await Promise.all([
+        cache.read(
+          rows.flatMap((seat) => seat.alwaysTools),
+          signal
+        ),
+        names.read(rows.map(seatNames), signal),
+      ]);
+      let end = 0;
+      return rows.map((seat, i) => {
+        const start = end;
+        end += seat.alwaysTools.length;
+        return { ...seat, ...labels[i], alwaysTools: rules.slice(start, end) };
+      });
+    },
+    {
+      retain: (clean) => seats.replace(context, clean),
+      mask: () => seats.replace(context, seats.value.map(maskedSeat)),
+    },
+    () => {
+      cache.clear();
+      names.clear();
+    }
+  );
+  const recount = () => {
+    const rows = shown();
+    panel.set(rows);
+    if (floor?.value.needed === false && rows.every((seat) => !seat.alwaysTools.length))
+      seats.replace(context, rows);
+  };
+  return { seats, panel, recount };
+}
+
 export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const { harness, agents } = options;
   const now = options.now ?? Date.now;
   const context = options.context ?? BACKGROUND_CONTEXT;
   const guestPolicy = () => options.policy?.current().guests ?? DEFAULT_GUEST_POLICY;
-  const records = await openedSeats(harness, context);
+  const { records, stopMigration } = await loadSeats(harness, context);
   const seatsWatch = await harness.watchDoc(GuestsDoc, context);
   if (!seatsWatch) throw new Error('guests document is missing');
   const reviewsWatch = await harness.watchDoc(GuestReviewsDoc, context);
@@ -333,7 +468,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const ended = new Set<(id: string) => void>();
   const gone = new Map<string, Promise<void>>();
   const shown = () => shownSeats(records, links, now(), pendingIn(options.approvals, reviews));
-  const seats = createState<GuestSeat[]>(shown());
+  const { seats, panel, recount } = guestPanel(options.floor, shown, context);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const locked = keyedLine();
   const cleanup = (record: SeatRecord, using: Context) =>
@@ -361,7 +496,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     const at = now();
     for (const record of Object.values(records))
       if (!liveSeat(record, at)) void end(record.id).catch(() => undefined);
-    seats.replace(context, shown());
+    recount();
     if (timer) clearTimeout(timer);
     timer = undefined;
     const next = Math.min(
@@ -385,7 +520,6 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
       const changed = change(doc.seats);
       return changed ? copy(changed) : undefined;
     }, context);
-  const recount = () => seats.replace(context, shown());
   const offPending = options.approvals?.state.subscribe(recount);
   const offReviews = reviews.subscribe(recount);
   reviewsWatch.start(async (call) => {
@@ -428,10 +562,9 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
         return copy(doc.seats);
       }, using);
       if (!kept) return { seat: null, error: 'That guest seat already exists.' };
-      for (const id of Object.keys(records)) delete records[id];
-      Object.assign(records, kept);
+      replaceSeats(records, kept);
       publish();
-      return { seat: shown().find((seat) => seat.id === record.id) as GuestSeat, error: null };
+      return { seat: await openedSeat(record, links, at, using.abortSignal), error: null };
     },
     async revoke(id, using) {
       const at = now();
@@ -457,13 +590,13 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     current,
     joined(id) {
       links.set(id, (links.get(id) ?? 0) + 1);
-      seats.replace(context, shown());
+      recount();
       let left = false;
       return () => {
         if (left) return;
         left = true;
         links.set(id, (links.get(id) ?? 1) - 1);
-        seats.replace(context, shown());
+        recount();
       };
     },
     onEnd(listener) {
@@ -473,7 +606,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     async propose(guest, request, using) {
       const record = current(guest);
       if (!record) return unanswered('revoked');
-      const prepared = await prepare(record, request);
+      const prepared = await prepare(record, request, using.abortSignal);
       if ('state' in prepared) return prepared;
       return locked(record.id, async () => {
         const still = current(guest);
@@ -482,6 +615,8 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     },
     policy: guestPolicy,
     dispose() {
+      stopMigration();
+      panel.close();
       if (timer) clearTimeout(timer);
       offPending?.();
       offReviews();

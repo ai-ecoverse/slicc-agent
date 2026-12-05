@@ -14,6 +14,9 @@ import type {
 import { type AgentsState, live } from '../agents.ts';
 import { contextTokens } from '../context.ts';
 import type { Report, Reports } from '../reports.ts';
+import { displayCache } from '../secrets/display-cache.ts';
+import { type Floor, Projection } from '../secrets/projection.ts';
+import { scrubValues } from '../secrets/scrub.ts';
 import type {
   MonitorAgent,
   MonitorFeed,
@@ -91,6 +94,7 @@ export interface Timers {
 }
 
 export interface MonitorOptions {
+  floor?: Floor;
   harness: Pick<Harness, 'watchTaskGraph' | 'usage' | 'observeCommits' | 'inspect'>;
   agents: { state(): Readonly<AgentsState>; onChange(listener: () => void): () => void };
   views: State<Record<string, ConversationView>>;
@@ -231,7 +235,7 @@ class Session {
   stopped = false;
   readonly #options: MonitorOptions;
   readonly #settings: Settings;
-  readonly #publish: (feed: MonitorFeed, view: MonitorFeed) => void;
+  readonly #publish: (feed: MonitorFeed, words: readonly (readonly string[])[]) => void;
   readonly #off: (() => void)[] = [];
   readonly #handles = new Set<unknown>();
   #watch: TaskGraphWatch | undefined;
@@ -253,7 +257,7 @@ class Session {
   constructor(
     options: MonitorOptions,
     settings: Settings,
-    publish: (feed: MonitorFeed, view: MonitorFeed) => void
+    publish: (feed: MonitorFeed, words: readonly (readonly string[])[]) => void
   ) {
     this.#options = options;
     this.#settings = settings;
@@ -514,11 +518,9 @@ class Session {
     };
   }
 
-  #process(entry: PsEntry, groups: Map<number, string>, programs: Map<number, string>) {
-    const argv = entry.argv ?? [];
+  #process(entry: PsEntry, groups: Map<number, string>) {
     const pgid = entry.pgid ?? entry.pid;
     const zombie = entry.state === 'Z';
-    programs.set(entry.pid, program(argv));
     const uid = entry.uid;
     return {
       pid: entry.pid,
@@ -527,7 +529,7 @@ class Session {
       user:
         uid === undefined ? null : (this.#users.get(uid) ?? (uid === 0 ? 'root' : `uid ${uid}`)),
       agentId: groups.get(pgid) ?? null,
-      command: commandLine(argv),
+      command: '',
       state: zombie ? ('Z' as const) : ('S' as const),
       started: entry.started ?? 0,
       zombie: zombie ? this.#since(`zombie:${entry.pid}`) : null,
@@ -559,10 +561,10 @@ class Session {
     for (const agent of agents)
       for (const pgid of this.#options.groups?.owned(agent.conversation) ?? [])
         groups.set(pgid, agent.id);
-    const programs = new Map<number, string>();
     const entries = this.#processes;
+    const words = entries?.map((entry) => entry.argv ?? []) ?? [];
     const processes: MonitorProcess[] | null =
-      entries?.map((entry) => this.#process(entry, groups, programs)) ?? null;
+      entries?.map((entry) => this.#process(entry, groups)) ?? null;
     if (entries?.some(timed))
       for (const row of rows) row.cpu = agentCpu(processes as MonitorProcess[], row.id);
     this.#seen = this.#next;
@@ -578,10 +580,10 @@ class Session {
       paused: this.#paused,
       latency: latencyOf(this.#options.timings?.list() ?? []),
     };
-    const key = JSON.stringify({ ...feed, at: 0 });
+    const key = JSON.stringify({ ...feed, at: 0, words });
     if (key === this.#last) return;
     this.#last = key;
-    this.#publish(feed, narrowed(feed, programs));
+    this.#publish(feed, words);
   }
 }
 
@@ -633,9 +635,32 @@ export function createMonitor(options: MonitorOptions): Monitor {
   const leases = new Map<string, number>();
   let session: Session | undefined;
   let sweep: unknown;
-  const publish = (feed: MonitorFeed, view: MonitorFeed) => {
-    state.replace(context, feed);
-    viewState.replace(context, view);
+  type Snapshot = { feed: MonitorFeed; words: readonly (readonly string[])[] };
+  let latest: Snapshot | undefined;
+  const cache = displayCache((words: Snapshot['words'], signal) => scrubValues(words, { signal }));
+  const panel = new Projection(
+    options.floor,
+    async ({ feed, words }: Snapshot, signal) => {
+      const shown = await cache.read(words, signal);
+      const programs = new Map<number, string>();
+      const processes =
+        feed.processes?.map((row, i) => {
+          const argv = shown[i] as readonly string[];
+          programs.set(row.pid, program(argv));
+          return { ...row, command: commandLine(argv) };
+        }) ?? null;
+      const owner = { ...feed, processes };
+      return { owner, view: narrowed(owner, programs) };
+    },
+    (next) => {
+      state.replace(context, next?.owner ?? emptyFeed());
+      viewState.replace(context, next?.view ?? emptyFeed());
+    },
+    cache.clear
+  );
+  const publish = (feed: MonitorFeed, words: Snapshot['words']) => {
+    latest = { feed, words };
+    panel.set(latest);
   };
   const stop = () => {
     if (sweep !== undefined) timers.clear(sweep);
@@ -644,10 +669,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
     if (!current) return;
     session = undefined;
     current.stop();
-    publish(
-      { ...(state.value as MonitorFeed), open: false },
-      { ...(viewState.value as MonitorFeed), open: false }
-    );
+    if (latest) publish({ ...latest.feed, open: false }, latest.words);
   };
   const arm = () => {
     if (sweep !== undefined) timers.clear(sweep);
@@ -682,6 +704,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
     async dispose() {
       leases.clear();
       stop();
+      panel.close();
     },
   };
 }

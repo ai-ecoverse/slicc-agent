@@ -6,7 +6,7 @@ import type { Licks } from '../licks/licks.ts';
 import { sprinklesOf } from '../sprinkles/cgi.ts';
 import type { State } from '../state.ts';
 import type { Approvals } from './index.ts';
-import { publishedApprovals } from './published.ts';
+import { approvalPanel } from './published.ts';
 import { EXPIRED } from './reasons.ts';
 import {
   type Approval,
@@ -216,6 +216,7 @@ function scoopLick(
 
 export interface SudoAttach {
   approvals: Approvals;
+  published?: State<Approval[]>;
   capture: AgentCapture;
   agents?: () => Readonly<AgentsState> | undefined;
   licks?: Pick<Licks, 'deliver'>;
@@ -241,8 +242,9 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
     }
   };
   const off = approvals.state.subscribe((items) => watch(items));
+  const panel = options.published ? undefined : approvalPanel(approvals.state);
   return {
-    approvals: publishedApprovals(approvals.state, false),
+    approvals: options.published ?? (panel as ReturnType<typeof approvalPanel>).owner,
     capture: (request, where, context) => options.capture.capture(request, where, context),
     async request(value, where, context) {
       const request = sudoRequest(value);
@@ -280,6 +282,7 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
     },
     close() {
       off();
+      panel?.close();
       waiting.clear();
     },
   };
@@ -292,23 +295,24 @@ const keyOf = (request: unknown): string | null => {
 
 export function ownedSudo(sudo: AgentSudo): AgentSudo & { release(): void } {
   const mine = new Map<string, string | null>();
-  const forget = () => {
-    const open = new Set(
-      (sudo.approvals.value as Approval[])
-        .filter((item) => item.state === 'pending')
-        .map(({ id }) => id)
+  const off = sudo.approvals.subscribe((items) => {
+    if (!mine.size) return;
+    const pending = new Set(
+      items.filter((item) => item.state === 'pending').map((item) => item.id)
     );
-    for (const id of mine.keys()) if (!open.has(id)) mine.delete(id);
-  };
+    for (const id of mine.keys()) if (!pending.has(id)) mine.delete(id);
+  });
   const filed = (id: string): string | undefined =>
     mine.has(id) ? id : [...mine].find(([, key]) => key === id)?.[0];
   return {
     approvals: sudo.approvals,
     capture: (request, where, context) => sudo.capture(request, where, context),
     async request(request, where, context) {
-      forget();
       const asked = await sudo.request(request, where, context);
-      if (asked.id) mine.set(asked.id, keyOf(request));
+      if (asked.id) {
+        const row = sudo.approvals.value.find((item) => item.id === asked.id);
+        if (!row || row.state === 'pending') mine.set(asked.id, keyOf(request));
+      }
       return asked;
     },
     async withdraw(id, reason, context) {
@@ -319,7 +323,7 @@ export function ownedSudo(sudo: AgentSudo): AgentSudo & { release(): void } {
       await sudo.withdraw(found, reason, context);
     },
     release() {
-      forget();
+      off();
       for (const id of mine.keys())
         void sudo.withdraw(id, REASONS.disconnected, BACKGROUND_CONTEXT).catch(() => undefined);
       mine.clear();

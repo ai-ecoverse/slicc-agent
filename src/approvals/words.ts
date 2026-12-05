@@ -1,4 +1,4 @@
-import { type ScrubOptions, scrubTexts } from '../secrets/scrub.ts';
+import { type Collect, type ScrubOptions, scrubBatch } from '../secrets/scrub.ts';
 
 const SAFE = /^[\w@%+=:,./-]+$/;
 
@@ -25,30 +25,37 @@ export function commandOf(request: Words): string {
 
 type Shown = Words & { rootOnly?: unknown };
 
-export async function shownWords<T extends Shown>(request: T, options?: ScrubOptions): Promise<T> {
+export function shownWords<T extends Shown>(request: T, options?: ScrubOptions): Promise<T> {
+  return scrubBatch((collect) => wordReader(collect, request), options);
+}
+
+export function wordReader<T extends Shown>(collect: Collect, request: T): () => T {
   const facts = rootOnlyOf(request.rootOnly);
   const paths = Object.keys(facts ?? {});
   const named = [request.path, request.target, request.cwd].map((value) =>
     text(value) ? value : ''
   );
   const argv = request.argv.map((word) => String(word));
-  const shown = await scrubTexts([...named, ...argv, ...paths], options);
-  const [path, target, cwd] = shown as [string, string, string];
-  const words = shown.slice(3, 3 + argv.length);
-  const merged = new Map<string, boolean>();
-  paths.forEach((key, at) => {
-    const seen = shown[3 + argv.length + at] as string;
-    merged.set(
-      seen,
-      (merged.get(seen) ?? true) && (facts as Record<string, boolean>)[key] === true
-    );
-  });
-  return {
-    ...request,
-    argv: words,
-    ...(text(request.path) ? { path } : {}),
-    ...(text(request.target) ? { target } : {}),
-    ...(text(request.cwd) ? { cwd } : {}),
-    ...(facts ? { rootOnly: Object.fromEntries(merged) } : {}),
+  const read = collect([...named, ...argv, ...paths]);
+  return () => {
+    const shown = read();
+    const [path, target, cwd] = shown as [string, string, string];
+    const words = shown.slice(3, 3 + argv.length);
+    const merged = new Map<string, boolean>();
+    paths.forEach((key, at) => {
+      const seen = shown[3 + argv.length + at] as string;
+      merged.set(
+        seen,
+        (merged.get(seen) ?? true) && (facts as Record<string, boolean>)[key] === true
+      );
+    });
+    return {
+      ...request,
+      argv: words,
+      ...(text(request.path) ? { path } : {}),
+      ...(text(request.target) ? { target } : {}),
+      ...(text(request.cwd) ? { cwd } : {}),
+      ...(facts ? { rootOnly: Object.fromEntries(merged) } : {}),
+    };
   };
 }

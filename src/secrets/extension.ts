@@ -47,7 +47,7 @@ function leaves(value: JsonValue, out: Leaf[], set: (next: JsonValue) => void): 
       });
 }
 
-export async function scrubResult(
+async function rebuiltResult(
   result: ToolExecutionResult,
   scrub: Pick<Scrub, 'texts'>
 ): Promise<ToolExecutionResult | undefined> {
@@ -78,8 +78,18 @@ export async function scrubResult(
     leaves(structured, found, (next) => {
       output = next;
     });
+  let handoff = result.control?.handoff;
+  if (handoff !== undefined)
+    found.push({
+      get: () => handoff as string,
+      set: (text) => {
+        handoff = text;
+      },
+    });
   const before = found.map((leaf) => leaf.get());
   const after = await scrub.texts(before);
+  if (after.length !== before.length || before.some((_, at) => typeof after[at] !== 'string'))
+    throw new Error(NO_RESULT);
   if (after.every((text, at) => text === before[at])) return undefined;
   found.forEach((leaf, at) => {
     leaf.set(after[at] as string);
@@ -88,11 +98,25 @@ export async function scrubResult(
   if (kept) kept.splice(0, kept.length, ...content);
   return {
     ...result,
+    ...(handoff !== undefined ? { control: { ...result.control, handoff } } : {}),
     ...(kept ? { output: kept } : {}),
     ...(result.diagnostics ? { diagnostics } : {}),
     ...(replaced === undefined ? {} : { details: replaced }),
     ...(output === undefined ? {} : { structuredOutput: output }),
   };
+}
+
+export const NO_RESULT = 'The tool result could not be scrubbed.';
+
+export async function scrubResult(
+  result: ToolExecutionResult,
+  scrub: Pick<Scrub, 'texts'>
+): Promise<ToolExecutionResult | undefined> {
+  try {
+    return await rebuiltResult(result, scrub);
+  } catch {
+    return { isError: true, output: [{ type: 'text', text: NO_RESULT }] };
+  }
 }
 
 export const unusedLine = (name: string, placeholder: string) =>

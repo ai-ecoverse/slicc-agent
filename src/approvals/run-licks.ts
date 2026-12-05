@@ -4,6 +4,7 @@ import { type AgentsState, live } from '../agents.ts';
 import { taggedTaints } from '../guests/tags.ts';
 import type { LickEvent } from '../licks/licks.ts';
 import { redactSecrets } from '../memory/format.ts';
+import { scrubTexts } from '../secrets/scrub.ts';
 import type { SudoApproval, SudoRun } from './record.ts';
 import { agentTarget } from './runnable.ts';
 import { commandOf, shellWord, shownWords } from './words.ts';
@@ -136,12 +137,13 @@ async function lickBase(host: LickHost, facts: RunFacts) {
   };
 }
 
-function clean(event: LickEvent): LickEvent {
+async function clean(event: LickEvent): Promise<LickEvent> {
+  const [title, text, body] = await scrubTexts([event.title, event.text, event.body as string]);
   return {
     ...event,
-    title: redacted(event.title),
-    text: redacted(event.text),
-    body: redacted(event.body as string),
+    title: redacted(title as string),
+    text: redacted(text as string),
+    body: redacted(body as string),
   };
 }
 

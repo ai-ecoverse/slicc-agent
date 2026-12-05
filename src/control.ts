@@ -235,6 +235,10 @@ function operationError(error: unknown): OperationError {
   return { code: 'failed', message: error instanceof Error ? error.message : String(error) };
 }
 
+async function scrubInput(text: string | null, context: Context): Promise<string | undefined> {
+  return typeof text === 'string' ? scrubText(text, { signal: context.abortSignal }) : undefined;
+}
+
 async function accepted(operation: () => Promise<{ id: number } | number>): Promise<SendResponse> {
   try {
     const result = await operation();
@@ -594,12 +598,15 @@ export function createAgentControl(
     },
     abort: (context) => current().abort(context),
     compact: (instructions, context) =>
-      accepted(() => current().compact(instructions ?? undefined, context)),
+      accepted(async () => current().compact(await scrubInput(instructions, context), context)),
     compactAgent: (agentId, instructions, context) =>
       accepted(async () =>
-        (await conversationFor(agentId, context)).compact(instructions ?? undefined, context)
+        (await conversationFor(agentId, context)).compact(
+          await scrubInput(instructions, context),
+          context
+        )
       ),
-    reset: (handoff, context) => current().reset(handoff ?? undefined, context),
+    reset: async (handoff, context) => current().reset(await scrubInput(handoff, context), context),
     resolveLick: (lickId, state, context) => decide(null, lickId, state, context),
     resolveAgentLick: (agentId, lickId, state, context) => decide(agentId, lickId, state, context),
     async webhook(name, delivery, context) {

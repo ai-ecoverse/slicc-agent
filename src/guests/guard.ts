@@ -16,11 +16,11 @@ import {
   type ToolHookCall,
   ToolTask,
 } from '@earendil-works/pi-durable';
+import { canonical, scrubbedArguments, shownArguments, summaryOf } from '../approvals/arguments.ts';
 import type { Approval, Approvals } from '../approvals/index.ts';
 import { REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
 import { withoutIntent } from '../intent/said.ts';
-import { scrubText, scrubTexts } from '../secrets/scrub.ts';
 import { GATED_KIND, TAINTED_KIND } from './attribution.ts';
 import { type GuestPolicy, gateKind, gateRefusal } from './policy.ts';
 import { type AlwaysTool, GuestsDoc, isGate, liveSeat, type SeatRecord, seatIn } from './seats.ts';
@@ -30,7 +30,7 @@ export const GUEST_REQUEST = 'guest:';
 export const LICK_REQUEST = 'lick:';
 export const GUEST_TOOL_MEMO = 'slicc.guest-tool';
 export const GUEST_GATED_MEMO = 'slicc.guest-gated';
-export const SUMMARY_LENGTH = 2000;
+export { SUMMARY_LENGTH } from '../approvals/arguments.ts';
 
 export const GATE_REASONS = {
   unknown:
@@ -58,54 +58,17 @@ type Held = Pick<Harness, 'submission' | 'commit' | 'waitForTask' | 'snapshot'>;
 
 type Taint = { seat: SeatRecord | null; tier: string };
 
-export function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object')
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`)
-      .join(',')}}`;
-  return JSON.stringify(value ?? null);
-}
-
-function leaves(value: unknown, found: string[]): void {
-  if (typeof value === 'string') found.push(value);
-  else if (value && typeof value === 'object')
-    for (const item of Object.values(value)) leaves(item, found);
-}
-
-function replaced(value: unknown, texts: string[]): unknown {
-  if (typeof value === 'string') return texts.shift();
-  if (Array.isArray(value)) return value.map((item) => replaced(item, texts));
-  if (value && typeof value === 'object')
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, replaced(item, texts)])
-    );
-  return value;
-}
-
-export async function scrubbedArguments(
-  args: Record<string, unknown>
-): Promise<Record<string, unknown>> {
-  const found: string[] = [];
-  leaves(args, found);
-  return replaced(args, await scrubTexts(found)) as Record<string, unknown>;
-}
+export { canonical, scrubbedArguments, summaryOf };
 
 export async function argumentsHash(args: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(args));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function shownArguments(text: string): Promise<string> {
-  try {
-    return canonical(await scrubbedArguments(JSON.parse(text)));
-  } catch {
-    return scrubText(text);
-  }
-}
-
-export async function sealedRules(rules: readonly AlwaysTool[]): Promise<AlwaysTool[] | null> {
+export async function sealedRules(
+  rules: readonly AlwaysTool[],
+  signal?: AbortSignal
+): Promise<AlwaysTool[] | null> {
   if (rules.every((rule) => rule.argumentsHash)) return null;
   return Promise.all(
     rules.map(async (rule) =>
@@ -114,16 +77,10 @@ export async function sealedRules(rules: readonly AlwaysTool[]): Promise<AlwaysT
         : {
             ...rule,
             argumentsHash: await argumentsHash(rule.arguments),
-            arguments: await shownArguments(rule.arguments),
+            arguments: await shownArguments(rule.arguments, { signal }),
           }
     )
   );
-}
-
-export function summaryOf(args: Record<string, unknown>): string {
-  const values = Object.values(args);
-  const text = values.length === 1 && typeof values[0] === 'string' ? values[0] : canonical(args);
-  return text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_LENGTH - 1)}…` : text;
 }
 
 const SCOOP_SAID: Record<string, (name: string) => string> = {
