@@ -38,6 +38,8 @@ export function untrustedOf(item: Readable): string {
   if (item.kind === 'guest-message') return item.detail.text;
   if (item.kind === 'guest-tool' || item.kind === 'owner-tool') return callOf(item.detail);
   if (item.kind === 'capture') return captureText(item.detail);
+  if (item.kind === 'extension')
+    return `${item.detail.name}@${item.detail.version}: ${item.detail.registers}`;
   return sudoText(item.detail);
 }
 

@@ -1,18 +1,14 @@
 import type { Context } from '@earendil-works/chord/context';
 import { PACKAGE_ROOTS, piPackages, type RoleFiles } from '../roles/roles.ts';
+import { located, type Source } from './load.ts';
 
 export const PNPM_HOME = '/usr/local/share/pnpm';
 const PNPM_LINK = /^[0-9a-f]{64}$/;
 
-export interface ExtensionPackage {
-  name: string;
-  dir: string;
-  entries: string[];
-}
-
 export interface Problem {
   path: string;
   message: string;
+  loaded?: boolean;
 }
 
 async function folders(files: RoleFiles, path: string, context: Context): Promise<string[]> {
@@ -46,30 +42,26 @@ export async function extensionRoots(files: RoleFiles, context: Context): Promis
   return [...PACKAGE_ROOTS, ...(await globalRoots(files, PNPM_HOME, context))];
 }
 
-function parsed(manifest: string): { name?: unknown; pi?: { extensions?: unknown } } {
+type Manifest = { name?: unknown; version?: unknown; pi?: { extensions?: unknown } };
+
+function parsed(manifest: string): Manifest {
   try {
-    return JSON.parse(manifest) as { name?: unknown; pi?: { extensions?: unknown } };
+    return JSON.parse(manifest) as Manifest;
   } catch {
     return {};
   }
-}
-
-async function entryOf(files: RoleFiles, path: string, context: Context) {
-  for (const candidate of [path, `${path}/index.js`, `${path}/index.mjs`, `${path}/index.ts`])
-    if ((await files.readTextFile(candidate, context)).ok) return candidate;
-  return undefined;
 }
 
 export async function extensionPackages(
   files: RoleFiles,
   roots: readonly string[],
   context: Context
-): Promise<{ packages: ExtensionPackage[]; problems: Problem[] }> {
+): Promise<{ packages: Source[]; problems: Problem[] }> {
   const found = await piPackages(files, roots, context);
-  const packages: ExtensionPackage[] = [];
+  const packages: Source[] = [];
   const problems: Problem[] = [];
   for (const { dir, manifest } of found.packages) {
-    const { name, pi } = parsed(manifest);
+    const { name, version, pi } = parsed(manifest);
     const value = pi?.extensions;
     const paths = (Array.isArray(value) ? value : typeof value === 'string' ? [value] : []).filter(
       (path): path is string => typeof path === 'string'
@@ -77,14 +69,16 @@ export async function extensionPackages(
     const entries: string[] = [];
     for (const path of paths) {
       const full = `${dir}/${path.replace(/^\.\//, '').replace(/\/$/, '')}`;
-      const entry = await entryOf(files, full, context);
-      if (entry) entries.push(entry);
+      const entry = await located(files, full, context);
+      if (entry) entries.push(entry.path);
       else problems.push({ path: full, message: `extension entry ${path} doesn't exist` });
     }
     if (entries.length)
       packages.push({
         name: typeof name === 'string' && name ? name : dir.slice(dir.lastIndexOf('/') + 1),
+        version: typeof version === 'string' ? version : '0.0.0',
         dir,
+        manifest,
         entries,
       });
   }

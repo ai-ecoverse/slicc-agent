@@ -108,6 +108,17 @@ export function shown(item: Item, agentName: string | undefined): Approval {
       tool: item.detail.tool,
       ...callOf(item.detail),
     };
+  if (item.kind === 'extension') {
+    const { name, version, dir, integrity, files, registers } = item.detail;
+    return {
+      ...guest,
+      requester: { ...base.requester, name: OWNER_NAME },
+      kind: 'guest-tool',
+      tool: `pi:${name}`,
+      summary: `Load the pi extension ${name}@${version} from ${dir}. Its code runs inside the agent, with the agent's access. Found in its code: ${registers}.`,
+      ...argsOf(JSON.stringify({ integrity, files })),
+    };
+  }
   return {
     ...guest,
     kind: 'guest-message',

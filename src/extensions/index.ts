@@ -1,11 +1,58 @@
-import type { Context } from '@earendil-works/chord/context';
-import type { Registry } from '@earendil-works/pi-durable';
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
+import {
+  defineDoc,
+  defineExtension,
+  type Harness,
+  type Registry,
+} from '@earendil-works/pi-durable';
+import type { Approvals } from '../approvals/index.ts';
+import {
+  type Approval,
+  type DecidedBy,
+  type ExtensionApproval,
+  type ExtensionDetail,
+  personal,
+} from '../approvals/record.ts';
+import { boundedDeltas } from '../checkpoints.ts';
+import type { Licks } from '../licks/index.ts';
 import { type AdaptHost, adapt, type PiFactory } from './adapt.ts';
 import { extensionPackages, extensionRoots, type Problem } from './discover.ts';
-import { loadEntry } from './load.ts';
+import { importPrepared, type Prepared, prepare, type Registers } from './load.ts';
 
 export const EXTENSION_PREFIX = 'pi:';
+export const EXTENSION_APPROVAL_MS = 86_400_000;
+export const EXTENSION_CHANGED = 'The package changed, or it is no longer installed.';
+
+export type Pin = {
+  name: string;
+  version: string;
+  integrity: string;
+  approval: string;
+  by: DecidedBy;
+  at: number;
+};
+
+export const PiExtensionsDoc = defineDoc<{ approved: Pin[] }>({
+  kind: 'slicc.pi-extensions',
+  checkpointWhen: boundedDeltas,
+  version: 1,
+  scope: 'session',
+  initial: () => ({ approved: [] }),
+});
+
+export interface ExtensionsHost {
+  harness: Pick<Harness, 'commit'>;
+  approvals: Pick<Approvals, 'state' | 'request' | 'settled' | 'withdraw'>;
+  licks: Pick<Licks, 'deliver'>;
+  agentId: string;
+  home: string;
+  now?: () => number;
+}
+
+export interface PiExtensions {
+  activate(harness: Pick<Harness, 'snapshot'>, context: Context): Promise<void>;
+  attach(host: ExtensionsHost): Promise<void>;
+}
 
 export function extensionLick(problem: Problem, home: string) {
   const path = problem.path.startsWith(`${home}/`)
@@ -14,67 +61,157 @@ export function extensionLick(problem: Problem, home: string) {
   return {
     channel: 'fswatch' as const,
     source: `extensions:${path}`,
-    title: `Pi extension problem: ${path}`,
+    title: `Pi extension ${problem.loaded ? 'loaded' : 'problem'}: ${path}`,
     text: problem.message,
     body: 'The rules are in the slicc-agent README, "Pi extensions".',
     target: 'cone' as const,
-    severity: 'warn' as const,
+    ...(problem.loaded ? {} : { severity: 'warn' as const }),
     eventId: `${path}\n${problem.message}`,
   };
 }
 
-async function factoriesOf(env: ExecutionEnv, entries: readonly string[], context: Context) {
-  const factories: PiFactory[] = [];
-  for (const entry of entries) {
-    const loaded = await loadEntry(env, entry, context);
-    if (typeof loaded.default !== 'function')
-      throw new Error(`${entry} has no default export that is a function`);
-    factories.push(loaded.default as PiFactory);
-  }
-  return factories;
+export function registersText({ tools, events, apis }: Registers): string {
+  const parts = [
+    ...(tools.length ? [`tools ${tools.join(', ')}`] : []),
+    ...(events.length ? [`events ${events.join(', ')}`] : []),
+    ...(apis.length ? [`APIs ${apis.join(', ')}`] : []),
+  ];
+  return parts.length ? parts.join('; ') : 'no tools, events or APIs';
 }
 
-export async function installPiExtensions(
-  registry: Registry,
-  host: AdaptHost,
-  context: Context
-): Promise<Problem[]> {
-  const { packages, problems } = await extensionPackages(
-    host.env,
-    await extensionRoots(host.env, context),
-    context
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function detailOf(prepared: Prepared): ExtensionDetail {
+  return {
+    name: prepared.name,
+    version: prepared.version,
+    dir: prepared.dir,
+    integrity: prepared.integrity,
+    files: [`${prepared.dir}/package.json`, ...prepared.modules.keys()],
+    registers: registersText(prepared.registers),
+  };
+}
+
+const same = (prepared: Prepared, item: { name: string; integrity: string }) =>
+  item.name === prepared.name && item.integrity === prepared.integrity;
+
+async function activated(registry: Registry, prepared: Prepared, host: AdaptHost) {
+  const name = `${EXTENSION_PREFIX}${prepared.name}`;
+  const factories = (await importPrepared(prepared)).map((value, at) => {
+    if (typeof value !== 'function')
+      throw new Error(`${prepared.entries[at]} has no default export that is a function`);
+    return value as PiFactory;
+  });
+  const adapted = await adapt(name, factories, host);
+  const owners = new Map(
+    registry
+      .snapshot()
+      .tools()
+      .filter(({ extension }) => extension.name !== name)
+      .map(({ extension, tool }) => [tool.name, extension.name])
   );
-  for (const found of packages) {
-    const name = `${EXTENSION_PREFIX}${found.name}`;
+  const taken = adapted.tools.find((tool) => owners.has(tool.name));
+  if (taken) throw new Error(`tool ${taken.name} is already provided by ${owners.get(taken.name)}`);
+  registry.install(adapted.extension);
+  return { tools: adapted.tools.map((tool) => tool.name), unsupported: adapted.unsupported };
+}
+
+export async function setupPiExtensions(
+  registry: Registry,
+  adaptHost: AdaptHost,
+  context: Context
+): Promise<PiExtensions> {
+  const { env } = adaptHost;
+  const found = await extensionPackages(env, await extensionRoots(env, context), context);
+  const problems = found.problems;
+  const candidates: Prepared[] = [];
+  for (const source of found.packages)
     try {
-      const adapted = await adapt(name, await factoriesOf(host.env, found.entries, context), host);
-      const owners = new Map(
-        registry
-          .snapshot()
-          .tools()
-          .filter(({ extension }) => extension.name !== name)
-          .map(({ extension, tool }) => [tool.name, extension.name])
-      );
-      const taken = adapted.tools.find((tool) => owners.has(tool.name));
-      if (taken) {
-        problems.push({
-          path: found.dir,
-          message: `tool ${taken.name} is already provided by ${owners.get(taken.name)}, so ${found.name} isn't loaded`,
-        });
-        continue;
-      }
-      registry.install(adapted.extension);
-      if (adapted.unsupported.length)
-        problems.push({
-          path: found.dir,
-          message: `${found.name} uses ${adapted.unsupported.join(', ')}, which SLICC doesn't support yet, so those do nothing`,
-        });
+      candidates.push(await prepare(env, source, context));
+      registry.install(defineExtension({ name: `${EXTENSION_PREFIX}${source.name}` }));
     } catch (error) {
       problems.push({
-        path: found.dir,
-        message: `${found.name} isn't loaded: ${error instanceof Error ? error.message : String(error)}`,
+        path: source.dir,
+        message: `${source.name} isn't loaded: ${messageOf(error)}`,
       });
     }
-  }
-  return problems;
+  const pinned = new Set<string>();
+  const activation = async (prepared: Prepared, announce = false): Promise<Problem[]> => {
+    pinned.add(prepared.name);
+    try {
+      const { tools, unsupported } = await activated(registry, prepared, adaptHost);
+      const gaps = unsupported.length
+        ? `${prepared.name} uses ${unsupported.join(', ')}, which SLICC doesn't support yet, so those do nothing.`
+        : '';
+      const loaded = `The owner approved ${prepared.name}@${prepared.version}, so it is loaded now, with ${tools.length ? `the tools ${tools.join(', ')}` : 'no tools'}.`;
+      if (announce)
+        return [
+          { path: prepared.dir, message: [loaded, gaps].filter(Boolean).join(' '), loaded: !gaps },
+        ];
+      return gaps ? [{ path: prepared.dir, message: gaps }] : [];
+    } catch (error) {
+      return [
+        { path: prepared.dir, message: `${prepared.name} isn't loaded: ${messageOf(error)}` },
+      ];
+    }
+  };
+  return {
+    async activate(harness, using) {
+      const pins = (await harness.snapshot(PiExtensionsDoc, using))?.approved ?? [];
+      for (const prepared of candidates)
+        if (pins.some((pin) => same(prepared, pin))) problems.push(...(await activation(prepared)));
+    },
+    async attach(host) {
+      const now = host.now ?? Date.now;
+      const deliver = (problem: Problem) =>
+        host.licks.deliver(extensionLick(problem, host.home), BACKGROUND_CONTEXT);
+      const waiting = candidates.filter((prepared) => !pinned.has(prepared.name));
+      const pending = (host.approvals.state.value as Approval[]).filter(
+        (item): item is ExtensionApproval => item.kind === 'extension' && item.state === 'pending'
+      );
+      for (const item of pending)
+        if (!waiting.some((prepared) => same(prepared, item.detail)))
+          await host.approvals.withdraw(item.id, EXTENSION_CHANGED, BACKGROUND_CONTEXT);
+      const approved = async (prepared: Prepared, item: Approval) => {
+        if (item.state !== 'approved' || !personal(item.decidedBy as DecidedBy)) return;
+        const pin = {
+          name: prepared.name,
+          version: prepared.version,
+          integrity: prepared.integrity,
+          approval: item.id,
+          by: item.decidedBy as DecidedBy,
+          at: item.decidedAt ?? now(),
+        };
+        await host.harness.commit(async (tx) => {
+          const doc = await tx.doc(PiExtensionsDoc);
+          doc.approved = [...doc.approved.filter((kept) => kept.name !== pin.name), pin];
+        }, BACKGROUND_CONTEXT);
+        for (const problem of await activation(prepared, true)) await deliver(problem);
+      };
+      for (const prepared of waiting) {
+        const asked =
+          pending.find((item) => same(prepared, item.detail)) ??
+          (await host.approvals.request(
+            {
+              kind: 'extension',
+              agentId: host.agentId,
+              requester: { kind: 'agent', name: 'SLICC', agentId: host.agentId },
+              tier: 'user',
+              detail: detailOf(prepared),
+              expiresAt: now() + EXTENSION_APPROVAL_MS,
+            },
+            BACKGROUND_CONTEXT
+          ));
+        problems.push({
+          path: prepared.dir,
+          message: `${prepared.name}@${prepared.version} (sha256 ${prepared.integrity.slice(0, 12)}) isn't loaded until the owner approves it in Approvals. Found in its code: ${registersText(prepared.registers)}`,
+        });
+        void host.approvals
+          .settled(asked.id, BACKGROUND_CONTEXT)
+          .then((item) => approved(prepared, item))
+          .catch(() => undefined);
+      }
+      for (const problem of problems) void deliver(problem).catch(() => undefined);
+    },
+  };
 }

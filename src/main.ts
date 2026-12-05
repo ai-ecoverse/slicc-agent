@@ -36,7 +36,7 @@ import {
 } from './codemode/index.ts';
 import { codexFetch } from './codex.ts';
 import { COPILOT, COPILOT_BASES, copilotFetch } from './copilot.ts';
-import { extensionLick, installPiExtensions } from './extensions/index.ts';
+import { type PiExtensions, setupPiExtensions } from './extensions/index.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
 import { runTag } from './guests/tags.ts';
@@ -57,7 +57,7 @@ import {
   createWorkerLease,
   installWorkerLease,
 } from './lease/wire.ts';
-import { type LickSources, type Licks, setupLicks } from './licks/index.ts';
+import { type Licks, setupLicks } from './licks/index.ts';
 import { lickTriage } from './licks/triage.ts';
 import { LOCAL, LOCAL_BASE } from './local.ts';
 import { type McpAccounts, setupMcp } from './mcp/index.ts';
@@ -241,17 +241,23 @@ export function mcpRedirect({ origin, href = origin }: AgentWorkerScope['locatio
   return new URL(MCP_CALLBACK, root < 0 ? origin : href.slice(0, root)).href;
 }
 
+type Extended = { extensions: PiExtensions };
+
 async function openUnfrozen(
   options: AgentWorkerOptions,
   { choosable: chosen }: { choosable: Choosable },
-  base: Omit<AgentOptions, 'storage' | 'beforeResume' | 'conversationCreated'>
+  { models, registry, extensions }: Pick<AgentOptions, 'models' | 'registry'> & Extended,
+  base: Pick<AgentOptions, 'model' | 'env'>
 ): Promise<Agent> {
   const storage = await (options.storage ?? (() => openOpfsSqliteStorage()))();
   return openAgent({
     ...base,
+    models,
+    registry,
     storage,
     conversationCreated: unfreezeCreated(chosen),
     beforeResume: async (harness, using) => {
+      await extensions.activate(harness, using);
       await markInputs(harness, using);
       return unfreeze(harness, storage, chosen, using);
     },
@@ -423,6 +429,7 @@ async function prepare(
     transport,
     version: facts.version,
   });
+  const registry = baseRegistry(facts);
   return {
     names,
     native,
@@ -430,7 +437,8 @@ async function prepare(
     facts,
     ...made,
     reach: transportReach(kernel.client),
-    registry: baseRegistry(facts),
+    registry,
+    extensions: await piExtensions(registry, kernel.home, options.piExtensions),
   };
 }
 
@@ -561,26 +569,27 @@ function attachSprinkles(
   );
 }
 
-async function setupPiExtensions(registry: Registry, env: ExecutionEnv, enabled?: boolean) {
-  const problems = enabled
-    ? await installPiExtensions(registry, { env, cwd: HOME }, BACKGROUND_CONTEXT)
-    : [];
-  return async (licks: Licks) => {
-    for (const problem of problems)
-      await licks.deliver(extensionLick(problem, HOME), BACKGROUND_CONTEXT).catch(() => undefined);
-  };
+const NO_EXTENSIONS: PiExtensions = {
+  activate: async () => undefined,
+  attach: async () => undefined,
+};
+
+function piExtensions(registry: Registry, env: ExecutionEnv, enabled?: boolean) {
+  return enabled
+    ? setupPiExtensions(registry, { env, cwd: HOME }, BACKGROUND_CONTEXT)
+    : Promise.resolve(NO_EXTENSIONS);
 }
 
-async function bootSources(
-  sources: LickSources,
-  client: KernelClient,
-  version: string,
-  booted: () => Promise<void>
-) {
-  const facts = { version, boot: await kernelBoot(client) };
-  await sources.boot(facts, BACKGROUND_CONTEXT);
-  await booted();
-  return facts;
+async function asking(host: AgentHost, agent: Agent, { extensions }: Extended, licks: Licks) {
+  const agentId = agent.agents.state().active;
+  await extensions.attach({
+    harness: agent.harness,
+    approvals: host.approvals,
+    licks,
+    agentId,
+    home: HOME,
+  });
+  return host;
 }
 
 function kernelParts(client: KernelClient) {
@@ -618,7 +627,6 @@ export async function start(
   const scoops = setupScoops(registry, licks.licks, [...coding, ...codemode, ...memory.tools]);
   const skills = setupSkills(registry, licks.licks);
   registry.install(secretsExtension({ names, vault }));
-  const extensions = await setupPiExtensions(registry, home, options.piExtensions);
   const titles = setupTitles(registry, models, home, at, () => opened);
   const [activity, groups, jobs] = kernelParts(client);
   const model = options.model ?? (await ready.defaultModel());
@@ -634,7 +642,7 @@ export async function start(
     ...(people ? { route: people.route } : {}),
     ...(modeOf(client) === 'off' ? {} : { tagOf: runTag(() => opened?.harness) }),
   });
-  const agent = await openUnfrozen(options, scoops, { models, model, registry, env: environment });
+  const agent = await openUnfrozen(options, scoops, ready, { model, env: environment });
   opened = agent;
   attachWorkerLease(lease, agent.agents, agent.harness);
   await people?.start(agent.agents);
@@ -649,7 +657,8 @@ export async function start(
     ...(people ? { dirs: () => people.lickDirs(), cronUser: people.cronUser.bind(people) } : {}),
   });
   await sources.start(BACKGROUND_CONTEXT);
-  const booted = await bootSources(sources, client, facts.version, () => extensions(licks.licks));
+  const booted = { version: facts.version, boot: await kernelBoot(client) };
+  await sources.boot(booted, BACKGROUND_CONTEXT);
   const skillsRuntime = await skills.attach(
     {
       env: home,
@@ -765,7 +774,7 @@ export async function start(
       ...(users ? { users: () => users.users.list() } : {}),
     },
   });
-  return closing(host, staging, lease);
+  return closing(await asking(host, agent, ready, licks.licks), staging, lease);
 }
 
 async function installCoding(
