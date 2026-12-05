@@ -226,13 +226,25 @@ export function busyLine(state: BusyState): RemoteEvent {
 export class BusyGate {
   readonly #tracker: BusyTracker;
   readonly #push: (events: RemoteEvent[]) => void;
+  readonly #ready: (busy: boolean) => boolean;
   #sent: boolean;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(tracker: BusyTracker, push: (events: RemoteEvent[]) => void, sent: boolean) {
+  constructor(
+    tracker: BusyTracker,
+    push: (events: RemoteEvent[]) => void,
+    sent: boolean,
+    ready: (busy: boolean) => boolean = () => true
+  ) {
     this.#tracker = tracker;
     this.#push = push;
     this.#sent = sent;
+    this.#ready = ready;
+  }
+
+  #due(): BusyState | undefined {
+    const now = this.#tracker.value();
+    return now.busy === this.#sent || !this.#ready(now.busy) ? undefined : now;
   }
 
   before(events: RemoteEvent[]): RemoteEvent[] {
@@ -245,11 +257,11 @@ export class BusyGate {
   }
 
   changed(): void {
-    if (this.#timer !== undefined || this.#tracker.value().busy === this.#sent) return;
+    if (this.#timer !== undefined || !this.#due()) return;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
-      const now = this.#tracker.value();
-      if (now.busy === this.#sent) return;
+      const now = this.#due();
+      if (!now) return;
       this.#sent = now.busy;
       this.#push([busyLine(now)]);
     }, 0);
@@ -265,14 +277,15 @@ export async function watchBusy(
   harness: Harness,
   watched: { conversation: { id: number }; snapshot: BusySnapshot; stop(): Promise<unknown> },
   push: (events: RemoteEvent[]) => void,
-  context: Context
+  context: Context,
+  ready?: (busy: boolean) => boolean
 ): Promise<{ opened: boolean; gate: BusyGate; stop(): void }> {
   const busy = await trackBusy(harness, watched.conversation.id, context).catch(async (error) => {
     await watched.stop();
     throw error;
   });
   const opened = busy.tracker.value().busy || snapshotBusy(watched.snapshot);
-  const gate = new BusyGate(busy.tracker, push, opened);
+  const gate = new BusyGate(busy.tracker, push, opened, ready);
   busy.listen(() => gate.changed());
   gate.changed();
   return {

@@ -15,7 +15,15 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import type { Conversation, ModelRef } from '@earendil-works/pi-durable';
 import { completeText, scrubbed } from '../titles/generate.ts';
 import { spend } from '../titles/labels.ts';
-import { clears, fits, JUDGE_ALLOW, JUDGE_EPSILON, JUDGE_LOW, reaches } from './aligned.ts';
+import {
+  clears,
+  fits,
+  JUDGE_ALLOW,
+  JUDGE_EPSILON,
+  JUDGE_KIND,
+  JUDGE_LOW,
+  reaches,
+} from './aligned.ts';
 import {
   type Approval,
   type ApprovalLevel,
@@ -26,7 +34,7 @@ import {
 } from './record.ts';
 import { commandOf, shownWords } from './words.ts';
 
-export const JUDGE_KIND = 'slicc.approval-verdict';
+export { JUDGE_KIND };
 export const JUDGE_MODEL: ModelRef = { provider: 'adobe', modelId: 'clef' };
 export const JUDGE_ALWAYS = 0.8;
 export const JUDGE_CUT = 0.5;

@@ -192,7 +192,7 @@ test('the expired-session card names the Adobe account, and its Log in opens the
   assert.deepEqual(clicked, { opened: 1, name: 'slicc-sign-in' });
   const signing = await staged(page, 'the expired-session card names the', async () => {
     const { card, model } = window.loginTest;
-    await window.until(() => card().dataset.login === 'signing-in');
+    await window.until(() => card()?.dataset.login === 'signing-in');
     await window.until(() => typeof window.finishLogin === 'function');
     return {
       button: card().querySelector('[data-action=login]').textContent.trim(),
@@ -212,7 +212,7 @@ test('the expired-session card names the Adobe account, and its Log in opens the
     async (record) => {
       const { card, model } = window.loginTest;
       await window.finishLogin(record);
-      await window.until(() => card().dataset.login === 'connected');
+      await window.until(() => card()?.dataset.login === 'connected');
       return {
         title: card().querySelector('.lead').textContent.trim(),
         detail: card().querySelector('.detail').textContent.trim(),
@@ -256,9 +256,9 @@ test('a sign-in whose window is closed rejects with a sentence, shown on the car
         `the sign-in window to open, ${window.clicked(box)}`
       );
       const { gesture, popup } = window.opens[0];
-      await window.until(() => card().dataset.login === 'signing-in');
+      await window.until(() => card()?.dataset.login === 'signing-in');
       popup.close();
-      await window.until(() => card().querySelector('[data-error=login]'));
+      await window.until(() => card()?.querySelector('[data-error=login]'));
       const failed = {
         gesture,
         help: card().querySelector('[data-error=login] sp-help-text').textContent.trim(),
@@ -337,10 +337,10 @@ test('Cancel during Signing in aborts the login, the account is expired again, a
     const { card, model } = window.loginTest;
     const status = () => model.settings.accounts().find((account) => account.id === 'adobe').status;
     card().querySelector('[data-action=login]').click();
-    await window.until(() => card().querySelector('[data-action=cancel-login]'));
+    await window.until(() => card()?.querySelector('[data-action=cancel-login]'));
     await window.until(() => typeof window.finishLogin === 'function');
     card().querySelector('[data-action=cancel-login]').click();
-    await window.until(() => card().dataset.login === 'idle' && status() === 'expired');
+    await window.until(() => card()?.dataset.login === 'idle' && status() === 'expired');
     const cancelled = {
       aborts: window.aborts,
       status: status(),

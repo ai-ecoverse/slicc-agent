@@ -25,6 +25,7 @@ import { submitTyped } from './memory/origin.ts';
 import type { Monitor } from './monitor/index.ts';
 import { type EntriesPage, type EntriesRequest, entriesPage } from './remote/history.ts';
 import type { Scoops, ScoopsRuntime } from './scoops/index.ts';
+import { shownError, shownReason } from './secrets/device-text.ts';
 import { SECRETS_COMMAND, secretsEntry } from './secrets/extension.ts';
 import type { SecretListing } from './secrets/names.ts';
 import { scrubItems, scrubText } from './secrets/scrub.ts';
@@ -229,10 +230,17 @@ export class SendRefused extends Error {
   }
 }
 
-function operationError(error: unknown): OperationError {
-  if (error instanceof ConversationBusy) return { code: 'busy', message: error.message };
-  if (error instanceof SendRefused) return { code: error.code, message: error.message };
-  return { code: 'failed', message: error instanceof Error ? error.message : String(error) };
+async function operationError(error: unknown): Promise<OperationError> {
+  const code =
+    error instanceof ConversationBusy
+      ? 'busy'
+      : error instanceof SendRefused
+        ? error.code
+        : 'failed';
+  return {
+    code,
+    message: await shownError(error instanceof Error ? error.message : String(error)),
+  };
 }
 
 async function scrubInput(text: string | null, context: Context): Promise<string | undefined> {
@@ -245,7 +253,7 @@ async function accepted(operation: () => Promise<{ id: number } | number>): Prom
     const id = typeof result === 'number' ? result : result.id;
     return { accepted: true, submissionId: String(id), error: null };
   } catch (error) {
-    return { accepted: false, submissionId: null, error: operationError(error) };
+    return { accepted: false, submissionId: null, error: await operationError(error) };
   }
 }
 
@@ -581,7 +589,8 @@ export function createAgentControl(
       if (!submission) throw new Error(`unknown submission ${id}`);
       const settled = await submission.wait(context);
       const { answer, reason } = settled as { answer?: EntryId; reason?: string };
-      if (answer === undefined) return { status: 'unanswered', text: null, reason: String(reason) };
+      if (answer === undefined)
+        return { status: 'unanswered', text: null, reason: await shownReason(String(reason)) };
       const entry = await harness.commit((tx) => tx.entry(AssistantEntry, answer), context);
       return { status: 'done', text: answerText(entry?.model?.[0]?.content), reason: null };
     },

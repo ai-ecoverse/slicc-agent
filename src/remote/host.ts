@@ -14,6 +14,7 @@ import {
   type SubmissionRecord,
 } from '@earendil-works/pi-durable';
 import type { SendAttachment } from '../attachments.ts';
+import { knownReason } from '../secrets/device-text.ts';
 import { holdText, type VaultState } from '../secrets/vault.ts';
 import type { Delivered, SendMode, SendRequest, SendResponse } from '../services.ts';
 import type { State } from '../state.ts';
@@ -102,7 +103,6 @@ export interface AgentRemote {
 
 export interface RemoteHost {
   displayEntries?: (records: readonly EntryRecord[]) => Promise<EntryRecord[]>;
-  displayView?: (view: ConversationView) => Promise<ConversationView>;
   displayError?: (text: string) => Promise<string>;
   harness: Harness;
   conversation(agentId: string | null, context: Context): Promise<Conversation | undefined>;
@@ -235,13 +235,54 @@ async function submissionOf(
   return submission?.status(context);
 }
 
+function shownText(host: RemoteHost, text: string): Promise<string> {
+  return host.displayError ? host.displayError(text) : Promise.resolve(text);
+}
+
 async function shownRecord(
   host: RemoteHost,
   record: SubmissionRecord | undefined
 ): Promise<SubmissionRecord | undefined> {
-  const detail = record?.status === 'unanswered' ? record.detail : undefined;
-  if (typeof detail !== 'string' || !detail || !host.displayError) return record;
-  return { ...record, detail: await host.displayError(detail) } as SubmissionRecord;
+  if (record?.status !== 'unanswered' || !host.displayError) return record;
+  const { detail, ...rest } = record;
+  const reason = knownReason(record.reason) ? record.reason : await shownText(host, record.reason);
+  const said = typeof detail === 'string' && detail ? await shownText(host, detail) : undefined;
+  return { ...rest, reason, ...(said === undefined ? {} : { detail: said }) } as SubmissionRecord;
+}
+
+async function shownEntries(
+  host: RemoteHost,
+  mapper: Mapper,
+  entries: readonly EntryRecord[]
+): Promise<EntryRecord[]> {
+  const fresh = entries.filter((entry) => !mapper.seen(Number(entry.id)));
+  return host.displayEntries ? host.displayEntries(fresh) : fresh;
+}
+
+async function shownLive(
+  host: RemoteHost,
+  mapper: Mapper,
+  live: LiveState | undefined
+): Promise<LiveState | undefined> {
+  if (!live || !host.displayError) return live;
+  const wants = mapper.wants(live);
+  const { generation, runFailure } = live;
+  const retry = generation?.retry;
+  const error = retry && (wants.retry ? await shownText(host, retry.error) : '');
+  const detail = runFailure?.detail;
+  const said = detail && wants.failure ? await shownText(host, detail) : undefined;
+  return {
+    ...live,
+    ...(generation && retry ? { generation: { ...generation, retry: { ...retry, error } } } : {}),
+    ...(runFailure
+      ? {
+          runFailure: {
+            ...runFailure,
+            detail: said,
+          },
+        }
+      : {}),
+  } as LiveState;
 }
 
 async function caughtUp(
@@ -264,12 +305,7 @@ async function recall(
   since: string | null,
   thinking: boolean,
   context: Context
-): Promise<{
-  entries: EntryRecord[];
-  events: RemoteEvent[];
-  partial: RemoteEvent[];
-  gap: boolean;
-}> {
+): Promise<Recalled> {
   let merged = transcript.merge(view);
   const partial = liveOf(view)?.generation?.message as never;
   const pack = () => {
@@ -285,7 +321,65 @@ async function recall(
     else break;
     packed = pack();
   }
-  return { ...packed, gap: since !== null && !has() };
+  return { ...packed, message: partial, gap: since !== null && !has() };
+}
+
+async function shownView(
+  host: RemoteHost,
+  transcript: ConversationTranscript,
+  mapper: Mapper,
+  view: ConversationView,
+  frame: Context
+): Promise<{ entries: EntryRecord[]; live: LiveState | undefined }> {
+  const entries = await caughtUp(transcript, view, frame);
+  const live = await shownLive(host, mapper, liveOf(view));
+  return { entries: await shownEntries(host, mapper, entries), live };
+}
+
+function replayer(
+  host: RemoteHost,
+  recalled: Recalled,
+  request: { since: string | null; thinking: boolean },
+  done: () => void
+) {
+  const found = request.since !== null && recalled.events.some((e) => idOf(e) === request.since);
+  return async (stream: Stream) => {
+    if (found) stream.push(await replaySince(host, recalled, request));
+    else if (request.since === null) stream.push(recalled.partial);
+    done();
+  };
+}
+
+type Recalled = {
+  entries: EntryRecord[];
+  events: RemoteEvent[];
+  partial: RemoteEvent[];
+  message: Parameters<Mapper['partial']>[0];
+  gap: boolean;
+};
+
+async function replaySince(
+  host: RemoteHost,
+  recalled: Recalled,
+  request: { since: string | null; thinking: boolean }
+): Promise<RemoteEvent[]> {
+  const { entries, message } = recalled;
+  const probe = new Mapper(request.thinking);
+  let start = entries.findIndex((entry) =>
+    probe.entry(entry).some((event) => idOf(event) === request.since)
+  );
+  if (start < 0) start = entries.length;
+  const mapper = new Mapper(request.thinking);
+  for (const entry of entries.slice(0, start)) mapper.entry(entry);
+  const tail = entries.slice(start);
+  const shown = host.displayEntries ? await host.displayEntries(tail) : tail;
+  const events = [...shown.flatMap((entry) => mapper.entry(entry)), ...mapper.partial(message)];
+  const at = events.findIndex((event) => idOf(event) === request.since);
+  const own = events[at] as RemoteEvent;
+  const rest = events.slice(at);
+  const next = rest.findIndex((event) => idOf(event) !== request.since);
+  const replay = own.t === 'text' || own.t === 'thinking' ? [own] : [];
+  return [...replay, ...(next < 0 ? [] : rest.slice(next))];
 }
 
 function sealFolded(
@@ -394,7 +488,8 @@ type Watched = {
   transcript: ConversationTranscript;
   open(
     onView: (view: ConversationView, context: Context) => Promise<void>,
-    ended?: () => void
+    ended?: () => void,
+    first?: (stream: Stream) => Promise<void>
   ): { id: string; stream: Stream };
   stop(): Promise<void>;
 };
@@ -416,16 +511,14 @@ async function attachWatch(
     cancel.cancel();
     throw error;
   }
-  const display = async (view: ConversationView) =>
-    host.displayView ? host.displayView(view) : view;
-  const view = await display(watch.value);
-  const transcript = new ConversationTranscript(async (query, limit, ctx) => {
-    const page = await conversation.entries(query, limit, undefined, ctx);
-    return host.displayEntries ? { ...page, items: await host.displayEntries(page.items) } : page;
-  });
+  const view = watch.value;
+  const transcript = new ConversationTranscript((query, limit, ctx) =>
+    conversation.entries(query, limit, undefined, ctx)
+  );
   const open = (
     onView: (next: ConversationView, frame: Context) => Promise<void>,
-    ended?: () => void
+    ended?: () => void,
+    first?: (stream: Stream) => Promise<void>
   ) => {
     let off = () => undefined as void;
     const stream = new Stream<RemoteEvent>(
@@ -441,16 +534,22 @@ async function attachWatch(
     );
     const id = track(stream);
     off = vaultNotices(host.vault, (notices) => stream.push(notices));
-    watch.start(async (call, frame) => {
-      if (call.kind !== 'value') return;
-      try {
-        await onView(await display(call.value), frame);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'the stream failed';
-        stream.push([{ t: 'end', reason: 'error', message: clip(message, 1000) }]);
-        await stream.finish();
-      }
-    });
+    const fail = async (error: unknown) => {
+      const message = error instanceof Error ? error.message : 'the stream failed';
+      stream.push([
+        { t: 'end', reason: 'error', message: clip(await shownText(host, message), 1000) },
+      ]);
+      await stream.finish();
+    };
+    const listen = () => {
+      if (stream.done) return;
+      watch.start(async (call, frame) => {
+        if (call.kind !== 'value') return;
+        await onView(call.value, frame).catch(fail);
+      });
+    };
+    if (first) void first(stream).then(listen, fail);
+    else listen();
     return { id, stream };
   };
   return {
@@ -514,7 +613,7 @@ export function createRemote(
         return {
           ok: false,
           code: REFUSED[response.error.code] ?? 'EIO',
-          message: response.error.message,
+          message: await shownText(host, response.error.message),
         };
       }
       const submission = Number(response.submissionId) as SubmissionId;
@@ -524,12 +623,13 @@ export function createRemote(
       watched.transcript.merge(watched.view);
       for (const entry of watched.view.entries) mapper.entry(entry);
       mapper.see(live);
+      mapper.error = undefined;
       mapper.holdUsers = true;
       const follower = new Follower(mapper, submission, delivered);
       const { id, stream } = watched.open(async (view, frame) => {
         const status = await shownRecord(host, await submissionOf(host.harness, submission, frame));
-        const entries = await caughtUp(watched.transcript, view, frame);
-        const ended = follower.take(entries, liveOf(view), status);
+        const shown = await shownView(host, watched.transcript, mapper, view, frame);
+        const ended = follower.take(shown.entries, shown.live, status);
         stream.push(follower.drain());
         if (ended) await stream.finish();
       });
@@ -547,14 +647,13 @@ export function createRemote(
         context
       );
       const head = headOf(recalled.events);
-      const at =
-        request.since === null
-          ? -1
-          : recalled.events.findIndex((event) => idOf(event) === request.since);
       const mapper = new Mapper(request.thinking);
       for (const entry of recalled.entries) mapper.entry(entry);
       mapper.see(liveOf(watched.view));
       let sink: Stream<RemoteEvent> | undefined;
+      let replayed = false;
+      let shaping = 0;
+      const ready = (busy: boolean) => replayed && (busy || (!mapper.running && !shaping));
       const busy = request.busy
         ? await watchBusy(
             host.harness,
@@ -564,31 +663,34 @@ export function createRemote(
               stop: () => watched.stop(),
             },
             (events) => sink?.push(events),
-            context
+            context,
+            ready
           ).catch(async (error) => {
             await watched.stop();
             throw error;
           })
         : undefined;
-      const { id, stream } = watched.open(async (view, frame) => {
-        const entries = await caughtUp(watched.transcript, view, frame);
-        const mapped = mapper.apply(entries, liveOf(view));
-        const events = arrange(mapped.entryEvents, mapped.liveEvents);
-        stream.push(busy ? busy.gate.before(events) : events);
-      }, busy?.stop);
+      const replay = replayer(host, recalled, request, () => {
+        replayed = true;
+        busy?.gate.changed();
+      });
+      const { id, stream } = watched.open(
+        async (view, frame) => {
+          shaping++;
+          try {
+            const shown = await shownView(host, watched.transcript, mapper, view, frame);
+            const mapped = mapper.apply(shown.entries, shown.live);
+            const events = arrange(mapped.entryEvents, mapped.liveEvents);
+            stream.push(busy ? busy.gate.before(events) : events);
+          } finally {
+            shaping--;
+            busy?.gate.changed();
+          }
+        },
+        busy?.stop,
+        replay
+      );
       sink = stream;
-      if (at >= 0) {
-        const own = recalled.events[at] as RemoteEvent;
-        const sinceId = idOf(own);
-        let last = at;
-        while (
-          last + 1 < recalled.events.length &&
-          idOf(recalled.events[last + 1] as RemoteEvent) === sinceId
-        )
-          last++;
-        const replay = own.t === 'text' || own.t === 'thinking' ? [own] : [];
-        stream.push([...replay, ...recalled.events.slice(last + 1)]);
-      } else if (request.since === null) stream.push(recalled.partial);
       return {
         ok: true,
         stream: id,

@@ -113,7 +113,13 @@ const helpers = () => {
       const before = local.transcript.value.entries.length;
       await local.control.send({ text, whenBusy: 'followUp', requestId: null }, BACKGROUND_CONTEXT);
       const answered = () =>
-        local.transcript.value.entries.slice(before).find((entry) => entry.kind === 'pi.assistant');
+        local.transcript.value.entries
+          .slice(before)
+          .find(
+            (entry) =>
+              entry.kind === 'pi.assistant' &&
+              (entry.model?.[0]?.stopReason !== 'error' || entry.model?.[0]?.errorMessage)
+          );
       await until(answered, `an answer to ${text.slice(0, 20)}`);
       const [message] = answered().model ?? [];
       return { stopReason: message?.stopReason ?? null, error: message?.errorMessage ?? null };

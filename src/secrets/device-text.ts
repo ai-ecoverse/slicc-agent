@@ -1,45 +1,116 @@
 import type { ConversationView, EntryRecord } from '@earendil-works/pi-durable';
+import { JUDGE_KIND } from '../approvals/aligned.ts';
 import { formatLick, type Lick, parseLick } from '../licks/lick.ts';
 import type { Floor } from './projection.ts';
-import { scrubHold, scrubText, scrubValues } from './scrub.ts';
+import { scrubHold, scrubValues } from './scrub.ts';
 
 export const UNSCRUBBED = 'The error text could not be scrubbed.';
 
-type Message = { content?: unknown };
-type Item = { content?: unknown; entry?: EntryRecord };
-type Retry = { error?: unknown };
-type Live = {
-  generation?: { message?: object; retry?: Retry };
-  runFailure?: object;
-  compactionFailure?: object;
-  compactions?: { retry?: Retry }[];
-};
+const REASONS = new Set([
+  'aborted',
+  'faulted',
+  'interrupted',
+  'migration_failed',
+  'missing_task',
+  'model_error',
+  'no_model',
+  'nothing_to_answer',
+  'orphaned',
+  'reset',
+  'restart_limit',
+  'run_failed',
+  'stale',
+  'task_too_old',
+  'turn_limit',
+]);
 
+export const knownReason = (reason: string): boolean => REASONS.has(reason);
+
+async function scrubbed(text: string, signal?: AbortSignal): Promise<string> {
+  await scrubHold().ready(signal);
+  return scrubValues(text, signal ? { signal } : {});
+}
+
+export async function shownError(text: string): Promise<string> {
+  try {
+    return await scrubbed(text);
+  } catch {
+    return UNSCRUBBED;
+  }
+}
+
+export function shownReason(reason: string): Promise<string> {
+  return knownReason(reason) ? Promise.resolve(reason) : shownError(reason);
+}
+
+type Json = Record<string, unknown>;
+type Message = { content?: unknown; stopReason?: unknown };
+type Item = { content?: unknown; entry?: EntryRecord };
 type ReadText = (text: string, lick?: Lick, failed?: string) => string;
 type Reader = (owner: object) => ReadText;
 
-function said<T>(item: T, key: string, read: Reader): T {
-  const text = (item as Record<string, unknown> | undefined)?.[key];
+function said<T>(item: T, key: string, read: Reader, owner: unknown = item): T {
+  const text = (item as Json | undefined)?.[key];
   if (typeof text !== 'string' || !text) return item;
-  const shown = read(item as object)(text, undefined, UNSCRUBBED);
+  const shown = read(owner as object)(text, undefined, UNSCRUBBED);
   return shown === text ? item : { ...item, [key]: shown };
 }
 
+function without<T>(item: T, key: string): T {
+  if (!item || typeof item !== 'object' || !(key in item)) return item;
+  const { [key]: _, ...rest } = item as Json;
+  return rest as T;
+}
+
 const within = <T>(item: T, key: string, next: unknown): T =>
-  (item as Record<string, unknown>)[key] === next ? item : { ...item, [key]: next };
+  (item as Json)[key] === next ? item : { ...item, [key]: next };
+
+function each<T>(rows: readonly T[] | undefined, shown: (row: T) => T): readonly T[] | undefined {
+  const next = rows?.map(shown);
+  return next?.every((row, i) => row === rows?.[i]) ? rows : next;
+}
+
+function answer<T>(message: T, read: Reader): T {
+  return said(without(message, 'diagnostics'), 'errorMessage', read, message);
+}
+
+type Slot = { diagnostics?: Json[]; summary?: Json };
+
+function slot<T extends Slot>(row: T, read: Reader): T {
+  const diagnostics = each(row.diagnostics, (note) => said(note, 'message', read));
+  const next = within(row, 'diagnostics', diagnostics);
+  return within(next, 'summary', without(row.summary, 'error'));
+}
+
+type Live = {
+  generation?: { message?: object; retry?: object };
+  runFailure?: object;
+  compactionFailure?: object;
+  compactions?: { retry?: object }[];
+  tools?: Slot[];
+  nestedTools?: Slot[];
+};
 
 function live(doc: Live, read: Reader): Live {
-  const { generation, compactions } = doc;
+  const { generation } = doc;
   let next = within(doc, 'runFailure', said(doc.runFailure, 'detail', read));
   next = within(next, 'compactionFailure', said(doc.compactionFailure, 'error', read));
   if (generation) {
     const waited = within(generation, 'retry', said(generation.retry, 'error', read));
-    const partial = said(waited.message, 'errorMessage', read);
-    next = within(next, 'generation', within(waited, 'message', partial));
+    next = within(next, 'generation', within(waited, 'message', answer(waited.message, read)));
   }
-  if (!compactions) return next;
-  const rows = compactions.map((row) => within(row, 'retry', said(row.retry, 'error', read)));
-  return rows.every((row, i) => row === compactions[i]) ? next : { ...next, compactions: rows };
+  const retried = (row: { retry?: object }) => within(row, 'retry', said(row.retry, 'error', read));
+  next = within(next, 'compactions', each(doc.compactions, retried));
+  next = within(
+    next,
+    'tools',
+    each(doc.tools, (row) => slot(row, read))
+  );
+  return within(
+    next,
+    'nestedTools',
+    each(doc.nestedTools, (row) => slot(row, read))
+  );
 }
 
 function content(value: unknown, marker: boolean, read: ReadText): unknown {
@@ -62,28 +133,24 @@ function content(value: unknown, marker: boolean, read: ReadText): unknown {
   return changed ? parts : value;
 }
 
-function record(raw: EntryRecord, read: ReadText): EntryRecord {
+function record(raw: EntryRecord, read: Reader, remote = false): EntryRecord {
+  if (raw.kind === JUDGE_KIND && !remote) return within(raw, 'data', said(raw.data, 'error', read));
   const marker = raw.kind === 'pi.reset' || raw.kind === 'pi.compaction';
-  const answer = raw.kind === 'pi.assistant';
-  if (!raw.model?.length || (!marker && !answer && raw.kind !== 'pi.user')) return raw;
-  let changed = false;
-  const model = (raw.model as readonly Message[]).map((message) => {
-    if (answer) {
-      const next = said(message, 'errorMessage', () => read);
-      changed ||= next !== message;
-      return next;
-    }
-    const next = content(message.content, marker, read);
-    if (next === message.content) return message;
-    changed = true;
-    return { ...message, content: next };
+  const assistant = raw.kind === 'pi.assistant';
+  if (!raw.model?.length || (!assistant && raw.kind !== 'pi.user' && (remote || !marker)))
+    return raw;
+  const own = read(raw);
+  const model = each(raw.model as readonly Message[], (message) => {
+    if (!assistant) return within(message, 'content', content(message.content, marker, own));
+    if (remote && message.stopReason !== 'error') return without(message, 'diagnostics');
+    return answer(message, read);
   });
-  return changed ? ({ ...raw, model } as unknown as EntryRecord) : raw;
+  return within(raw, 'model', model);
 }
 
 async function shown(text: string, lick: Lick | undefined, signal: AbortSignal): Promise<string> {
+  if (!lick) return scrubbed(text, signal);
   await scrubHold().ready(signal);
-  if (!lick) return scrubText(text, { signal });
   const { source, title, text: line, body, summary, report } = lick;
   const safe = await scrubValues({ source, title, text: line, body, summary, report }, { signal });
   return formatLick({ ...lick, ...safe });
@@ -95,6 +162,7 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
   let life = new AbortController();
   let closed = false;
   let scheduled = false;
+  const loose = {};
   const changed = () => {
     if (scheduled || closed) return;
     scheduled = true;
@@ -114,7 +182,8 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
     refresh();
   });
   const reader =
-    (owner: object, waits?: Set<Promise<void>>): ReadText =>
+    (waits?: Set<Promise<void>>): Reader =>
+    (owner) =>
     (text, lick, failed) => {
       if (closed) return '';
       const key = (lick ? 'l' : failed === undefined ? 't' : 'e') + text;
@@ -142,26 +211,27 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
       waits?.add(cell.ready);
       return cell.value;
     };
-  const render = (view: ConversationView, waits?: Set<Promise<void>>): ConversationView => {
-    const read: Reader = (owner) => reader(owner, waits);
-    const entries = view.entries.map((item) => record(item, read(item)));
+  const settle = async <T>(build: (read: Reader) => T): Promise<T> => {
+    for (;;) {
+      const generation = cache;
+      const waits = new Set<Promise<void>>();
+      build(reader(waits));
+      await Promise.all(waits);
+      if (closed || generation === cache) return build(reader());
+    }
+  };
+  const render = (view: ConversationView): ConversationView => {
+    const read = reader();
+    const entries = view.entries.map((item) => record(item, read));
     const queue = view.docs['pi.inbox'] as { items?: Item[] } | undefined;
-    const items = queue?.items?.map((item) => {
+    const items = each(queue?.items, (item) => {
       const own = read(item);
-      const entry = item.entry && record(item.entry, own);
-      const next = content(item.content, false, own);
-      return entry === item.entry && next === item.content
-        ? item
-        : {
-            ...item,
-            ...(entry ? { entry } : {}),
-            ...(next !== undefined ? { content: next } : {}),
-          };
+      const entry = item.entry && record(item.entry, read);
+      return within(within(item, 'entry', entry), 'content', content(item.content, false, own));
     });
-    const same = items?.every((item, i) => item === queue?.items?.[i]) ?? true;
     const doc = view.docs['pi.live'] as Live | undefined;
     const shownLive = doc && live(doc, read);
-    const kept = same && shownLive === doc;
+    const kept = items === queue?.items && shownLive === doc;
     if (kept && entries.every((item, i) => item === view.entries[i])) return view;
     return {
       ...view,
@@ -170,27 +240,19 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
         ? view.docs
         : ({
             ...view.docs,
-            ...(same ? {} : { 'pi.inbox': { ...queue, items } }),
+            ...(items === queue?.items ? {} : { 'pi.inbox': { ...queue, items } }),
             ...(shownLive === doc ? {} : { 'pi.live': shownLive }),
           } as ConversationView['docs']),
     };
   };
   return {
-    view: (view: ConversationView) => render(view),
-    async settled(view: ConversationView): Promise<ConversationView> {
-      const waits = new Set<Promise<void>>();
-      render(view, waits);
-      await Promise.all(waits);
-      return render(view);
-    },
-    async entries(records: readonly EntryRecord[]): Promise<EntryRecord[]> {
-      const waits = new Set<Promise<void>>();
-      for (const item of records) record(item, reader(item, waits));
-      await Promise.all(waits);
-      return records.map((item) => record(item, reader(item)));
-    },
-    error(text: string): Promise<string> {
-      return shown(text, undefined, life.signal).catch(() => UNSCRUBBED);
+    view: render,
+    entries: (records: readonly EntryRecord[]) =>
+      settle((read) => records.map((item) => record(item, read))),
+    remote: (records: readonly EntryRecord[]) =>
+      settle((read) => records.map((item) => record(item, read, true))),
+    async error(text: string): Promise<string> {
+      return (await settle((read) => read(loose)(text, undefined, UNSCRUBBED))) || UNSCRUBBED;
     },
     close() {
       closed = true;

@@ -160,6 +160,23 @@ export class Mapper {
     return out;
   }
 
+  get running(): boolean {
+    return this.#runTask !== undefined;
+  }
+
+  seen(id: number): boolean {
+    return this.#seen.has(id);
+  }
+
+  wants(live: LiveState | undefined): { retry: boolean; failure: boolean } {
+    const retry = live?.generation?.retry;
+    const failure = live?.runFailure;
+    return {
+      retry: retry !== undefined && retry.at !== this.#retryAt,
+      failure: failure !== undefined && String(failure.taskId) === this.#runTask,
+    };
+  }
+
   deliverAs(id: number, delivered: Delivered): void {
     this.#deliver = { id, delivered };
   }

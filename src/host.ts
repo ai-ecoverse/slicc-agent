@@ -499,8 +499,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
   );
   const control: AgentControl = { ...made, ...runs.controls };
   const remote = createRemote({
-    displayEntries: texts.entries,
-    displayView: texts.settled,
+    displayEntries: texts.remote,
     displayError: texts.error,
     harness: agent.harness,
     send: sendTo,

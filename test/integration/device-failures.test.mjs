@@ -5,20 +5,39 @@ import { proxyId } from './fixtures/seeds.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
-const seed = { name: 'FAILURE', value: 'SEEDED-VALUE-1', placeholder: proxyId(760) };
+const MARKERS = {
+  report: 'SEEDED-REPORT-1',
+  retry: 'SEEDED-RETRY-1',
+  turn: 'SEEDED-TURN-1',
+  diag: 'SEEDED-DIAG-1',
+  partial: 'SEEDED-PARTIAL-1',
+  cretry: 'SEEDED-CRETRY-1',
+  compact: 'SEEDED-COMPACT-1',
+  judge: 'SEEDED-JUDGE-1',
+  admit: 'SEEDED-ADMIT-1',
+};
+const seeds = Object.entries(MARKERS).map(([name, value], at) => ({
+  name: name.toUpperCase(),
+  value,
+  placeholder: proxyId(760 + at),
+}));
+const ph = (name) => seeds.find((seed) => seed.value === MARKERS[name]).placeholder;
 const later = (name, value, at) => ({ kind: 'secret', name, value, placeholder: proxyId(at) });
 const UNSCRUBBED = 'The error text could not be scrubbed.';
+const step = (fields) => ['step', JSON.stringify(fields)];
 const helpers = () => {
-  window.startFailures = async ({ seed, query }) => {
+  window.startFailures = async ({ seeds, query, hold }) => {
     await import('/dist-test/page.js');
     const { fakeVault } = await import('/dist-test/scrub-receipts.js');
     const until = (check, what) => when([changed, every(50)], check, what);
-    const vault = fakeVault([seed]);
-    vault.holdReplies(seed.value);
-    const params = new URLSearchParams(query);
+    const vault = fakeVault(seeds);
+    if (hold) vault.holdReplies(hold);
+    let worker;
     const owner = await startTracked({
       worker: () => {
-        const worker = new Worker(`/dist-test/failure-worker.js?${params}`, { type: 'module' });
+        worker = new Worker(`/dist-test/failure-worker.js?${new URLSearchParams(query)}`, {
+          type: 'module',
+        });
         worker.postMessage({ vault: vault.port, scrub: vault.pair }, [vault.port]);
         vault.welcome({ scrub: vault.pair, locked: false });
         return worker;
@@ -36,14 +55,47 @@ const helpers = () => {
     const viewer = await owner.connect({ readOnly: true });
     for (const c of [local, viewer]) record(c.transcript, c.views, c.monitor);
     const live = (c) => c.transcript.value?.docs['pi.live'];
-    const failures = (c) =>
-      (c.transcript.value?.entries ?? [])
-        .filter((e) => e.kind === 'pi.assistant')
-        .map((e) => e.model[0].errorMessage);
-    return { local, viewer, owner, vault, until, events, record, live, failures };
+    const answers = (c) =>
+      (c.transcript.value?.entries ?? []).filter((e) => e.kind === 'pi.assistant');
+    const failures = (c) => answers(c).map((e) => e.model[0].errorMessage);
+    const post = (message) =>
+      new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data }) => {
+          port1.close();
+          resolve(data);
+        };
+        worker.postMessage({ ...message, done: port2 }, [port2]);
+      });
+    const pump = (events) => {
+      const seen = [];
+      const iterator = events[Symbol.asyncIterator]();
+      const done = (async () => {
+        for (;;) {
+          const next = await iterator.next();
+          if (next.done) return;
+          seen.push(next.value);
+        }
+      })();
+      return { seen, done, stop: () => iterator.return() };
+    };
+    return {
+      local,
+      viewer,
+      owner,
+      vault,
+      until,
+      events,
+      record,
+      live,
+      answers,
+      failures,
+      post,
+      pump,
+    };
   };
 };
-async function open(t, query) {
+async function open(t, query, hold = 'SEEDED-') {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -53,34 +105,28 @@ async function open(t, query) {
     async (config) => {
       window.f = await window.startFailures(config);
     },
-    { seed, query }
+    { seeds, query, hold }
   );
   return page;
 }
-function clean(events) {
+function clean(events, also = []) {
   assert.ok(events.length > 0);
-  assert.ok(
-    events.every((text) => !text.includes('VALUE-1') && !text.includes('SEEDED-')),
-    'a device saw an unscrubbed failure'
-  );
+  for (const text of events)
+    for (const value of ['SEEDED-', ...also])
+      assert.ok(!text.includes(value), `a device saw ${value} in ${text.slice(0, 300)}`);
 }
-const steps = [
-  ['step', JSON.stringify({ error: `overloaded ${seed.value}` })],
-  ['step', JSON.stringify({ error: `Refused ${seed.value}` })],
-];
 
-test('monitor problems wait for the vault, are masked when it changes and show a fixed text when their scrub fails', async (t) => {
-  const page = await open(t, [
-    ['section', `Broken notes ${seed.value}`],
-    ['step', JSON.stringify({ answer: 'Fine.' })],
-  ]);
+test('monitor problems wait for the vault, scrub before the cut, keep their ids and times across a vault change and show a fixed text when refused', async (t) => {
+  const report = `Broken notes ${'n'.repeat(140)} ${MARKERS.report} tail`;
+  const page = await open(t, [['section', report], step({ answer: 'Fine.' })]);
   const result = await staged(
     page,
     'held monitor problems',
-    async ({ seed, second, third, UNSCRUBBED }) => {
+    async ({ second, third, UNSCRUBBED }) => {
       const { local, viewer, owner, vault, until, events } = f;
       const problem = (c) => c.monitor.value?.problems?.find((p) => p.kind === 'report');
       const both = (check) => [local, viewer].every((c) => check(problem(c)));
+      const marks = (c) => c.monitor.value.problems.map(({ id, at }) => [id, at]);
       await local.control.monitorOpen(null, false, BACKGROUND_CONTEXT);
       const answer = await local.prompt('Hello.');
       await until(() => vault.heldReplies || problem(local), 'the held problem');
@@ -90,198 +136,176 @@ test('monitor problems wait for the vault, are masked when it changes and show a
         return { answer, early, events };
       }
       vault.releaseReplies();
-      await until(() => both((p) => p?.message.includes(seed.placeholder)), 'the problem');
+      await until(() => both((p) => p?.message.startsWith('Broken notes')), 'the problem');
       const shown = problem(viewer).message;
+      const before = marks(viewer);
       vault.holdReplies('Broken notes');
       vault.add(second);
       vault.publish({ needed: true, version: vault.version });
       await until(() => both((p) => !p), 'the masked problems');
       vault.releaseReplies();
-      await until(() => both((p) => p?.message.includes(second.placeholder)), 'the new display');
-      const again = problem(viewer).message;
+      await until(() => both((p) => p?.message.startsWith(second.placeholder)), 'the new display');
+      const again = marks(viewer);
       vault.fail('redact', 'EACCES', 'declined fixture text', 'Broken notes');
       vault.add(third);
       vault.publish({ needed: true, version: vault.version });
       await until(() => both((p) => p?.message === UNSCRUBBED), 'the fixed text');
       await owner.release();
-      return { answer, early, shown, again, events };
+      return { answer, early, shown, before, again, events };
     },
     {
-      seed,
-      second: later('NOTES', 'Broken notes', 761),
-      third: later('UNUSED', 'UNUSED-THIRD', 762),
+      second: later('NOTES', 'Broken notes', 770),
+      third: later('UNUSED', 'UNUSED-THIRD', 771),
       UNSCRUBBED,
     }
   );
   assert.equal(result.answer, 'Fine.');
   assert.deepEqual(result.early, [null, null]);
   clean(result.events);
-  assert.equal(result.shown, `Broken notes ${seed.placeholder}`);
-  assert.equal(result.again, `${proxyId(761)} ${seed.placeholder}`);
+  assert.equal(result.shown, `Broken notes ${'n'.repeat(140)} fnox_…`);
+  assert.deepEqual(result.again, result.before);
 });
 
 test("an agent's retry error and last error in the monitor wait for the vault before any device sees them", async (t) => {
-  const page = await open(t, steps);
-  const result = await staged(
-    page,
-    'held agent errors',
-    async (seed) => {
-      const { local, viewer, owner, vault, until, events, live } = f;
-      const ctx = BACKGROUND_CONTEXT;
-      const cone = (c) => c.monitor.value?.agents?.find((a) => a.id === 'cone');
-      const both = (check) => [local, viewer].every((c) => check(cone(c)));
-      await local.control.monitorOpen(null, false, ctx);
-      const ask = (text) =>
-        local.control.send({ text, whenBusy: 'followUp', requestId: null }, ctx);
-      const first = await ask('Try.');
-      await until(
-        () => live(local)?.generation?.retry && (vault.heldReplies || cone(local)?.retry),
-        'the held retry'
-      );
-      const early = [cone(local)?.retry ?? null, cone(viewer)?.retry ?? null];
-      if (!vault.heldReplies) {
-        await owner.release();
-        return { early, events };
-      }
-      vault.releaseReplies();
-      await until(() => both((a) => a?.retry?.error.includes(seed.placeholder)), 'the retry');
-      const retry = cone(viewer).retry.error;
-      await local.control.abort(ctx);
-      await local.control.wait(first.submissionId, ctx);
-      vault.holdReplies('Refused');
-      const second = await ask('Again.');
-      await local.control.wait(second.submissionId, ctx);
-      await until(() => vault.heldReplies, 'the held failure');
-      const held = [cone(local)?.failed ?? null, cone(viewer)?.failed ?? null];
-      vault.releaseReplies();
-      await until(() => both((a) => a?.failed?.startsWith('Refused')), 'the last error');
-      const failed = cone(viewer).failed;
-      const problems = viewer.monitor.value.problems.map((p) => [p.kind, p.message]);
+  const page = await open(t, [
+    step({ error: `overloaded ${MARKERS.retry}` }),
+    step({ error: `Refused ${MARKERS.turn}` }),
+  ]);
+  const result = await staged(page, 'held agent errors', async () => {
+    const { local, viewer, owner, vault, until, events, live } = f;
+    const ctx = BACKGROUND_CONTEXT;
+    const cone = (c) => c.monitor.value?.agents?.find((a) => a.id === 'cone');
+    const both = (check) => [local, viewer].every((c) => check(cone(c)));
+    await local.control.monitorOpen(null, false, ctx);
+    const ask = (text) => local.control.send({ text, whenBusy: 'followUp', requestId: null }, ctx);
+    const first = await ask('Try.');
+    await until(
+      () => live(local)?.generation?.retry && (vault.heldReplies || cone(local)?.retry),
+      'the held retry'
+    );
+    const early = [cone(local)?.retry ?? null, cone(viewer)?.retry ?? null];
+    if (!vault.heldReplies) {
       await owner.release();
-      return { early, retry, held, failed, problems, events };
-    },
-    seed
-  );
+      return { early, events };
+    }
+    vault.releaseReplies();
+    await until(() => both((a) => a?.retry?.error.startsWith('overloaded fnox_')), 'the retry');
+    const retry = cone(viewer).retry.error;
+    await local.control.abort(ctx);
+    await local.control.wait(first.submissionId, ctx);
+    vault.holdReplies('SEEDED-');
+    const second = await ask('Again.');
+    const settled = await local.control.wait(second.submissionId, ctx);
+    await until(() => vault.heldReplies, 'the held failure');
+    const held = [cone(local)?.failed ?? null, cone(viewer)?.failed ?? null];
+    vault.releaseReplies();
+    await until(() => both((a) => a?.failed?.startsWith('Refused')), 'the last error');
+    const failed = cone(viewer).failed;
+    const problems = viewer.monitor.value.problems.map((p) => [p.kind, p.message]);
+    await owner.release();
+    return { early, retry, held, failed, problems, events, settled };
+  });
   assert.deepEqual(result.early, [null, null]);
   clean(result.events);
-  assert.equal(result.retry, `overloaded ${seed.placeholder}`);
+  assert.equal(result.retry, `overloaded ${ph('retry')}`);
   assert.ok(result.held.every((text) => text === null || text === result.retry));
-  assert.equal(result.failed, `Refused ${seed.placeholder}`);
+  assert.equal(result.failed, `Refused ${ph('turn')}`);
+  assert.deepEqual(result.settled, { status: 'unanswered', text: null, reason: 'model_error' });
   assert.deepEqual(
     result.problems.filter(([kind]) => kind === 'retry'),
-    [['retry', `overloaded ${seed.placeholder}`]]
+    [['retry', `overloaded ${ph('retry')}`]]
   );
-  assert.ok(
-    result.problems.some(([kind, text]) => kind === 'turn' && text === result.failed),
-    'the failed turn is a problem'
-  );
+  assert.ok(result.problems.some(([kind, text]) => kind === 'turn' && text === result.failed));
 });
 
-test('turn and run failure reasons wait for the vault on every device: transcripts, followers, guests, remote watch, prompt and history', async (t) => {
-  const page = await open(t, steps);
-  const result = await staged(
-    page,
-    'held failure reasons',
-    async (seed) => {
-      const { local, viewer, owner, vault, until, events, record, live, failures } = f;
-      const ctx = BACKGROUND_CONTEXT;
-      const seat = { id: 'seat-1', label: 'Anna' };
-      const opened = await local.control.guestOpen(
-        {
-          ...seat,
-          agentId: 'cone',
-          expiresAt: null,
-          gates: { messages: 'user', tools: 'user' },
-        },
-        ctx
-      );
-      if (opened.error) throw new Error(opened.error);
-      const guest = await connectGuest(await owner.port({ guest: seat }));
-      record(guest.transcript);
-      const all = [local, viewer, guest];
-      const remote = remoteControl(local);
-      const watched = await remote.watch();
-      const iterator = watched.events[Symbol.asyncIterator]();
-      const seen = [];
-      const pump = (async () => {
-        for (;;) {
-          const { value, done } = await iterator.next();
-          if (done) return;
-          seen.push(value);
-        }
-      })();
-      const first = await local.control.send(
-        { text: 'Try.', whenBusy: 'followUp', requestId: null },
-        ctx
-      );
-      await until(
-        () => live(viewer)?.generation?.retry && (vault.heldReplies || failures(viewer)[0]),
-        'the held retry'
-      );
-      const early = { retry: live(viewer).generation.retry.error, failures: failures(viewer) };
-      if (!vault.heldReplies) {
-        await iterator.return();
-        await owner.release();
-        return { early, events };
-      }
-      vault.releaseReplies();
-      await until(
-        () => all.every((c) => live(c)?.generation?.retry?.error.includes(seed.placeholder)),
-        'the retry'
-      );
-      const retry = live(guest).generation.retry.error;
-      await local.control.abort(ctx);
-      await local.control.wait(first.submissionId, ctx);
-      vault.holdReplies('Refused');
-      const prompted = await remote.prompt({ text: 'Again.' });
-      const followed = [];
-      const following = (async () => {
-        for await (const event of prompted.events) followed.push(event);
-      })();
-      await until(
-        () => vault.heldReplies && live(local)?.runFailure?.reason === 'model_error',
-        'the held failure'
-      );
-      const held = live(viewer).runFailure;
-      vault.releaseReplies();
-      await following;
-      await until(
-        () => all.every((c) => live(c)?.runFailure?.detail?.includes(seed.placeholder)),
-        'the run failure'
-      );
-      await until(
-        () => seen.some((e) => e.t === 'error' && e.message.startsWith('Refused')),
-        'the watched failure'
-      );
-      await iterator.return();
-      await pump;
-      const history = await remote.history({ before: null, limit: 50 });
-      const paged = await viewer.control.entries(
-        { agentId: null, limit: 50, order: 'ascending' },
-        ctx
-      );
-      const out = {
-        early,
-        held,
-        retry,
-        detail: all.map((c) => live(c).runFailure.detail),
-        failures: all.map(failures),
-        seen,
-        followed,
-        history: history.events,
-        paged: paged.entries
-          .filter((e) => e.kind === 'pi.assistant')
-          .map((e) => e.model[0].errorMessage),
-        events,
-      };
-      await guest.close();
+test('turn and run failure reasons and answer diagnostics wait for the vault on every device: transcripts, followers, guests, remote watch, prompt and history', async (t) => {
+  const page = await open(t, [
+    step({ error: `overloaded ${MARKERS.retry}` }),
+    step({ error: `Refused ${MARKERS.turn}`, diagnostics: MARKERS.diag }),
+  ]);
+  const result = await staged(page, 'held failure reasons', async () => {
+    const { local, viewer, owner, vault, until, events, record, live, answers, failures, pump } = f;
+    const ctx = BACKGROUND_CONTEXT;
+    const seat = { id: 'seat-1', label: 'Anna' };
+    const opened = await local.control.guestOpen(
+      { ...seat, agentId: 'cone', expiresAt: null, gates: { messages: 'user', tools: 'user' } },
+      ctx
+    );
+    if (opened.error) throw new Error(opened.error);
+    const guest = await connectGuest(await owner.port({ guest: seat }));
+    record(guest.transcript);
+    const all = [local, viewer, guest];
+    const remote = remoteControl(local);
+    const watched = pump((await remote.watch()).events);
+    const first = await local.control.send(
+      { text: 'Try.', whenBusy: 'followUp', requestId: null },
+      ctx
+    );
+    await until(
+      () => live(viewer)?.generation?.retry && (vault.heldReplies || failures(viewer)[0]),
+      'the held retry'
+    );
+    const early = { retry: live(viewer).generation.retry.error, failures: failures(viewer) };
+    if (!vault.heldReplies) {
+      await watched.stop();
       await owner.release();
-      return out;
-    },
-    seed
-  );
-  const shown = (text) => text.replace(seed.value, seed.placeholder);
-  const [retry, refused] = steps.map(([, step]) => shown(JSON.parse(step).error));
+      return { early, events };
+    }
+    vault.releaseReplies();
+    await until(
+      () => all.every((c) => live(c)?.generation?.retry?.error.startsWith('overloaded fnox_')),
+      'the retry'
+    );
+    const retry = live(guest).generation.retry.error;
+    await local.control.abort(ctx);
+    await local.control.wait(first.submissionId, ctx);
+    vault.holdReplies('SEEDED-');
+    const prompted = await remote.prompt({ text: 'Again.' });
+    const followed = pump(prompted.events);
+    await until(
+      () => vault.heldReplies && live(local)?.runFailure?.reason === 'model_error',
+      'the held failure'
+    );
+    const held = live(viewer).runFailure;
+    vault.releaseReplies();
+    await followed.done;
+    await until(
+      () => all.every((c) => live(c)?.runFailure?.detail?.startsWith('Refused fnox_')),
+      'the run failure'
+    );
+    await until(
+      () => watched.seen.some((e) => e.t === 'error' && e.message.startsWith('Refused')),
+      'the watched failure'
+    );
+    await watched.stop();
+    await watched.done;
+    const history = await remote.history({ before: null, limit: 50 });
+    const paged = await viewer.control.entries(
+      { agentId: null, limit: 50, order: 'ascending' },
+      ctx
+    );
+    const pagedAnswers = paged.entries.filter((e) => e.kind === 'pi.assistant');
+    const out = {
+      early,
+      held,
+      retry,
+      detail: all.map((c) => live(c).runFailure.detail),
+      failures: all.map(failures),
+      diagnostics: [...all.flatMap(answers), ...pagedAnswers].map(
+        (e) => 'diagnostics' in e.model[0]
+      ),
+      seen: watched.seen,
+      followed: followed.seen,
+      history: history.events,
+      paged: pagedAnswers.map((e) => e.model[0].errorMessage),
+      events,
+    };
+    await guest.close();
+    await owner.release();
+    return out;
+  });
+  const retry = `overloaded ${ph('retry')}`;
+  const refused = `Refused ${ph('turn')}`;
   clean([
     ...result.events,
     ...[result.seen, result.followed, result.history, result.paged].map((x) => JSON.stringify(x)),
@@ -293,9 +317,254 @@ test('turn and run failure reasons wait for the vault on every device: transcrip
   assert.deepEqual(result.detail, [refused, refused, refused]);
   assert.deepEqual(result.failures, Array(3).fill([retry, refused]));
   assert.deepEqual(result.paged, [retry, refused]);
+  assert.ok(
+    result.diagnostics.length >= 8 && result.diagnostics.every((kept) => !kept),
+    JSON.stringify(result.diagnostics)
+  );
   for (const events of [result.seen, result.followed, result.history])
     assert.ok(events.some((e) => e.t === 'error' && e.message === refused));
   assert.ok(result.seen.some((e) => e.t === 'notice' && e.text.endsWith(retry)));
-  assert.equal(result.followed.at(-1).t, 'end');
-  assert.equal(result.followed.at(-1).message, refused);
+  assert.deepEqual(result.followed.at(-1), { t: 'end', reason: 'error', message: refused });
+});
+
+test('a streamed answer reaches no device with its diagnostics, while partial or committed', async (t) => {
+  const answer = `A streamed answer ${'word '.repeat(40)}done.`;
+  const page = await open(t, [['tps', '40'], step({ answer, diagnostics: MARKERS.partial })], null);
+  const result = await staged(page, 'a diagnosed partial', async () => {
+    const { local, viewer, owner, until, events, live, answers } = f;
+    const partials = [];
+    viewer.transcript.subscribe((v) => {
+      const message = v?.docs['pi.live']?.generation?.message;
+      if (message) partials.push(message);
+    });
+    const said = await local.prompt('Stream.');
+    await until(() => answers(viewer).length, 'the committed answer');
+    const committed = answers(viewer).map((e) => e.model[0]);
+    await owner.release();
+    return { said, partials, committed, events, live: live(viewer) ?? null };
+  });
+  clean(result.events, ['Diagnosed', 'Body ']);
+  assert.equal(result.said, answer);
+  assert.ok(result.partials.length > 0, 'a partial was shown');
+  assert.ok(result.partials.every((message) => !('diagnostics' in message)));
+  assert.ok(result.committed.every((message) => !('diagnostics' in message)));
+});
+
+test('a blocking compaction retry and failure, and the run failure with no answer they leave, wait for the vault on devices and in a remote prompt', async (t) => {
+  const page = await open(
+    t,
+    [
+      ['compact', ''],
+      ['delay', '3000'],
+      step({ answer: 'First answer.' }),
+      step({ error: `overloaded ${MARKERS.cretry}` }),
+      step({ error: `Summary refused ${MARKERS.compact}` }),
+    ],
+    'SEEDED-C'
+  );
+  const result = await staged(page, 'held compaction texts', async () => {
+    const { local, viewer, owner, vault, until, events, live, answers, pump } = f;
+    const compacting = (c) => live(c)?.compactions?.[0];
+    await local.prompt('One.');
+    const remote = remoteControl(local);
+    const prompted = await remote.prompt({ text: 'Two.' });
+    const followed = pump(prompted.events);
+    await until(() => compacting(viewer)?.retry && vault.heldReplies, 'the held compaction retry');
+    const early = compacting(viewer).retry.error;
+    vault.releaseReplies();
+    await until(
+      () => compacting(viewer)?.retry?.error.startsWith('overloaded fnox_'),
+      'the compaction retry'
+    );
+    await until(
+      () => compacting(local)?.retry?.error.startsWith('overloaded fnox_'),
+      'the owner compaction retry'
+    );
+    const retry = compacting(local).retry.error;
+    await followed.done;
+    await until(
+      () => [local, viewer].every((c) => live(c)?.runFailure?.detail?.includes('fnox_')),
+      'the run failure'
+    );
+    const history = await remote.history({ before: null, limit: 50 });
+    const out = {
+      early,
+      retry,
+      failure: live(viewer).compactionFailure.error,
+      detail: live(viewer).runFailure.detail,
+      answers: answers(viewer).length,
+      followed: followed.seen,
+      history: history.events,
+      events,
+    };
+    await owner.release();
+    return out;
+  });
+  clean([...result.events, JSON.stringify(result.followed), JSON.stringify(result.history)]);
+  const failure = `Summarization failed: Summary refused ${ph('compact')}`;
+  assert.equal(result.early, '');
+  assert.equal(result.retry, `overloaded ${ph('cretry')}`);
+  assert.equal(result.failure, failure);
+  assert.equal(result.detail, `Compaction failed: ${failure}`);
+  assert.equal(result.answers, 1, 'the failed run left no answer');
+  assert.ok(result.followed.some((e) => e.t === 'error' && e.message === result.detail));
+  assert.deepEqual(result.followed.at(-1), { t: 'end', reason: 'error', message: result.detail });
+});
+
+test("the judge's audit entry error waits for the vault on every device and in paged entries", async (t) => {
+  const page = await open(t, [], MARKERS.judge);
+  const result = await staged(
+    page,
+    'a held audit entry',
+    async (text) => {
+      const { local, viewer, owner, vault, until, events, post } = f;
+      const audit = (c) =>
+        c.transcript.value?.entries.find((e) => e.kind === 'slicc.approval-verdict');
+      await post({ verdict: text });
+      await until(() => audit(viewer) && vault.heldReplies, 'the held audit entry');
+      const early = [audit(local).data.error, audit(viewer).data.error];
+      vault.releaseReplies();
+      await until(() => audit(viewer).data.error.includes('fnox_'), 'the audit entry');
+      const paged = await viewer.control.entries({ agentId: null, limit: 10 }, BACKGROUND_CONTEXT);
+      const out = {
+        early,
+        shown: [audit(local).data.error, audit(viewer).data.error],
+        paged: paged.entries.find((e) => e.kind === 'slicc.approval-verdict').data.error,
+        events,
+      };
+      await owner.release();
+      return out;
+    },
+    `Judge failed: ${MARKERS.judge}`
+  );
+  clean(result.events);
+  const shown = `Judge failed: ${ph('judge')}`;
+  assert.deepEqual(result.early, ['', '']);
+  assert.deepEqual(result.shown, [shown, shown]);
+  assert.equal(result.paged, shown);
+});
+
+test('a refused send waits for the vault and returns a scrubbed message', async (t) => {
+  const page = await open(t, [], MARKERS.admit);
+  const result = await staged(
+    page,
+    'a held refusal',
+    async (agentId) => {
+      const { local, owner, vault, until } = f;
+      let done = false;
+      const sent = local.control
+        .send({ text: 'Hi.', whenBusy: 'followUp', requestId: null, agentId }, BACKGROUND_CONTEXT)
+        .then((response) => {
+          done = true;
+          return response;
+        });
+      await until(() => vault.heldReplies || done, 'the held refusal');
+      const early = done;
+      vault.releaseReplies();
+      const response = await sent;
+      await owner.release();
+      return { early, response };
+    },
+    `agent ${MARKERS.admit}`
+  );
+  assert.equal(result.early, false);
+  assert.deepEqual(result.response, {
+    accepted: false,
+    submissionId: null,
+    error: { code: 'failed', message: `There is no agent agent ${ph('admit')}.` },
+  });
+});
+
+test('a remote watch opens during a vault hold, hears the hold, and reports idle only after the error and end it waited for', async (t) => {
+  const page = await open(
+    t,
+    [
+      step({ error: `Refused ${MARKERS.turn} first` }),
+      step({ error: `Refused ${MARKERS.turn} next` }),
+    ],
+    MARKERS.turn
+  );
+  const result = await staged(page, 'a held watch', async () => {
+    const { local, owner, vault, until, failures, pump } = f;
+    const ctx = BACKGROUND_CONTEXT;
+    const ask = (text) => local.control.send({ text, whenBusy: 'followUp', requestId: null }, ctx);
+    await local.control.wait((await ask('First.')).submissionId, ctx);
+    await until(() => failures(local).length === 1 && vault.heldReplies, 'the held first failure');
+    let opened = false;
+    const watching = remoteControl(local)
+      .watch({ busy: true })
+      .then((watched) => {
+        opened = true;
+        return watched;
+      });
+    await Promise.race([watching, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    const early = { opened, held: vault.heldReplies };
+    if (!opened) {
+      vault.releaseReplies();
+      await owner.release();
+      return { early };
+    }
+    const watched = pump((await watching).events);
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    const next = await ask('Next.');
+    await until(
+      () => watched.seen.some((e) => e.t === 'notice' && e.text === 'waiting for the vault'),
+      'the hold notice'
+    );
+    vault.releaseReplies();
+    vault.holdReplies('next');
+    await local.control.wait(next.submissionId, ctx);
+    await until(() => failures(local).length === 2 && vault.heldReplies, 'the held second failure');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const before = watched.seen.filter((e) => e.t === 'busy').map((e) => e.busy);
+    vault.releaseReplies();
+    await until(() => watched.seen.some((e) => e.t === 'busy' && !e.busy), 'the idle line');
+    await watched.stop();
+    await watched.done;
+    await owner.release();
+    return { early, before, seen: watched.seen };
+  });
+  assert.equal(result.early.opened, true);
+  assert.ok(result.early.held > 0);
+  assert.deepEqual(result.before, [true]);
+  clean([JSON.stringify(result.seen)]);
+  const at = (match) => result.seen.findIndex(match);
+  const idle = at((e) => e.t === 'busy' && !e.busy);
+  const error = at((e) => e.t === 'error' && e.message === `Refused ${ph('turn')} next`);
+  const end = at((e) => e.t === 'run' && e.state === 'end');
+  assert.ok(error >= 0 && end >= 0 && idle > error && idle > end, JSON.stringify(result.seen));
+});
+
+test('a value sealed after a failure was shown never reaches a device once the vault version changes', async (t) => {
+  const fresh = 'RESEAL-VALUE-1';
+  const page = await open(t, [step({ error: `Refused ${MARKERS.turn} ${fresh}` })], null);
+  const result = await staged(
+    page,
+    'a later seal',
+    async ({ fresh, sealed }) => {
+      const { local, viewer, owner, vault, until, events, failures } = f;
+      const cone = (c) => c.monitor.value?.agents?.find((a) => a.id === 'cone');
+      await local.control.monitorOpen(null, false, BACKGROUND_CONTEXT);
+      await local.prompt('Try.').catch(() => undefined);
+      const shown = (c) => failures(c)[0]?.includes(fresh) && cone(c)?.failed?.includes(fresh);
+      await until(() => [local, viewer].every(shown), 'the shown failure');
+      const version = local.vault.value.version;
+      let cut = -1;
+      local.vault.subscribe((value) => {
+        if (cut < 0 && value.version > version) cut = events.length;
+      });
+      vault.add(sealed);
+      vault.publish({ needed: true, version: vault.version });
+      const swapped = (c) =>
+        failures(c)[0]?.includes(sealed.placeholder) &&
+        cone(c)?.failed?.includes(sealed.placeholder);
+      await until(() => cut >= 0 && [local, viewer].every(swapped), 'the new placeholder');
+      await owner.release();
+      return { cut, after: events.slice(cut), events };
+    },
+    { fresh, sealed: later('RESEAL', fresh, 772) }
+  );
+  clean(result.events);
+  assert.ok(result.cut > 0 && result.after.length > 0);
+  for (const text of result.after) assert.ok(!text.includes('RESEAL-VALUE'), text.slice(0, 300));
 });

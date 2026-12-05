@@ -1,6 +1,8 @@
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import { createRegistry, defineExtension, section } from '@earendil-works/pi-durable';
+import { verdictEntry } from '../../../src/approvals/judge.ts';
 import { hostAgent, openAgent, serveConnections } from '../../../src/index.ts';
 import { secretsExtension } from '../../../src/secrets/extension.ts';
 import { scrubWith } from '../../../src/secrets/scrub.ts';
@@ -11,13 +13,32 @@ const vault = new Vault();
 listenVault(self, vault);
 scrubWith(vault);
 const query = new URLSearchParams(self.location.search);
-const faux = fauxProvider();
+const faux = fauxProvider(
+  query.has('tps')
+    ? { tokensPerSecond: Number(query.get('tps')), tokenSize: { min: 1, max: 1 } }
+    : {}
+);
+const diagnosed = (message, marker) =>
+  marker
+    ? {
+        ...message,
+        diagnostics: [
+          {
+            type: 'provider_error',
+            timestamp: 1,
+            error: { name: 'Error', message: `Diagnosed ${marker}`, stack: `Error: ${marker}` },
+            details: { body: `Body ${marker}` },
+          },
+        ],
+      }
+    : message;
 faux.setResponses(
   query.getAll('step').map((step) => {
-    const { error, answer } = JSON.parse(step);
-    return error
+    const { error, answer, diagnostics } = JSON.parse(step);
+    const message = error
       ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: error })
       : fauxAssistantMessage(answer);
+    return diagnosed(message, diagnostics);
   })
 );
 const models = createModels();
@@ -40,12 +61,31 @@ if (broken)
       ],
     })
   );
+const delay = Number(query.get('delay') ?? 600000);
+const compaction = {
+  enabled: true,
+  reserveTokens: 127999,
+  keepRecentTokens: 1,
+  backgroundTokens: 0,
+};
 const hosted = openAgent({
   registry,
   models,
   model: { provider: 'faux', modelId: 'faux-1' },
-  settings: { retry: { maxRetries: 1, baseDelayMs: 600000, maxAgentDelayMs: 600000 } },
+  settings: {
+    retry: { maxRetries: 1, baseDelayMs: delay, maxAgentDelayMs: delay },
+    ...(query.has('compact') ? { compaction } : {}),
+  },
 }).then((agent) =>
   hostAgent(agent, { secrets: { vault: vault.state, list: () => names.state.value } })
 );
 serveConnections(self, hosted);
+self.addEventListener('message', ({ data }) => {
+  if (!data?.verdict) return;
+  const item = { id: 'apr-audit', kind: 'sudo', state: 'denied' };
+  void hosted
+    .then((host) =>
+      host.agent.cone().submit(verdictEntry(item, { error: data.verdict }, 1), BACKGROUND_CONTEXT)
+    )
+    .then(() => data.done.postMessage(true));
+});
