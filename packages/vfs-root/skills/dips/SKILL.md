@@ -32,6 +32,7 @@ Which one should I deploy?
 Inside the card, `slicc` has:
 
 - `slicc.lick({ action, data })` (or `slicc.lick('action')`): sends you a lick. Always put extra fields inside `data`.
+- A `data-action="pick"` attribute, with optional JSON in `data-action-data`, sends that lick on click without any script.
 - `slicc.getState()` and `slicc.setState(value)`: keep a small JSON value (at most 64 KB) for this card, across reloads. Keep what the user picked, so the card shows it again.
 
 That's all. A dip can't read files, run `cgi-bin/` or reach the page. For that, or for anything that should stay open across turns, build a sprinkle (see the sprinkles skill).
