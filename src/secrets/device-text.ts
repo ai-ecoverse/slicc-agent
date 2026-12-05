@@ -168,11 +168,14 @@ async function shown(text: string, lick: Lick | undefined, signal: AbortSignal):
   return formatLick({ ...lick, ...safe });
 }
 
+type Waiter = () => void;
+
 type Owned = {
   text: string;
   value: string | undefined;
-  ready: Promise<void>;
-  refs: number;
+  settled: boolean;
+  started: boolean;
+  waiters: Set<Waiter>;
   stop: AbortController;
   epoch: number;
 };
@@ -183,6 +186,8 @@ class LooseTexts {
   epoch = 0;
   closed = false;
   #flying = new Map<string, Owned>();
+  #queued: Owned[] = [];
+  #active = 0;
   #results = new Map<string, string>();
   readonly #life: () => AbortSignal;
 
@@ -196,8 +201,20 @@ class LooseTexts {
 
   reset(): void {
     this.epoch += 1;
-    this.#flying = new Map();
     this.#results = new Map();
+    this.#abandonAll();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.#abandonAll();
+  }
+
+  #abandonAll(): void {
+    const cells = [...this.#flying.values()];
+    this.#flying = new Map();
+    this.#queued = [];
+    for (const cell of cells) this.#abandon(cell);
   }
 
   #remember(text: string, value: string): void {
@@ -207,75 +224,103 @@ class LooseTexts {
       this.#results.delete(this.#results.keys().next().value as string);
   }
 
-  #acquire(text: string): Owned | string {
+  #cell(text: string): Owned | string {
     const hit = this.#results.get(text);
     if (hit !== undefined) {
       this.#remember(text, hit);
       return hit;
     }
-    let cell = this.#flying.get(text);
-    if (!cell) {
-      if (this.closed || this.#flying.size >= IN_FLIGHT_MAX) return HELD_ERROR;
-      cell = this.#start(text);
-    }
-    cell.refs += 1;
+    const known = this.#flying.get(text);
+    if (known) return known;
+    const cell: Owned = {
+      text,
+      value: undefined,
+      settled: false,
+      started: false,
+      waiters: new Set(),
+      stop: new AbortController(),
+      epoch: this.epoch,
+    };
+    this.#flying.set(text, cell);
+    this.#queued.push(cell);
+    this.#pump();
     return cell;
   }
 
-  #start(text: string): Owned {
-    const stop = new AbortController();
-    const map = this.#flying;
-    const fresh: Owned = {
-      text,
-      value: undefined,
-      refs: 0,
-      stop,
-      epoch: this.epoch,
-      ready: Promise.resolve(),
-    };
-    fresh.ready = shown(text, undefined, AbortSignal.any([this.#life(), stop.signal]))
-      .catch(() => UNSCRUBBED)
-      .then((value) => {
-        if (map.get(text) === fresh) map.delete(text);
-        if (stop.signal.aborted) return;
-        fresh.value = value;
-        if (fresh.epoch === this.epoch && !this.closed) this.#remember(text, value);
-      });
-    map.set(text, fresh);
-    return fresh;
-  }
-
-  #release(cell: Owned): void {
-    cell.refs -= 1;
-    if (cell.refs > 0 || cell.value !== undefined) return;
-    cell.stop.abort();
-    if (this.#flying.get(cell.text) === cell) this.#flying.delete(cell.text);
-  }
-
-  async #held(cell: Owned, signal?: AbortSignal): Promise<void> {
-    try {
-      await abortable(cell.ready, signal);
-    } finally {
-      this.#release(cell);
+  #pump(): void {
+    while (this.#active < IN_FLIGHT_MAX && this.#queued.length) {
+      const cell = this.#queued.shift() as Owned;
+      if (!cell.settled) this.#start(cell);
     }
+  }
+
+  #start(cell: Owned): void {
+    cell.started = true;
+    this.#active += 1;
+    const signal = AbortSignal.any([this.#life(), cell.stop.signal]);
+    shown(cell.text, undefined, signal).then(
+      (value) => this.#finish(cell, value),
+      () => this.#finish(cell, UNSCRUBBED)
+    );
+  }
+
+  #settle(cell: Owned): void {
+    cell.settled = true;
+    if (this.#flying.get(cell.text) === cell) this.#flying.delete(cell.text);
+    if (cell.started) this.#active -= 1;
+    const waiters = [...cell.waiters];
+    cell.waiters.clear();
+    this.#pump();
+    for (const wake of waiters) wake();
+  }
+
+  #finish(cell: Owned, value: string): void {
+    if (cell.settled) return;
+    cell.value = value;
+    if (cell.epoch === this.epoch && !this.closed) this.#remember(cell.text, value);
+    this.#settle(cell);
+  }
+
+  #abandon(cell: Owned): void {
+    if (cell.settled) return;
+    cell.stop.abort();
+    this.#settle(cell);
+  }
+
+  #wait(cell: Owned, signal?: AbortSignal): Promise<void> {
+    if (cell.settled) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const leave = () => {
+        cell.waiters.delete(wake);
+        if (!cell.waiters.size) this.#abandon(cell);
+        reject(signal?.reason);
+      };
+      const wake = () => {
+        signal?.removeEventListener('abort', leave);
+        resolve();
+      };
+      cell.waiters.add(wake);
+      if (signal?.aborted) return leave();
+      signal?.addEventListener('abort', leave, { once: true });
+    });
   }
 
   async error(text: string, signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted();
     for (;;) {
-      const got = this.#acquire(text);
+      const got = this.#cell(text);
       if (typeof got === 'string') return got;
-      await this.#held(got, signal);
+      await this.#wait(got, signal);
       if (this.closed) return UNSCRUBBED;
       if (got.epoch === this.epoch) return got.value || UNSCRUBBED;
     }
   }
 
   async slot(text: string, signal?: AbortSignal): Promise<Shown> {
-    const got = this.#acquire(text);
-    if (typeof got === 'string')
-      return got === HELD_ERROR ? HELD : { text: got, epoch: this.epoch };
-    await this.#held(got, signal);
+    if (this.closed) return HELD;
+    const got = this.#cell(text);
+    if (typeof got === 'string') return { text: got, epoch: this.epoch };
+    await this.#wait(got, signal);
     if (this.closed || got.epoch !== this.epoch || got.value === undefined) return HELD;
     return { text: got.value, epoch: got.epoch };
   }
@@ -387,7 +432,7 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
       identity() ? Promise.resolve({ text, epoch: loose.epoch }) : loose.slot(text, signal),
     close() {
       closed = true;
-      loose.closed = true;
+      loose.close();
       life.abort();
       off?.();
       cache = new WeakMap();

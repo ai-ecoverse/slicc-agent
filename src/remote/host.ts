@@ -146,7 +146,7 @@ export function sayFor(
   if (!host.displaySlot) return plainSay;
   return (text, shape) => {
     const plain = shape(text);
-    if (!plain || !text) return plain;
+    if (!plain || !text.trim()) return plain;
     const slot = new Pending(text, shape);
     if (host.displayPlain?.()) {
       slot.value = plain;
@@ -657,6 +657,10 @@ async function watchFrom(
         context
       )
     : undefined;
+  if (context.abortSignal?.aborted) {
+    busy?.stop();
+    throw context.abortSignal.reason;
+  }
   const { id, stream } = watched.open(async (view, frame) => {
     const entries = await caughtUp(watched.transcript, view, frame);
     const mapped = mapper.apply(entries, liveOf(view));

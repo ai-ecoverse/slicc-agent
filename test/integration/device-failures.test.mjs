@@ -855,6 +855,52 @@ test('closing a finished prompt stream while its end waits for the vault wakes a
   assert.ok(result.took < 2000, `the poll took ${result.took} ms`);
 });
 
+test('a resumed watch over 65 failed turns gets every error scrubbed when the vault answers at once', async (t) => {
+  const count = 65;
+  const steps = Array.from({ length: count }, (_, n) =>
+    step({ error: `Refused ${MARKERS.turn} ${n}` })
+  );
+  const page = await open(t, steps, null);
+  const result = await staged(
+    page,
+    'many failed turns',
+    async (count) => {
+      const { local, owner, until, pump } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      for (let n = 0; n < count; n++) {
+        const sent = await local.control.send(
+          { text: `Turn ${n}.`, whenBusy: 'followUp', requestId: null },
+          ctx
+        );
+        await local.control.wait(sent.submissionId, ctx);
+      }
+      const remote = remoteControl(local);
+      let before = null;
+      let since;
+      for (let page = 0; page < 10 && since === undefined; page++) {
+        const got = await remote.history({ before, limit: 200 });
+        since = got.events.find((e) => e.t === 'user' && e.text === 'Turn 0.')?.id;
+        before = got.before;
+      }
+      const watched = pump((await remote.watch({ since })).events);
+      await until(
+        () => watched.seen.filter((e) => e.t === 'error').length === count,
+        'every replayed error'
+      );
+      await watched.stop();
+      await watched.done;
+      await owner.release();
+      return watched.seen.filter((e) => e.t === 'error').map((e) => e.message);
+    },
+    count
+  );
+  clean([JSON.stringify(result)]);
+  assert.deepEqual(
+    result,
+    Array.from({ length: count }, (_, n) => `Refused ${ph('turn')} ${n}`)
+  );
+});
+
 test('a fresh and a resumed watch across two runs, while a scrub is held, send the usual events and busy lines with a fixed sentence for the held error', async (t) => {
   const page = await open(
     t,
