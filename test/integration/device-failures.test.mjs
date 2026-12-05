@@ -25,6 +25,7 @@ const seeds = Object.entries(MARKERS).map(([name, value], at) => ({
 const ph = (name) => seeds.find((seed) => seed.value === MARKERS[name]).placeholder;
 const later = (name, value, at) => ({ kind: 'secret', name, value, placeholder: proxyId(at) });
 const UNSCRUBBED = 'The error text could not be scrubbed.';
+const HELD = 'The error text is waiting for the vault.';
 const step = (fields) => ['step', JSON.stringify(fields)];
 const helpers = () => {
   window.startFailures = async ({ seeds, query, hold }) => {
@@ -275,7 +276,7 @@ test('turn and run failure reasons and answer diagnostics wait for the vault on 
       'the run failure'
     );
     await until(
-      () => watched.seen.some((e) => e.t === 'error' && e.message.startsWith('Refused')),
+      () => watched.seen.some((e) => e.t === 'run' && e.state === 'end' && e.reason === 'error'),
       'the watched failure'
     );
     await watched.stop();
@@ -322,10 +323,14 @@ test('turn and run failure reasons and answer diagnostics wait for the vault on 
     result.diagnostics.length >= 8 && result.diagnostics.every((kept) => !kept),
     JSON.stringify(result.diagnostics)
   );
-  for (const events of [result.seen, result.followed, result.history])
-    assert.ok(events.some((e) => e.t === 'error' && e.message === refused));
-  assert.ok(result.seen.some((e) => e.t === 'notice' && e.text.endsWith(retry)));
-  assert.deepEqual(result.followed.at(-1), { t: 'end', reason: 'error', message: refused });
+  for (const events of [result.seen, result.followed]) {
+    const errors = events.filter((e) => e.t === 'error');
+    assert.ok(errors.length > 0 && errors.every((e) => e.message === HELD), JSON.stringify(errors));
+  }
+  assert.ok(result.history.some((e) => e.t === 'error' && e.message === refused));
+  assert.ok(result.history.some((e) => e.t === 'error' && e.message === retry));
+  assert.ok(result.seen.some((e) => e.t === 'notice' && e.text.endsWith(HELD)));
+  assert.deepEqual(result.followed.at(-1), { t: 'end', reason: 'error', message: HELD });
 });
 
 test('a streamed answer reaches no device with its diagnostics, while partial or committed', async (t) => {
@@ -399,12 +404,9 @@ test('a blocking compaction retry and failure, and the run failure with no answe
         live(c).compactionFailure.error,
         live(c).runFailure.detail,
       ]);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      const ended = followed.seen.some(
-        (e) => e.t === 'end' || (e.t === 'run' && e.state === 'end')
-      );
-      vault.releaseReplies();
       await followed.done;
+      const ended = vault.heldReplies > 0;
+      vault.releaseReplies();
       await until(
         () => [local, viewer].every((c) => live(c)?.runFailure?.detail?.includes('fnox_')),
         'the run failure'
@@ -435,12 +437,12 @@ test('a blocking compaction retry and failure, and the run failure with no answe
     ['', ''],
     ['', ''],
   ]);
-  assert.equal(result.ended, false, 'the prompt ended before its failure was scrubbed');
+  assert.equal(result.ended, true, 'the prompt waited for the vault');
   assert.equal(result.failure, failure);
   assert.equal(result.detail, `Compaction failed: ${failure}`);
   assert.equal(result.answers, 1, 'the failed run left no answer');
-  assert.ok(result.followed.some((e) => e.t === 'error' && e.message === result.detail));
-  assert.deepEqual(result.followed.at(-1), { t: 'end', reason: 'error', message: result.detail });
+  assert.ok(result.followed.some((e) => e.t === 'error' && e.message === HELD));
+  assert.deepEqual(result.followed.at(-1), { t: 'end', reason: 'error', message: HELD });
 });
 
 test("the judge's audit entry error waits for the vault on every device and in paged entries", async (t) => {
@@ -574,97 +576,104 @@ test("a running tool call's diagnostics reach devices scrubbed and without their
   assert.deepEqual(result.shown, [{ severity: 'error', message: `Tool note ${ph('note')}` }]);
 });
 
-test('a watch resumed after a held error skips that anchor and hears a whole later turn while its scrub is still held', async (t) => {
-  const page = await open(
-    t,
-    [step({ error: `Refused ${MARKERS.turn}` }), step({ answer: 'Fine.' })],
-    MARKERS.turn
-  );
-  const result = await staged(page, 'a resumed watch', async () => {
-    const { local, owner, vault, until, answers, pump } = f;
-    const ctx = BACKGROUND_CONTEXT;
-    const ask = (text) => local.control.send({ text, whenBusy: 'followUp', requestId: null }, ctx);
-    await local.control.wait((await ask('First.')).submissionId, ctx);
-    await until(() => answers(local).length === 1 && vault.heldReplies, 'the held error');
-    const since = String(answers(local)[0].id);
-    const watched = await remoteControl(local).watch({ since, busy: true });
-    const seen = pump(watched.events);
-    await local.control.wait((await ask('Next.')).submissionId, ctx);
-    await until(() => seen.seen.some((e) => e.t === 'busy' && !e.busy), 'the idle line');
-    const held = vault.heldReplies;
-    vault.releaseReplies();
-    await seen.stop();
-    await seen.done;
-    await owner.release();
-    return { held, seen: seen.seen };
-  });
-  assert.ok(result.held > 0, 'the old error was still held');
-  clean([JSON.stringify(result.seen)]);
-  const shape = result.seen
-    .filter((e) => e.t !== 'notice')
-    .map((e) => (e.t === 'busy' ? `busy:${e.busy}` : e.t === 'run' ? `run:${e.state}` : e.t));
-  assert.deepEqual(shape, ['busy:true', 'run:start', 'user', 'text', 'run:end', 'busy:false']);
-  assert.ok(result.seen.some((e) => e.t === 'text' && e.delta === 'Fine.'));
-});
+const shapeOf = (events) =>
+  events
+    .filter((e) => e.t !== 'notice' || !e.text.includes('vault'))
+    .map((e) => {
+      if (e.t === 'busy') return `busy:${e.busy}`;
+      if (e.t === 'run') return `run:${e.state}${e.reason ? `:${e.reason}` : ''}`;
+      if (e.t === 'error') return `error:${e.message === HELD ? 'held' : e.message}`;
+      if (e.t === 'text') return `text:${e.delta}`;
+      if (e.t === 'user') return `user:${e.text}`;
+      return e.t;
+    });
 
-test('a remote watch opens during a vault hold, hears the hold, and reports idle only after the error and end it waited for', async (t) => {
+test('a fresh and a resumed watch across two runs, while a scrub is held, send the usual events and busy lines with a fixed sentence for the held error', async (t) => {
   const page = await open(
     t,
     [
-      step({ error: `Refused ${MARKERS.turn} first` }),
-      step({ error: `Refused ${MARKERS.turn} next` }),
+      step({ answer: 'Zero.' }),
+      step({ error: `Refused ${MARKERS.turn}` }),
+      step({ answer: 'Fine.' }),
     ],
     MARKERS.turn
   );
-  const result = await staged(page, 'a held watch', async () => {
-    const { local, owner, vault, until, failures, pump } = f;
+  const result = await staged(page, 'two held runs', async () => {
+    const { local, owner, vault, until, pump } = f;
     const ctx = BACKGROUND_CONTEXT;
-    const ask = (text) => local.control.send({ text, whenBusy: 'followUp', requestId: null }, ctx);
-    await local.control.wait((await ask('First.')).submissionId, ctx);
-    await until(() => failures(local).length === 1 && vault.heldReplies, 'the held first failure');
-    let opened = false;
-    const watching = remoteControl(local)
-      .watch({ busy: true })
-      .then((watched) => {
-        opened = true;
-        return watched;
-      });
-    await Promise.race([watching, new Promise((resolve) => setTimeout(resolve, 3000))]);
-    const early = { opened, held: vault.heldReplies };
-    if (!opened) {
-      vault.releaseReplies();
-      await owner.release();
-      return { early };
+    const ask = async (text) =>
+      local.control.wait(
+        (await local.control.send({ text, whenBusy: 'followUp', requestId: null }, ctx))
+          .submissionId,
+        ctx
+      );
+    await ask('Start.');
+    const remote = remoteControl(local);
+    const since = (await remote.history({ before: null })).events.find((e) => e.t === 'user').id;
+    const fresh = pump((await remote.watch({ busy: true })).events);
+    const resumed = pump((await remote.watch({ since, busy: true })).events);
+    await ask('One.');
+    await ask('Two.');
+    const idle = (s) => s.seen.filter((e) => e.t === 'busy' && !e.busy).length === 2;
+    await until(() => idle(fresh) && idle(resumed), 'both idle lines');
+    const held = vault.heldReplies;
+    vault.releaseReplies();
+    for (const s of [fresh, resumed]) {
+      await s.stop();
+      await s.done;
     }
-    const watched = pump((await watching).events);
-    await new Promise((resolve) => setTimeout(resolve, 2200));
-    const next = await ask('Next.');
-    await until(
-      () => watched.seen.some((e) => e.t === 'notice' && e.text === 'waiting for the vault'),
-      'the hold notice'
-    );
-    vault.releaseReplies();
-    vault.holdReplies('next');
-    await local.control.wait(next.submissionId, ctx);
-    await until(() => failures(local).length === 2 && vault.heldReplies, 'the held second failure');
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const before = watched.seen.filter((e) => e.t === 'busy').map((e) => e.busy);
-    vault.releaseReplies();
-    await until(() => watched.seen.some((e) => e.t === 'busy' && !e.busy), 'the idle line');
-    await watched.stop();
-    await watched.done;
     await owner.release();
-    return { early, before, seen: watched.seen };
+    return { held, fresh: fresh.seen, resumed: resumed.seen };
   });
-  assert.equal(result.early.opened, true);
-  assert.ok(result.early.held > 0);
-  assert.deepEqual(result.before, [true]);
-  clean([JSON.stringify(result.seen)]);
-  const at = (match) => result.seen.findIndex(match);
-  const idle = at((e) => e.t === 'busy' && !e.busy);
-  const error = at((e) => e.t === 'error' && e.message === `Refused ${ph('turn')} next`);
-  const end = at((e) => e.t === 'run' && e.state === 'end');
-  assert.ok(error >= 0 && end >= 0 && idle > error && idle > end, JSON.stringify(result.seen));
+  assert.ok(result.held > 0, 'the error was still held');
+  clean([JSON.stringify(result.fresh), JSON.stringify(result.resumed)]);
+  const runs = [
+    'busy:true',
+    'run:start',
+    'user:One.',
+    'error:held',
+    'error:held',
+    'run:end:error',
+    'busy:false',
+    'busy:true',
+    'run:start',
+    'user:Two.',
+    'text:Fine.',
+    'run:end:stop',
+    'busy:false',
+  ];
+  assert.deepEqual(shapeOf(result.fresh), runs);
+  assert.deepEqual(shapeOf(result.resumed), ['text:Zero.', ...runs]);
+});
+
+test('a remote prompt whose refusal is cancelled while its scrub waits leaves no watch behind', async (t) => {
+  const answer = `A long answer ${'word '.repeat(60)}done.`;
+  const page = await open(t, [['tps', '20'], step({ answer })], 'is busy');
+  const result = await staged(page, 'a cancelled refusal', async () => {
+    const { local, owner, vault, until, post, live } = f;
+    const ctx = BACKGROUND_CONTEXT;
+    await local.control.send({ text: 'Go.', whenBusy: 'followUp', requestId: null }, ctx);
+    await until(() => live(local)?.run, 'the busy cone');
+    const before = await post({ watches: true });
+    const { context, cancel } = withCancel(BACKGROUND_CONTEXT);
+    const request = { agentId: null, text: 'Again.', whenBusy: 'reject', thinking: false };
+    const prompting = local.remote.prompt(request, context).then(
+      (value) => ({ value }),
+      (error) => ({ error: String(error?.message ?? error) })
+    );
+    await until(() => vault.heldReplies, 'the held refusal');
+    const during = await post({ watches: true });
+    cancel();
+    const settled = await prompting;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const after = await post({ watches: true });
+    vault.releaseReplies();
+    await owner.release();
+    return { before, during, after, settled };
+  });
+  assert.equal(result.during, result.before + 1, 'the prompt attached a watch');
+  assert.ok(result.settled.error !== undefined, JSON.stringify(result.settled));
+  assert.equal(result.after, result.before, 'the cancelled prompt left its watch attached');
 });
 
 test('a value sealed after a failure was shown never reaches a device once the vault version changes', async (t) => {

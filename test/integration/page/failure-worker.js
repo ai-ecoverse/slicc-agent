@@ -100,7 +100,25 @@ const hosted = openAgent({
   hostAgent(agent, { secrets: { vault: vault.state, list: () => names.state.value } })
 );
 serveConnections(self, hosted);
+const watches = { open: 0 };
+void hosted.then((host) => {
+  const proto = Object.getPrototypeOf(host.agent.cone());
+  const watch = proto.watch;
+  proto.watch = async function (...args) {
+    const made = await watch.apply(this, args);
+    const stop = made.stop.bind(made);
+    let stopped = false;
+    watches.open += 1;
+    made.stop = () => {
+      if (!stopped) watches.open -= 1;
+      stopped = true;
+      return stop();
+    };
+    return made;
+  };
+});
 self.addEventListener('message', ({ data }) => {
+  if (data?.watches) data.done.postMessage(watches.open);
   if (data?.finish) {
     finished.resolve();
     data.done.postMessage(true);

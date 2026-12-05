@@ -29,6 +29,8 @@ export function scrubWith(next: Scrub): void {
   current = next;
 }
 
+export const scrubbing = (): boolean => current !== IDENTITY;
+
 export function scrubTexts<T extends Scrubbable>(
   texts: readonly T[],
   options?: ScrubOptions

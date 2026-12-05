@@ -502,6 +502,8 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
   const remote = createRemote({
     displayEntries: texts.remote,
     displayError: texts.error,
+    shownEntries: texts.shown,
+    shownText: texts.held,
     harness: agent.harness,
     send: sendTo,
     vault: options.secrets?.vault ?? idleVault,
