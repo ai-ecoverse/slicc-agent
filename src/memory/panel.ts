@@ -26,6 +26,12 @@ function handle(ids: Map<string, string>, key: string): string {
 
 const fields = (row: MemoryEntry) => [row.section, row.title, row.body];
 
+function revise(file: ScopeFile, prior?: FileRevision): FileRevision {
+  return prior && prior.file.place.file === file.place.file && prior.file.text === file.text
+    ? prior
+    : { file, ids: new Map() };
+}
+
 function entry(
   row: MemoryEntry,
   id: string,
@@ -101,17 +107,27 @@ export class MemoryPanel {
 
   load(next: Contents): void {
     if (JSON.stringify(next) === JSON.stringify(this.#contents) && this.#page) return;
+    const previous = this.#revisions;
+    const originals = new Map(this.#contents.entries.map((row) => [row.id, row]));
     this.#revisions = new Map(
-      next.files.map((file) => {
-        const prior = this.#revisions.get(file.place.scope);
-        return [
-          file.place.scope,
-          prior && prior.file.text === file.text && prior.file.place.file === file.place.file
-            ? prior
-            : { file, ids: new Map() },
-        ];
-      })
+      next.files.map((file) => [file.place.scope, revise(file, previous.get(file.place.scope))])
     );
+    for (const row of next.entries) {
+      const revision = this.#revisions.get(row.scope) as FileRevision;
+      const prior = previous.get(row.scope);
+      if (!prior || prior === revision || prior.file.place.file !== revision.file.place.file)
+        continue;
+      const original = originals.get(row.id);
+      const id = prior.ids.get(row.id);
+      if (
+        id &&
+        original?.section === row.section &&
+        original.title === row.title &&
+        original.body === row.body &&
+        original.tag === row.tag
+      )
+        revision.ids.set(row.id, id);
+    }
     this.#contents = next;
     this.#projection.set(next);
   }

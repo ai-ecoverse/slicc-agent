@@ -112,6 +112,74 @@ test('memory: context files and memory reach the prompt, memory_write redacts se
   assert.match(seen.prompt, /The user is Sam\./);
 });
 
+test('memory: an open edit survives memory_write changing a different entry in the same file', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const seen = await staged(page, 'editing during memory_write', async () => {
+    const file = '/home/.pi/agent/memory/cone/MEMORY.md';
+    await window.write(
+      file,
+      '## Notes\n\n### Mine\n\nOriginal.\n\n### Neighbor\n\nFirst version.\n'
+    );
+    await import('/dist-test/page.js');
+    await import('/node_modules/@ai-ecoverse/slicc-spectrum/dist/slicc-ui.js');
+    const { bootKernel } = await import('/kernel.js');
+    const kernel = await bootKernel();
+    const params = new URLSearchParams([
+      [
+        'memory',
+        JSON.stringify({ section: 'Notes', title: 'Neighbor', body: 'Written by the agent.' }),
+      ],
+      ['answer', 'Saved.'],
+    ]);
+    const owner = await startTracked({
+      worker: () => new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' }),
+      kernel: { connect: () => kernel.connect() },
+    });
+    const connection = await owner.connect();
+    const model = createAgentModel(connection, { storage: localStorage });
+    const row = (title) => model.memory.list().find((item) => item.title === title);
+    const until = (check, what) => when([changed, every(50)], check, what);
+    await until(() => row('Mine') && row('Neighbor'), 'both initial entries');
+    const oldMine = row('Mine').id;
+    const oldNeighbor = row('Neighbor').id;
+    const ui = document.createElement('slicc-memory');
+    ui.model = model;
+    document.body.append(ui);
+    const find = (selector) => ui.shadowRoot?.querySelector(selector);
+    const mine = `[data-id="${oldMine}"]`;
+    await until(() => find(`${mine} .head`), 'the memory panel');
+    find(`${mine} .head`).click();
+    await ui.updateComplete;
+    find(`${mine} [data-action="edit"]`).click();
+    await ui.updateComplete;
+    find('[name="body"]').value = 'Unfinished owner edit.';
+    await connection.prompt('Update the neighbor note.');
+    await until(
+      () => row('Neighbor')?.body === 'Written by the agent.',
+      'the memory_write publication'
+    );
+    await ui.updateComplete;
+    const draft = find('[name="body"]')?.value;
+    const stable = row('Mine')?.id === oldMine;
+    const changedNeighbor = row('Neighbor')?.id !== oldNeighbor;
+    if (draft === 'Unfinished owner edit.' && stable) {
+      find('.editor swc-button').click();
+      await until(() => row('Mine')?.body === draft, 'the owner draft saved');
+    }
+    const text = await window.read(file);
+    ui.remove();
+    await owner.release();
+    return { draft, stable, changedNeighbor, text };
+  });
+  assert.equal(seen.draft, 'Unfinished owner edit.');
+  assert.ok(seen.stable);
+  assert.ok(seen.changedNeighbor);
+  assert.match(seen.text, /### Mine\n\nUnfinished owner edit\./);
+  assert.match(seen.text, /### Neighbor\n\nWritten by the agent\./);
+});
+
 test('memory: a new cone gets its memory scope without a memory file changing', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');

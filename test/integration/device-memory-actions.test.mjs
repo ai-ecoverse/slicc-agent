@@ -71,7 +71,8 @@ test('a panel edit or create never replaces a second heading that displays the s
       await local.control.memoryRemove(a.id, ctx);
       await until(() => rows().length === 1, 'the one remaining entry');
       const remaining = await read();
-      const old = await local.control.memoryRemove(b.id, ctx).then(
+      const retained = rows()[0].id === b.id;
+      const old = await local.control.memoryRemove(a.id, ctx).then(
         () => true,
         () => false
       );
@@ -97,6 +98,7 @@ test('a panel edit or create never replaces a second heading that displays the s
         before,
         intact,
         remaining,
+        retained,
         old,
         stale,
         newer,
@@ -113,6 +115,7 @@ test('a panel edit or create never replaces a second heading that displays the s
     [seen.edit, seen.create, seen.invalid, seen.old, seen.stale],
     Array(5).fill(false)
   );
+  assert.ok(seen.retained);
   assert.equal(seen.cross, false);
   assert.equal(seen.movedFile, false);
   assert.equal(seen.intact, seen.before);
