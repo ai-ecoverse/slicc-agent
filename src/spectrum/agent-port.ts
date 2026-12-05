@@ -507,7 +507,10 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
         BACKGROUND_CONTEXT
       )
       .finally(() => pending && this.#settle(pending));
-    if (!sent.accepted) throw new Error(sent.error.message);
+    if (!sent.accepted) {
+      if (sent.error.code === 'moved') this.notify(sent.error.message, target || agentId);
+      throw new Error(sent.error.message);
+    }
     this.#sent(target || agentId, `q${sent.submissionId}`, at);
     this.#unanswered(target || agentId, sent.submissionId);
     if (pending?.dropped)

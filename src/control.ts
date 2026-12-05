@@ -12,7 +12,13 @@ import {
 } from '@earendil-works/pi-durable';
 import { answerText } from './agent.ts';
 import type { Agents, ScoopRecord } from './agents.ts';
-import { fromBase64, type ShownAttachment, splitUser, userParts } from './attachments.ts';
+import {
+  fromBase64,
+  type Part,
+  type ShownAttachment,
+  splitUser,
+  userParts,
+} from './attachments.ts';
 import type { ChangesRuntime } from './changes/index.ts';
 import type { Cones } from './cone.ts';
 import type { Deliveries } from './deliveries.ts';
@@ -414,40 +420,94 @@ async function storedImage(
     : { data: null, mimeType: null };
 }
 
-async function contentOf(
-  text: string,
-  request: SendRequest,
-  conversation: Conversation,
-  uploads: Uploads | undefined,
-  context: Context
-): Promise<UserInput> {
-  if (!request.attachments?.length) return scrubText(text);
-  const saver = await saverFor(conversation, uploads, context);
-  return scrubItems(await userParts(text, request.attachments, saver));
+interface Draft {
+  conversation: Conversation;
+  expanded: string;
+  parts: string | Part[];
 }
 
-async function submitted(
-  harness: Harness,
+async function drafted(
   request: SendRequest,
   conversation: Conversation,
   using: { skills: Pick<SkillsRuntime, 'expand'> | undefined; uploads: Uploads | undefined },
   context: Context
-): Promise<number> {
+): Promise<Draft> {
+  context.abortSignal?.throwIfAborted();
   const expanded = using.skills
     ? await using.skills.expand(request.text, context, conversation.id)
     : request.text;
+  if (!request.attachments?.length) return { conversation, expanded, parts: expanded };
+  const saver = await saverFor(conversation, using.uploads, context);
+  return { conversation, expanded, parts: await userParts(expanded, request.attachments, saver) };
+}
+
+interface Prepared {
+  conversation: Conversation;
+  content: UserInput;
+  typed: string | undefined;
+}
+
+async function prepared(request: SendRequest, draft: Draft, context: Context): Promise<Prepared> {
+  const options = { signal: context.abortSignal };
+  const { conversation, expanded, parts } = draft;
+  const content =
+    typeof parts === 'string' ? await scrubText(parts, options) : await scrubItems(parts, options);
+  const typed = expanded === request.text ? undefined : await scrubText(request.text, options);
+  return { conversation, content, typed };
+}
+
+const MOVED =
+  'That agent moved to another conversation before the prompt reached it, so nothing was sent.';
+
+async function submitted(
+  harness: Harness,
+  request: SendRequest,
+  ready: Prepared,
+  conversation: Conversation,
+  context: Context
+): Promise<SubmissionId> {
+  context.abortSignal?.throwIfAborted();
+  if (conversation.id !== ready.conversation.id) throw new SendRefused('moved', MOVED);
   return submitTyped(
     harness,
     conversation,
     {
       type: 'input',
-      content: await contentOf(expanded, request, conversation, using.uploads, context),
+      content: ready.content,
       whenBusy: request.whenBusy,
       ...(request.requestId ? { requestId: request.requestId } : {}),
     },
-    expanded === request.text ? undefined : await scrubText(request.text),
+    ready.typed,
     context
   );
+}
+
+function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    signal.addEventListener('abort', stop, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+type Serial = <T>(operation: () => Promise<T>) => Promise<T>;
+
+function inTurns(serial: Serial) {
+  let line: Promise<unknown> = Promise.resolve();
+  return <T>(
+    ready: Promise<Prepared>,
+    admit: (made: Prepared) => Promise<T>,
+    signal: AbortSignal | undefined
+  ): Promise<T> => {
+    const before = line;
+    const turn = abortable(Promise.all([ready, before]), signal).then(([made]) =>
+      serial(() => admit(made))
+    );
+    line = before.then(() => turn).catch(() => undefined);
+    return turn;
+  };
 }
 
 const pager =
@@ -476,11 +536,7 @@ async function pinned(
   const found =
     agentId === null || !agents ? current() : await agents.conversation(agentId, context);
   if (!found) throw new SendRefused('gone', `There is no agent ${agentId}.`);
-  if (found.id !== expected)
-    throw new SendRefused(
-      'moved',
-      'That agent moved to another conversation before the prompt reached it, so nothing was sent.'
-    );
+  if (found.id !== expected) throw new SendRefused('moved', MOVED);
   return found;
 }
 
@@ -574,6 +630,7 @@ export function createAgentControl(
     lock = run.catch(() => undefined);
     return run;
   };
+  const inLine = inTurns(serial);
   const rewindIn = (agentId: string | null, messageId: string | null, context: Context) =>
     serial(() => rewindAgent({ harness, agents, cone, scoops }, agentId, messageId, context));
   const decide = (
@@ -610,23 +667,32 @@ export function createAgentControl(
         return { done: false, text: null, error: (error as Error).message };
       }
     });
-  const delivered = (request: SendRequest, expected: number | undefined, context: Context) =>
-    serial(async () => {
-      const target = () =>
-        expected === undefined
-          ? conversationFor(request.agentId, context)
-          : pinned(agents, current, request.agentId ?? null, expected, context);
-      if (secrets && request.text.trim() === SECRETS_COMMAND)
-        return accepted(async () =>
+  const delivered = (request: SendRequest, expected: number | undefined, context: Context) => {
+    const target = () =>
+      expected === undefined
+        ? conversationFor(request.agentId, context)
+        : pinned(agents, current, request.agentId ?? null, expected, context);
+    if (secrets && request.text.trim() === SECRETS_COMMAND)
+      return serial(() =>
+        accepted(async () =>
           (await target()).submit({ type: 'write', entry: secretsEntry(secrets()) }, context)
-        );
-      const response = await accepted(async () =>
-        submitted(harness, request, await target(), { skills, uploads }, context)
+        )
       );
-      const id = response.submissionId === null ? undefined : submissionId(response.submissionId);
-      if (id !== undefined) deliveries?.expect(id, request.whenBusy);
-      return response;
-    });
+    const ready = serial(async () =>
+      drafted(request, await target(), { skills, uploads }, context)
+    ).then((draft) => prepared(request, draft, context));
+    return accepted(() =>
+      inLine(
+        ready,
+        async (made) => {
+          const id = await submitted(harness, request, made, await target(), context);
+          deliveries?.expect(id, request.whenBusy);
+          return id;
+        },
+        context.abortSignal
+      )
+    );
+  };
   const deliver = async (request: SendRequest, expected: number | undefined, context: Context) =>
     shownRefusal(await delivered(request, expected, context), shown, context);
   return {
