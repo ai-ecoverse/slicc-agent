@@ -79,6 +79,88 @@
           ]
         }
       }
+    },
+    "2": {
+      "fingerprint": "e32c0f52d7322111",
+      "variants": {
+        "control": {
+          "methods": [
+            "abort",
+            "agentCommands",
+            "approvalPolicySet",
+            "approvalRun",
+            "approvalRunNotice",
+            "approvalRunStop",
+            "changeAccept",
+            "changeAcceptHandle",
+            "changeRevert",
+            "changeRevertHandle",
+            "changesOpen",
+            "compact",
+            "compactAgent",
+            "configure",
+            "createCone",
+            "createScoop",
+            "decide",
+            "discard",
+            "drop",
+            "entries",
+            "freeze",
+            "guestAlwaysForget",
+            "guestOpen",
+            "guestRevoke",
+            "image",
+            "importCancel",
+            "importProfile",
+            "memoryRemove",
+            "memorySave",
+            "monitorClose",
+            "monitorOpen",
+            "newChat",
+            "ownerAlways",
+            "ownerAlwaysForget",
+            "reset",
+            "resolveAgentLick",
+            "resolveLick",
+            "rewind",
+            "rewindAgent",
+            "selectCone",
+            "send",
+            "sprinkleCall",
+            "sprinkleSend",
+            "stepLabel",
+            "stopAgent",
+            "thaw",
+            "toolLabel",
+            "unqueue",
+            "wait",
+            "webhook",
+            "withdraw"
+          ]
+        },
+        "view": {
+          "methods": [
+            "approvalPolicySet",
+            "approvalRun",
+            "approvalRunNotice",
+            "approvalRunStop",
+            "changesOpen",
+            "decide",
+            "entries",
+            "guestAlwaysForget",
+            "guestOpen",
+            "guestRevoke",
+            "image",
+            "monitorClose",
+            "monitorOpen",
+            "ownerAlways",
+            "ownerAlwaysForget",
+            "stepLabel",
+            "toolLabel",
+            "wait"
+          ]
+        }
+      }
     }
   },
   "slicc.agent.guest": {

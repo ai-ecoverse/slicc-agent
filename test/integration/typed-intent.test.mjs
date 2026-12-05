@@ -170,7 +170,10 @@ test("text from skill, template and attachment files is not the owner's intent; 
       clock.postMessage({ now: base + 40 * MINUTE });
       const origins = () =>
         Object.fromEntries(
-          (local.memories.value ?? []).map((entry) => [entry.id, entry.origin ?? null])
+          (local.memories.value ?? []).map((entry) => [
+            `${local.memoryScopes.value?.find((scope) => scope.id === entry.scope)?.name}/${entry.section}/${entry.title}`.toLowerCase(),
+            entry.origin ?? null,
+          ])
         );
       await until(
         () =>

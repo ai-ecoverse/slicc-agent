@@ -21,13 +21,21 @@ const scratch = mkdtempSync(join(tmpdir(), 'contracts-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const LOCK = 'contracts.lock.json';
-const committed = readFileSync(join(root, LOCK), 'utf8');
+const actual = readFileSync(join(root, LOCK), 'utf8');
+const baseline = JSON.parse(actual);
+delete baseline['slicc.agent.control']['2'];
+const committed = `${JSON.stringify(baseline, null, 2)}\n`;
 const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
 const CONTROL = `export const AgentControl: Contract = contract('slicc.agent.control', {
   control: { methods: CONTROL_METHODS },
   view: { methods: [...CONTROL_READS, ...OWNER_DEVICE_METHODS] },
 });`;
+
+const baselineServices = (text) =>
+  text
+    .replace(/export const AgentControl: Contract = contract\([\s\S]+?\n\);/, CONTROL)
+    .replace('  changeAcceptHandle: true,\n  changeRevertHandle: true,\n', '');
 
 const git = (dir, ...args) => {
   const run = spawnSync(
@@ -74,7 +82,7 @@ function tree(
     commit(dir, 'base');
   }
   const path = join(dir, 'src/services.ts');
-  writeFileSync(path, services(readFileSync(path, 'utf8')));
+  writeFileSync(path, services(baselineServices(readFileSync(path, 'utf8'))));
   writeFileSync(join(dir, LOCK), lock);
   return dir;
 }

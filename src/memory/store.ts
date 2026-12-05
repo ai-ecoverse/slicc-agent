@@ -1,6 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { Harness, Tx } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { STALE } from '../secrets/projection.ts';
 import { scrubTexts } from '../secrets/scrub.ts';
 import { trusted } from './context.ts';
 import {
@@ -32,11 +33,13 @@ export type Written = {
   redacted: number;
   file: string;
   kept?: boolean;
+  snapshot?: string;
 };
 
 export type Saved = { key: string; hash: string };
 
 export type ChangeOptions = {
+  panel?: { before: string | null; current(): boolean };
   keeps?: (existing: MemoryEntry) => Promise<boolean>;
   recorded?: (tx: Tx, saved: Saved) => Promise<void>;
 };
@@ -197,6 +200,16 @@ export class MemoryFiles {
       throw new Error(`${place.file} is a symbolic link or under one; memory is not written there`);
     const read = await this.#env.readTextFile(place.file, context);
     const before = read.ok ? read.value : '';
+    const check = (result: typeof read) => {
+      if (
+        options.panel &&
+        (!options.panel.current() ||
+          (!result.ok && result.error.code !== 'not_found') ||
+          (result.ok ? result.value : null) !== options.panel.before)
+      )
+        throw new Error(STALE);
+    };
+    check(read);
     let redacted = 0;
     const clean = (text: string) => {
       const result = redactSecrets(text);
@@ -229,7 +242,22 @@ export class MemoryFiles {
         file: place.file,
         kept: true,
       };
-    const { doc, found } = applyChange(parseMemory(before), place.scope, safe);
+    const source = parseMemory(before);
+    if (options.panel) {
+      const rows = memoryEntries(source, place.scope, 0);
+      if (safe.id !== undefined && !rows.some((row) => row.id === safe.id)) throw new Error(STALE);
+      if (
+        safe.kind === 'save' &&
+        rows.some(
+          (row) =>
+            row.id !== safe.id &&
+            row.section.toLowerCase() === safe.section.toLowerCase() &&
+            row.title.toLowerCase() === safe.title.toLowerCase()
+        )
+      )
+        throw new Error('Another entry already has this heading.');
+    }
+    const { doc, found } = applyChange(source, place.scope, safe);
     const after = serializeMemory(doc);
     const bytes = byteLength(after);
     if (bytes > MAX_BYTES && bytes >= byteLength(before))
@@ -239,6 +267,7 @@ export class MemoryFiles {
     if (change.kind === 'remove' && !found)
       return { entry: null, found, bytes: byteLength(before), redacted, file: place.file };
     await this.#env.createDir(dirOf(place.file), { recursive: true }, context);
+    if (options.panel) check(await this.#env.readTextFile(place.file, context));
     const written = await this.#env.writeFile(place.file, after, context);
     if (!written.ok) throw new Error(written.error.message);
     await this.#record(place, after, safe, context, options.recorded);
@@ -251,7 +280,14 @@ export class MemoryFiles {
               item.title.toLowerCase() === safe.title.toLowerCase()
           ) as MemoryEntry)
         : null;
-    return { entry, found, bytes, redacted, file: place.file };
+    return {
+      entry,
+      found,
+      bytes,
+      redacted,
+      file: place.file,
+      ...(options.panel ? { snapshot: after } : {}),
+    };
   }
 
   async #record(

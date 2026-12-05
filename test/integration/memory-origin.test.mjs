@@ -113,7 +113,10 @@ test('memory: an entry extracted from a guest line, alone or merged with an owne
       clock.postMessage({ now: base + 33 * MINUTE });
       const origins = () =>
         Object.fromEntries(
-          (local.memories.value ?? []).map((entry) => [entry.id, entry.origin ?? null])
+          (local.memories.value ?? []).map((entry) => [
+            `${local.memoryScopes.value?.find((scope) => scope.id === entry.scope)?.name}/${entry.section}/${entry.title}`.toLowerCase(),
+            entry.origin ?? null,
+          ])
         );
       await until(
         () =>
@@ -121,7 +124,7 @@ test('memory: an entry extracted from a guest line, alone or merged with an owne
             (id) => id in origins()
           ) &&
           (local.memories.value ?? [])
-            .find((entry) => entry.id === 'cone/release/day')
+            .find((entry) => entry.title.toLowerCase() === 'day')
             ?.body.includes('merged-marker'),
         'the extracted entries'
       );
@@ -223,7 +226,7 @@ test('memory: an entry extracted from a guest line, alone or merged with an owne
   for (const memory of seen.memory)
     assert.deepEqual(memory, ['Editor: owner-marker, the owner lists /root when asked.']);
   const expected = {
-    'cone/earlier/old-release': null,
+    'cone/earlier/old release': null,
     'cone/tools/editor': 'owner',
     'cone/deploy/steps': 'mixed',
     'cone/release/day': 'mixed',

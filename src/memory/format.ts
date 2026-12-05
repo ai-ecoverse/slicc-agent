@@ -16,6 +16,7 @@ export interface MemoryEntry {
 
 export interface MemoryScope {
   id: string;
+  name?: string;
   label: string;
   group?: 'cones' | 'roles';
 }

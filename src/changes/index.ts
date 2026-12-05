@@ -2,7 +2,9 @@ import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
 import type { Agents } from '../agents.ts';
 import { HOME } from '../kernel/env.ts';
-import { createState, type MutableState } from '../state.ts';
+import { textHash } from '../memory/origin.ts';
+import { displayError, type Floor, STALE } from '../secrets/projection.ts';
+import type { MutableState } from '../state.ts';
 import {
   BATCH_BYTES,
   type ChangesView,
@@ -29,6 +31,7 @@ import {
   textOf,
   within,
 } from './git.ts';
+import { ChangePanel, type Working } from './panel.ts';
 
 export interface ChangesRuntime {
   readonly view: MutableState<ChangesView>;
@@ -45,6 +48,7 @@ export interface ChangesOptions {
   env: ExecutionEnv;
   agents: Agents;
   reloadMs: number;
+  floor?: Floor;
 }
 
 const WATCHED = [HOME, '/mnt', '/scoops'];
@@ -112,7 +116,7 @@ const piped = (words: readonly string[], command: string) =>
   `printf '%s\\n' ${words.map(quote).join(' ')} | ${command}`;
 
 async function shownOne(env: Env, repo: string, path: string, context: Context) {
-  const ran = await git(env, repo, ['show', `:${path}`], context);
+  const ran = await git(env, repo, ['show', `:0:${path}`], context);
   return ran.code === 0 ? shown(ran.out) : null;
 }
 
@@ -144,7 +148,7 @@ async function befores(
     : await run(
         env,
         piped(
-          paths.map((path) => `:${path}`),
+          paths.map((path) => `:0:${path}`),
           gitIn(repo, 'cat-file --batch-check')
         ),
         ROOT,
@@ -192,18 +196,39 @@ async function sideOf(
   const path = joined(repo, pending.path);
   const read = pending.status === 'deleted' ? null : await env.readBinaryFile(path, context);
   const after = read?.ok ? textOf(read.value) : null;
+  const index =
+    before === null && pending.status !== 'added'
+      ? await git(env, repo, ['rev-parse', '--verify', `:0:${pending.path}`], context)
+      : null;
+  const work =
+    read?.ok && after === null
+      ? Array.from(
+          new Uint8Array(
+            await crypto.subtle.digest('SHA-256', read.value as Uint8Array<ArrayBuffer>)
+          )
+        )
+      : after;
+  const revision =
+    (read && !read.ok) || (index && index.code !== 0)
+      ? null
+      : await textHash(JSON.stringify([pending, index?.out ?? before, work]));
   const opaque =
     (pending.status !== 'added' && before === null) ||
     (pending.status !== 'deleted' && after === null);
-  return { path, before: opaque ? null : before, after: opaque ? null : after };
+  return { path, revision, before: opaque ? null : before, after: opaque ? null : after };
 }
 
-async function statusOf(env: Env, repo: string, context: Context): Promise<FileChange[] | null> {
-  const ran = await git(env, repo, STATUS, context);
+async function statusOf(
+  env: Env,
+  repo: string,
+  context: Context,
+  path?: string
+): Promise<Working[] | null> {
+  const ran = await git(env, repo, path ? [...STATUS, '--', `:(literal)${path}`] : STATUS, context);
   if (ran.code !== 0) return null;
   const pending = parseStatus(ran.out).slice(0, MAX_FILES);
   const before = await befores(env, repo, pending, context);
-  const out: FileChange[] = [];
+  const out: Working[] = [];
   for (const item of pending) {
     const side = await sideOf(env, repo, item, before.get(item.path) ?? null, context);
     out.push({ ...side, repo, status: item.status, kind: item.kind });
@@ -238,7 +263,7 @@ function rediscovers(paths: readonly string[], repos: readonly string[]): boolea
 
 export function attachChanges(options: ChangesOptions): ChangesRuntime {
   const { env } = options;
-  const view = createState<ChangesView>({ unavailable: null, changes: [] });
+  const panel = new ChangePanel(options.floor);
   let repos: string[] | null = null;
   let opened: Promise<void> | null = null;
   let watcher: FileWatcher | undefined;
@@ -252,42 +277,29 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
   };
   const hasGit = async (context: Context) =>
     (await run(env, 'command -v git', HOME, context)).code === 0;
-  const missing = (context: Context) => {
+  const missing = () => {
     repos = null;
-    view.replace(context, { unavailable: NO_GIT, changes: [] });
+    panel.load({ unavailable: NO_GIT, changes: [] });
   };
   const scan = async (context: Context) => {
-    if (!repos?.length && !(await hasGit(context))) return missing(context);
+    if (!repos?.length && !(await hasGit(context))) return missing();
     repos ??= await discover(options, context);
-    const changes: FileChange[] = [];
+    const changes: Working[] = [];
     const live: string[] = [];
     let checked = false;
     for (const repo of repos) {
       const found = await statusOf(env, repo, context);
       if (!found) {
-        if (!checked && !(await hasGit(context))) return missing(context);
+        if (!checked && !(await hasGit(context))) return missing();
         checked = true;
         const still = await env.exists(joined(repo, '.git'), context);
         if (!still.ok || !still.value) continue;
       }
       live.push(repo);
-      changes.push(...(found ?? view.value.changes.filter((change) => change.repo === repo)));
+      changes.push(...(found ?? []));
     }
     repos = live;
-    view.replace(context, { unavailable: live.length ? null : NO_REPO, changes });
-  };
-  const pendingOf = async (path: string, context: Context): Promise<Target | null> => {
-    const listed = () => view.value.changes.find((item) => item.path === path);
-    if (!listed()) await scan(context);
-    const repo = listed()?.repo;
-    if (!repo) return null;
-    const rel = relative(path, repo);
-    const ran = await git(env, repo, [...STATUS, '--', `:(literal)${rel}`], context);
-    if (ran.code !== 0) throw failure(ran, `git status ${rel}`);
-    const fresh = parseStatus(ran.out).find((item) => item.path === rel);
-    if (fresh) return { path, repo, kind: fresh.kind };
-    await scan(context);
-    return null;
+    panel.load({ unavailable: live.length ? null : NO_REPO, changes });
   };
   const refresh = (context: Context) => serial(() => scan(context));
   let running = false;
@@ -308,12 +320,20 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
     clearTimeout(timer);
     timer = setTimeout(() => void kick(context), options.reloadMs);
   };
-  const change = (path: string, context: Context, act: (found: Target) => Promise<void>) =>
+  const change = (handle: string, context: Context, act: (found: Target) => Promise<void>) =>
     serial(async () => {
-      const found = await pendingOf(path, context);
-      if (!found) throw new Error(`${path} has no pending change`);
-      await act(found);
+      const row = panel.resolve(handle);
+      const current = await statusOf(env, row.repo, context, relative(row.path, row.repo));
+      const item = current?.find((entry) => entry.path === row.path);
+      if (!item || item.revision !== row.revision) {
+        await scan(context);
+        throw new Error(STALE);
+      }
+      panel.resolve(handle);
+      await act(row);
       await scan(context);
+    }).catch(async (error: unknown) => {
+      throw await displayError(error);
     });
   const start = async (context: Context) => {
     await refresh(context);
@@ -335,15 +355,18 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
     });
   };
   return {
-    view,
+    view: panel.view,
     open(context) {
-      opened ??= start(context);
+      opened ??= start(context).catch(async (error: unknown) => {
+        opened = null;
+        throw await displayError(error);
+      });
       return opened;
     },
     accept: (path, context) =>
       change(path, context, async (found) => {
         const rel = relative(found.path, found.repo);
-        const ran = await git(env, found.repo, ['add', '-A', '--', rel], context);
+        const ran = await git(env, found.repo, ['add', '-A', '--', `:(literal)${rel}`], context);
         if (ran.code !== 0) throw failure(ran, `git add ${rel}`);
       }),
     revert: (path, context) =>
@@ -355,7 +378,7 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
           const removed = await env.remove(found.path, { force: true }, context);
           if (!removed.ok) throw removed.error;
         } else {
-          const ran = await git(env, found.repo, ['restore', '--', rel], context);
+          const ran = await git(env, found.repo, ['restore', '--', `:(literal)${rel}`], context);
           if (ran.code !== 0) throw failure(ran, `git restore ${rel}`);
         }
       }),
@@ -363,6 +386,7 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
     async close(context) {
       clearTimeout(timer);
       stop();
+      panel.close();
       await watcher?.stop(context);
     },
   };

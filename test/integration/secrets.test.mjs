@@ -177,7 +177,7 @@ test('secrets: bash, read, codemode, a user send, memory, a lick and compaction 
       await connection.control.memorySave(
         {
           id: null,
-          scope: 'cone',
+          scope: connection.memoryScopes.value.find((row) => row.name === 'cone').id,
           section: 'Keys',
           title: 'beta',
           body: `remember ${beta}`,

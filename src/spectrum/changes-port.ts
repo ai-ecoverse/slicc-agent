@@ -1,7 +1,8 @@
 import type { Change, ChangesPort } from '@ai-ecoverse/slicc-spectrum/ui';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { CLONE_COMMAND } from '../changes/git.ts';
+import { CLONE_COMMAND, displayName } from '../changes/git.ts';
 import type { AgentConnection } from '../client.ts';
+import { STALE } from '../secrets/projection.ts';
 import { attempt, type Report, warn } from './attempt.ts';
 import { Emitter } from './emitter.ts';
 
@@ -13,6 +14,8 @@ export class ChangesAdapter extends Emitter<ChangesEvents> implements ChangesPor
   readonly #connection: AgentConnection;
   readonly #report: Report;
   #opened = false;
+  #actions = new Map<string, string>();
+  readonly #bindings = new Map<string, string>();
 
   constructor(connection: AgentConnection, report: Report = warn) {
     super();
@@ -32,15 +35,15 @@ export class ChangesAdapter extends Emitter<ChangesEvents> implements ChangesPor
     return this.#list();
   }
 
-  #list(): readonly Change[] {
-    return (this.#connection.changes?.value?.changes ?? []).map((change) => ({
-      path: change.path,
-      repo: change.repo,
-      status: change.status,
-      before: change.before,
-      after: change.after,
-      agentId: null,
-    }));
+  #list(): (Change & { handle: string })[] {
+    const changes = this.#connection.changes?.value?.changes ?? [];
+    this.#actions.clear();
+    const names = new Set(changes.map(({ path }) => path));
+    return changes.map(({ path, binding, handle, repo, status, before, after }) => {
+      const name = displayName(path, binding, this.#bindings, names);
+      this.#actions.set(name, handle ?? '');
+      return { path: name, handle, repo, status, before, after, agentId: null };
+    });
   }
 
   unavailable(): string | null {
@@ -53,15 +56,20 @@ export class ChangesAdapter extends Emitter<ChangesEvents> implements ChangesPor
   }
 
   accept(path: string): void {
+    const handle = this.#actions.get(path);
     attempt(
-      this.#connection.control.changeAccept(path, BACKGROUND_CONTEXT),
+      handle !== undefined
+        ? this.#connection.control.changeAcceptHandle(handle, BACKGROUND_CONTEXT)
+        : Promise.reject(new Error(STALE)),
       'accept changes',
       this.#report
     );
   }
 
   async revert(path: string): Promise<void> {
-    const result = await this.#connection.control.changeRevert(path, BACKGROUND_CONTEXT);
+    const handle = this.#actions.get(path);
+    if (handle === undefined) throw new Error(STALE);
+    const result = await this.#connection.control.changeRevertHandle(handle, BACKGROUND_CONTEXT);
     if (result.error !== null) throw new Error(result.error);
   }
 }
