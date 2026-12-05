@@ -19,6 +19,7 @@ export interface EntriesPage {
   conversation: number;
   entries: EntryRecord[];
   more: boolean;
+  epoch?: number;
 }
 
 export type RemoteHistory =

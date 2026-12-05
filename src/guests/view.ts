@@ -1,5 +1,6 @@
 import type { ConversationView, EntryRecord, JsonObject } from '@earendil-works/pi-durable';
 import { withoutIntents } from '../intent/said.ts';
+import { SHOWN_KIND } from '../secrets/device-text.ts';
 import { GATED_KIND, GUEST_INPUT_KIND, TAINTED_KIND } from './attribution.ts';
 
 const SHOWN = new Set([
@@ -63,6 +64,8 @@ export function guestView(view: ConversationView | undefined, seat: string): Con
       ...(agent.model ? { model: agent.model } : {}),
       ...(agent.thinkingLevel ? { thinkingLevel: agent.thinkingLevel } : {}),
     };
+  const shown = view.docs[SHOWN_KIND];
+  if (shown) docs[SHOWN_KIND] = shown;
   const inbox = view.docs['pi.inbox'] as { items?: InboxItem[] } | undefined;
   if (inbox) docs['pi.inbox'] = { items: (inbox.items ?? []).filter(own(seat)) } as JsonObject;
   return {

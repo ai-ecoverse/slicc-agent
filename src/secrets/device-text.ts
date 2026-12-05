@@ -263,6 +263,46 @@ function record(raw: EntryRecord, read: Reader, remote = false): EntryRecord {
   return within(raw, 'model', model);
 }
 
+const blank: Reader = () => () => '';
+
+export const SHOWN_KIND = 'slicc.shown';
+
+export const maskedEntry = (entry: EntryRecord): EntryRecord => record(entry, blank);
+
+export function shownEpoch(view: ConversationView | undefined): number | undefined {
+  const epoch = (view?.docs[SHOWN_KIND] as { epoch?: unknown } | undefined)?.epoch;
+  return typeof epoch === 'number' ? epoch : undefined;
+}
+
+function renderWith(view: ConversationView, read: Reader): ConversationView {
+  const entries = view.entries.map((item) => record(item, read));
+  const queue = view.docs['pi.inbox'] as { items?: Item[] } | undefined;
+  const items = each(queue?.items, (item) => {
+    const own = read(item);
+    const entry = item.entry && record(item.entry, read);
+    const guest = item.entry?.kind === GUEST_INPUT_KIND;
+    const said = content(item.content, guest, own, UNSCRUBBED);
+    return within(within(item, 'entry', entry), 'content', said);
+  });
+  const doc = view.docs['pi.live'] as Live | undefined;
+  const shownLive = doc && live(doc, read);
+  const kept = items === queue?.items && shownLive === doc;
+  if (kept && entries.every((item, i) => item === view.entries[i])) return view;
+  return {
+    ...view,
+    entries,
+    docs: kept
+      ? view.docs
+      : ({
+          ...view.docs,
+          ...(items === queue?.items ? {} : { 'pi.inbox': { ...queue, items } }),
+          ...(shownLive === doc ? {} : { 'pi.live': shownLive }),
+        } as ConversationView['docs']),
+  };
+}
+
+export const maskedView = (view: ConversationView): ConversationView => renderWith(view, blank);
+
 function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return work;
   return new Promise((resolve, reject) => {
@@ -458,6 +498,7 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
     });
   };
   let stamp = '';
+  let stamped = new WeakMap<ConversationView, ConversationView>();
   const off = floor?.subscribe(({ version, needed }) => {
     const next = `${version}:${needed}`;
     if (stamp === next) return;
@@ -465,6 +506,7 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
     life.abort();
     life = new AbortController();
     cache = new WeakMap();
+    stamped = new WeakMap();
     loose.reset();
     refresh();
   });
@@ -509,36 +551,26 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
   };
   const identity = () => !scrubbing() || floor?.value.needed === false;
   const render = (view: ConversationView): ConversationView => {
-    const read = reader();
-    const entries = view.entries.map((item) => record(item, read));
-    const queue = view.docs['pi.inbox'] as { items?: Item[] } | undefined;
-    const items = each(queue?.items, (item) => {
-      const own = read(item);
-      const entry = item.entry && record(item.entry, read);
-      const guest = item.entry?.kind === GUEST_INPUT_KIND;
-      const said = content(item.content, guest, own, UNSCRUBBED);
-      return within(within(item, 'entry', entry), 'content', said);
-    });
-    const doc = view.docs['pi.live'] as Live | undefined;
-    const shownLive = doc && live(doc, read);
-    const kept = items === queue?.items && shownLive === doc;
-    if (kept && entries.every((item, i) => item === view.entries[i])) return view;
-    return {
-      ...view,
-      entries,
-      docs: kept
-        ? view.docs
-        : ({
-            ...view.docs,
-            ...(items === queue?.items ? {} : { 'pi.inbox': { ...queue, items } }),
-            ...(shownLive === doc ? {} : { 'pi.live': shownLive }),
-          } as ConversationView['docs']),
-    };
+    const shown = renderWith(view, reader());
+    const known = stamped.get(shown);
+    if (known) return known;
+    const docs = { ...shown.docs, [SHOWN_KIND]: { epoch: loose.epoch } };
+    const next = { ...shown, docs } as ConversationView;
+    stamped.set(shown, next);
+    return next;
   };
   return {
     view: render,
     entries: (records: readonly EntryRecord[]) =>
       settle((read) => records.map((item) => record(item, read))),
+    paged: async (records: readonly EntryRecord[]) => {
+      let epoch = loose.epoch;
+      const entries = await settle((read) => {
+        epoch = loose.epoch;
+        return records.map((item) => record(item, read));
+      });
+      return { entries, epoch };
+    },
     remote: (records: readonly EntryRecord[]) =>
       settle((read) => records.map((item) => record(item, read, true))),
     plain: identity,
