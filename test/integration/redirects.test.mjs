@@ -267,12 +267,7 @@ test('a model request that is redirected to another origin is refused', async (t
     agent.setModel(agent.active(), 'adobe/e2e-1');
     await agent.send(agent.active(), 'Hello.');
   });
-  await page.within(
-    60000,
-    () =>
-      JSON.stringify(window.agent.messages()).includes('"error"') ||
-      JSON.stringify(window.agent.messages()).includes('redirected')
-  );
+  await page.within(60000, () => JSON.stringify(window.agent.messages()).includes('redirected'));
   const said = await page.evaluate(() => JSON.stringify(window.agent.messages()));
   assert.match(said, NOTICE);
   assert.ok(!said.includes(VALUE));
