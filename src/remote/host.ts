@@ -14,7 +14,7 @@ import {
   type SubmissionRecord,
 } from '@earendil-works/pi-durable';
 import type { SendAttachment } from '../attachments.ts';
-import { knownReason } from '../secrets/device-text.ts';
+import { HELD_ERROR, knownReason, UNSCRUBBED } from '../secrets/device-text.ts';
 import { holdText, type VaultState } from '../secrets/vault.ts';
 import type { Delivered, SendMode, SendRequest, SendResponse } from '../services.ts';
 import type { State } from '../state.ts';
@@ -26,8 +26,10 @@ import {
   type EndReason,
   idOf,
   Mapper,
+  plainSay,
   type RemoteEvent,
   replayOf,
+  type Say,
 } from './events.ts';
 import { historyFrom, historyOf, type RemoteHistory } from './history.ts';
 
@@ -110,8 +112,9 @@ export interface AgentRemote {
 export interface RemoteHost {
   displayEntries?: (records: readonly EntryRecord[]) => Promise<EntryRecord[]>;
   displayError?: (text: string, signal?: AbortSignal) => Promise<string>;
-  shownEntries?: (records: readonly EntryRecord[]) => EntryRecord[];
-  shownText?: (text: string) => string;
+  displaySlot?: (text: string, signal: AbortSignal) => Promise<string>;
+  displayPlain?: () => boolean;
+  slotMs?: number;
   harness: Harness;
   conversation(agentId: string | null, context: Context): Promise<Conversation | undefined>;
   send(request: SendRequest, conversation: number, context: Context): Promise<SendResponse>;
@@ -121,6 +124,57 @@ export interface RemoteHost {
   sweepMs?: number;
 }
 
+export const SLOT_MS = 3000;
+
+class Pending {
+  value: string | undefined;
+  settled: Promise<void> | undefined;
+  readonly text: string;
+  readonly shape: (shown: string) => string;
+
+  constructor(text: string, shape: (shown: string) => string) {
+    this.text = text;
+    this.shape = shape;
+  }
+}
+
+export function sayFor(host: Pick<RemoteHost, 'displaySlot' | 'displayPlain'>): Say {
+  if (!host.displaySlot) return plainSay;
+  return (text, shape) =>
+    !text || host.displayPlain?.() ? shape(text) : (new Pending(text, shape) as unknown as string);
+}
+
+function slotsOf(event: unknown): Pending[] {
+  if (!event || typeof event !== 'object') return [];
+  return Object.values(event).filter((value): value is Pending => value instanceof Pending);
+}
+
+function filled<T>(event: T): T {
+  if (!slotsOf(event).length) return event;
+  const fields = Object.entries(event as object).map(([key, value]) => [
+    key,
+    value instanceof Pending ? value.value : value,
+  ]);
+  return Object.fromEntries(fields) as T;
+}
+
+function bounded(work: () => Promise<string>, ms: number, signal: AbortSignal): Promise<string> {
+  return new Promise((resolve) => {
+    const done = (text: string) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', held);
+      resolve(text);
+    };
+    const held = () => done(HELD_ERROR);
+    const timer = setTimeout(held, ms);
+    if (signal.aborted) return held();
+    signal.addEventListener('abort', held, { once: true });
+    work().then(done, () => done(UNSCRUBBED));
+  });
+}
+
+export type StreamSlots = { text(text: string, signal: AbortSignal): Promise<string>; ms: number };
+
 export class Stream<T = RemoteEvent> {
   readonly queue: T[] = [];
   done = false;
@@ -129,23 +183,72 @@ export class Stream<T = RemoteEvent> {
   readonly #stop: () => Promise<unknown>;
   readonly #limit: number;
   readonly #overflow: readonly T[];
+  readonly #slots: StreamSlots | undefined;
+  readonly #held = new Set<T>();
+  readonly #life = new AbortController();
 
-  constructor(stop: () => Promise<unknown>, now: number, limit: number, overflow: readonly T[]) {
+  constructor(
+    stop: () => Promise<unknown>,
+    now: number,
+    limit: number,
+    overflow: readonly T[],
+    slots?: StreamSlots
+  ) {
     this.#stop = stop;
     this.touched = now;
     this.#limit = limit;
     this.#overflow = overflow;
+    this.#slots = slots;
   }
 
   push(events: readonly T[]): void {
     if (this.done || !events.length) return;
+    for (const event of events) this.#hold(event);
     this.queue.push(...events);
     if (this.queue.length > this.#limit) {
-      this.queue.length = 0;
+      this.#release();
       this.queue.push(...this.#overflow);
       void this.finish();
     }
     this.#wake?.();
+  }
+
+  #hold(event: T): void {
+    const slots = slotsOf(event).filter((slot) => slot.value === undefined);
+    if (!slots.length) return;
+    this.#held.add(event);
+    void Promise.all(slots.map((slot) => this.#settle(slot))).then(() => {
+      if (this.#held.delete(event)) this.#wake?.();
+    });
+  }
+
+  #settle(slot: Pending): Promise<void> {
+    const fill = this.#slots;
+    slot.settled ??= bounded(
+      () => (fill ? fill.text(slot.text, this.#life.signal) : Promise.resolve(HELD_ERROR)),
+      fill?.ms ?? 0,
+      this.#life.signal
+    ).then((shown) => {
+      slot.value = slot.shape(shown);
+    });
+    return slot.settled;
+  }
+
+  #release(): void {
+    this.#life.abort();
+    this.#held.clear();
+    this.queue.length = 0;
+  }
+
+  #due(): boolean {
+    const first = this.queue[0];
+    if (first === undefined) return this.done;
+    return !this.#held.has(first);
+  }
+
+  take(): T[] {
+    const at = this.queue.findIndex((event) => this.#held.has(event));
+    return this.queue.splice(0, at < 0 ? this.queue.length : at).map(filled);
   }
 
   async finish(): Promise<void> {
@@ -155,8 +258,13 @@ export class Stream<T = RemoteEvent> {
     await this.#stop().catch(() => undefined);
   }
 
+  async close(): Promise<void> {
+    this.#release();
+    await this.finish();
+  }
+
   wait(ms: number, signal?: AbortSignal): Promise<void> {
-    if (this.queue.length || this.done) return Promise.resolve();
+    if (this.#due()) return Promise.resolve();
     return new Promise((resolve) => {
       const timer = setTimeout(done, ms);
       signal?.addEventListener('abort', done, { once: true });
@@ -166,6 +274,7 @@ export class Stream<T = RemoteEvent> {
         resolve();
       }
       this.#wake = () => {
+        if (!this.#due()) return;
         this.#wake = undefined;
         done();
       };
@@ -231,46 +340,9 @@ function endMessage(
   if (mapper.error) return mapper.error;
   if (record?.status !== 'unanswered') return 'error';
   const detail = record.detail;
-  return clip(typeof detail === 'string' && detail ? detail : record.reason, 1000);
-}
-
-const shownText = (host: RemoteHost, text: string): string =>
-  host.shownText ? host.shownText(text) : text;
-
-function shownRecord(
-  host: RemoteHost,
-  record: SubmissionRecord | undefined
-): SubmissionRecord | undefined {
-  if (record?.status !== 'unanswered' || !host.shownText) return record;
-  const { detail, ...rest } = record;
-  const reason = knownReason(record.reason) ? record.reason : shownText(host, record.reason);
-  const said = typeof detail === 'string' && detail ? shownText(host, detail) : undefined;
-  return { ...rest, reason, ...(said === undefined ? {} : { detail: said }) } as SubmissionRecord;
-}
-
-function shownLive(host: RemoteHost, live: LiveState | undefined): LiveState | undefined {
-  if (!live || !host.shownText) return live;
-  const { generation, runFailure } = live;
-  const retry = generation?.retry;
-  const detail = runFailure?.detail;
-  return {
-    ...live,
-    ...(generation && retry
-      ? { generation: { ...generation, retry: { ...retry, error: shownText(host, retry.error) } } }
-      : {}),
-    ...(runFailure && detail
-      ? { runFailure: { ...runFailure, detail: shownText(host, detail) } }
-      : {}),
-  };
-}
-
-function shownView(host: RemoteHost, view: ConversationView): ConversationView {
-  const entries = host.shownEntries ? host.shownEntries(view.entries) : view.entries;
-  const live = liveOf(view);
-  const shown = shownLive(host, live);
-  return shown === live
-    ? { ...view, entries }
-    : { ...view, entries, docs: { ...view.docs, [LIVE]: shown as never } };
+  const long = (text: string) => clip(text, 1000);
+  if (typeof detail === 'string' && detail) return mapper.say(detail, long);
+  return knownReason(record.reason) ? long(record.reason) : mapper.say(record.reason, long);
 }
 
 async function submissionOf(
@@ -301,7 +373,8 @@ async function recall(
   view: ConversationView,
   since: string | null,
   thinking: boolean,
-  context: Context
+  context: Context,
+  say: Say
 ): Promise<{
   entries: EntryRecord[];
   events: RemoteEvent[];
@@ -312,7 +385,7 @@ async function recall(
   const partial = liveOf(view)?.generation?.message as never;
   const pack = () => {
     const entries = merged.items.flatMap((item) => (item.kind === 'entry' ? [item.entry] : []));
-    return { entries, ...replayOf(entries, partial, thinking) };
+    return { entries, ...replayOf(entries, partial, thinking, say) };
   };
   let packed = pack();
   const has = () => since !== null && packed.events.some((event) => idOf(event) === since);
@@ -454,11 +527,12 @@ async function attachWatch(
     cancel.cancel();
     throw error;
   }
-  const view = shownView(host, watch.value);
-  const transcript = new ConversationTranscript(async (query, limit, ctx) => {
-    const page = await conversation.entries(query, limit, undefined, ctx);
-    return host.shownEntries ? { ...page, items: host.shownEntries(page.items) } : page;
-  });
+  const view = watch.value;
+  const transcript = new ConversationTranscript((query, limit, ctx) =>
+    conversation.entries(query, limit, undefined, ctx)
+  );
+  const say = sayFor(host);
+  const slots = host.displaySlot && { text: host.displaySlot, ms: host.slotMs ?? SLOT_MS };
   const open = (
     onView: (next: ConversationView, frame: Context) => Promise<void>,
     ended?: () => void
@@ -473,17 +547,20 @@ async function attachWatch(
       },
       now,
       host.limit ?? MAX_QUEUED,
-      [{ t: 'end', reason: 'error', message: 'the stream fell too far behind' }]
+      [{ t: 'end', reason: 'error', message: 'the stream fell too far behind' }],
+      slots || undefined
     );
     const id = track(stream);
     off = vaultNotices(host.vault, (notices) => stream.push(notices));
     watch.start(async (call, frame) => {
       if (call.kind !== 'value') return;
       try {
-        await onView(shownView(host, call.value), frame);
+        await onView(call.value, frame);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'the stream failed';
-        stream.push([{ t: 'end', reason: 'error', message: clip(shownText(host, message), 1000) }]);
+        stream.push([
+          { t: 'end', reason: 'error', message: say(message, (shown) => clip(shown, 1000)) },
+        ]);
         await stream.finish();
       }
     });
@@ -518,11 +595,12 @@ export function createRemote(
   const streams = new Map<string, Stream>();
   let serial = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
+  const say = sayFor(host);
   const sweep = () => {
     for (const [id, stream] of streams)
       if (now() - stream.touched > IDLE_MS) {
         streams.delete(id);
-        void stream.finish();
+        void stream.close();
       }
     if (!streams.size && timer !== undefined) {
       clearInterval(timer);
@@ -556,14 +634,14 @@ export function createRemote(
         const submission = Number(response.submissionId) as SubmissionId;
         const record = await submissionOf(host.harness, submission, context);
         const delivered = deliveredOf(record, request.whenBusy, busy);
-        const mapper = new Mapper(request.thinking);
+        const mapper = new Mapper(request.thinking, false, say);
         watched.transcript.merge(watched.view);
         for (const entry of watched.view.entries) mapper.entry(entry);
         mapper.see(live);
         mapper.holdUsers = true;
         const follower = new Follower(mapper, submission, delivered);
         const { id, stream } = watched.open(async (view, frame) => {
-          const status = shownRecord(host, await submissionOf(host.harness, submission, frame));
+          const status = await submissionOf(host.harness, submission, frame);
           const entries = await caughtUp(watched.transcript, view, frame);
           const ended = follower.take(entries, liveOf(view), status);
           stream.push(follower.drain());
@@ -584,14 +662,15 @@ export function createRemote(
         watched.view,
         request.since,
         request.thinking,
-        context
+        context,
+        say
       );
       const head = headOf(recalled.events);
       const at =
         request.since === null
           ? -1
           : recalled.events.findIndex((event) => idOf(event) === request.since);
-      const mapper = new Mapper(request.thinking);
+      const mapper = new Mapper(request.thinking, false, say);
       for (const entry of recalled.entries) mapper.entry(entry);
       mapper.see(liveOf(watched.view));
       let sink: Stream<RemoteEvent> | undefined;
@@ -645,7 +724,7 @@ export function createRemote(
       stream.touched = now();
       await stream.wait(Math.max(0, Math.min(waitMs, 30000)));
       context.abortSignal?.throwIfAborted();
-      const events = stream.queue.splice(0);
+      const events = stream.take();
       const done = stream.done && stream.queue.length === 0;
       if (done) streams.delete(id);
       return { events, done };
@@ -653,7 +732,7 @@ export function createRemote(
     async close(id) {
       const stream = streams.get(id);
       streams.delete(id);
-      await stream?.finish();
+      await stream?.close();
     },
     async abort(agentId, context) {
       const conversation = await host.conversation(agentId, context);
@@ -675,7 +754,7 @@ export function createRemote(
       timer = undefined;
       const all = [...streams.values()];
       streams.clear();
-      await Promise.all(all.map((stream) => stream.finish()));
+      await Promise.all(all.map((stream) => stream.close()));
     },
   };
 }

@@ -3,11 +3,10 @@ import { JUDGE_KIND } from '../approvals/aligned.ts';
 import { formatLick, type Lick, parseLick } from '../licks/lick.ts';
 import type { Floor } from './projection.ts';
 import { scrubbing, scrubHold, scrubValues } from './scrub.ts';
-import { WAITING } from './vault.ts';
 
 export const UNSCRUBBED = 'The error text could not be scrubbed.';
 export const HELD_ERROR = 'The error text is waiting for the vault.';
-const READY_MAX = 1000;
+const LOOSE_MAX = 1000;
 
 const REASONS = new Set([
   'aborted',
@@ -158,11 +157,6 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promis
 const keyOf = (text: string, lick?: Lick, failed?: string) =>
   (lick ? 'l' : failed === undefined ? 't' : 'e') + text;
 
-function heldLick(lick: Lick): string {
-  const { body: _, summary: __, report: ___, ...rest } = lick;
-  return formatLick({ ...rest, source: WAITING, title: WAITING, text: WAITING });
-}
-
 async function shown(text: string, lick: Lick | undefined, signal: AbortSignal): Promise<string> {
   if (!lick) return scrubbed(text, signal);
   await scrubHold().ready(signal);
@@ -174,12 +168,6 @@ async function shown(text: string, lick: Lick | undefined, signal: AbortSignal):
 export function deviceText(floor: Floor | undefined, refresh: () => void) {
   type Cell = { value: string; ready: Promise<void> };
   let cache = new WeakMap<object, Map<string, Cell>>();
-  let ready = new Map<string, string>();
-  const remember = (key: string, value: string) => {
-    ready.delete(key);
-    ready.set(key, value);
-    if (ready.size > READY_MAX) ready.delete(ready.keys().next().value as string);
-  };
   let life = new AbortController();
   let closed = false;
   let scheduled = false;
@@ -200,7 +188,6 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
     life.abort();
     life = new AbortController();
     cache = new WeakMap();
-    ready = new Map();
     refresh();
   });
   const reader =
@@ -224,7 +211,6 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
             .then((value) => {
               if (generation !== cache || closed) return;
               fresh.value = value;
-              remember(key, value);
               if (value) changed();
             }),
         };
@@ -244,11 +230,9 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
     }
   };
   const identity = () => !scrubbing() || floor?.value.needed === false;
-  const instant: Reader = () => (text, lick, failed) => {
-    if (identity()) return text;
-    const hit = ready.get(keyOf(text, lick, failed));
-    if (hit !== undefined) return hit;
-    return lick && failed === undefined ? heldLick(lick) : HELD_ERROR;
+  const trimmed = () => {
+    const cells = cache.get(loose);
+    while (cells && cells.size > LOOSE_MAX) cells.delete(cells.keys().next().value as string);
   };
   const render = (view: ConversationView): ConversationView => {
     const read = reader();
@@ -281,11 +265,22 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
       settle((read) => records.map((item) => record(item, read))),
     remote: (records: readonly EntryRecord[]) =>
       settle((read) => records.map((item) => record(item, read, true))),
-    shown: (records: readonly EntryRecord[]) => records.map((item) => record(item, instant, true)),
-    held: (text: string) => instant(loose)(text, undefined, UNSCRUBBED),
+    plain: identity,
     async error(text: string, signal?: AbortSignal): Promise<string> {
       const shown = await settle((read) => read(loose)(text, undefined, UNSCRUBBED), signal);
+      trimmed();
       return shown || UNSCRUBBED;
+    },
+    async slot(text: string, signal?: AbortSignal): Promise<string> {
+      if (identity()) return text;
+      const generation = cache;
+      const waits = new Set<Promise<void>>();
+      const now = reader(waits)(loose)(text, undefined, UNSCRUBBED);
+      trimmed();
+      if (now) return now;
+      await abortable(Promise.all(waits), signal);
+      if (generation !== cache) return HELD_ERROR;
+      return reader()(loose)(text, undefined, UNSCRUBBED) || HELD_ERROR;
     },
     close() {
       closed = true;

@@ -337,9 +337,12 @@ test('Cancel during Signing in aborts the login, the account is expired again, a
     const { card, model } = window.loginTest;
     const status = () => model.settings.accounts().find((account) => account.id === 'adobe').status;
     card().querySelector('[data-action=login]').click();
-    await window.until(() => card()?.querySelector('[data-action=cancel-login]'));
-    await window.until(() => typeof window.finishLogin === 'function');
-    card().querySelector('[data-action=cancel-login]').click();
+    const cancel = await window.until(
+      () =>
+        typeof window.finishLogin === 'function' &&
+        card()?.querySelector('[data-action=cancel-login]')
+    );
+    cancel.click();
     await window.until(() => card()?.dataset.login === 'idle' && status() === 'expired');
     const cancelled = {
       aborts: window.aborts,

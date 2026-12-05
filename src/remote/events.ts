@@ -42,6 +42,16 @@ interface ModelMessage {
   isError?: boolean;
 }
 
+export type Say = (text: string, shape: (shown: string) => string) => string;
+
+export const plainSay: Say = (text, shape) => shape(text);
+
+const RUN = 'sudo-run';
+
+const long = (text: string) => clip(text, 1000);
+
+const redacted = (text: string) => redactSecrets(text).text;
+
 export function clip(text: string, limit = SUMMARY): string {
   const flat = redactSecrets(text).text.replace(/\s+/g, ' ').trim();
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
@@ -83,6 +93,7 @@ function reasonOf(stopReason: string | undefined): EndReason {
 export class Mapper {
   readonly #thinking: boolean;
   readonly #byEntry: boolean;
+  readonly say: Say;
   readonly #emitted = new Map<string, number>();
   readonly #seen = new Set<number>();
   readonly #compactions = new Set<string>();
@@ -102,9 +113,10 @@ export class Mapper {
   endedReason: EndReason = 'stop';
   endedError: string | undefined;
 
-  constructor(thinking: boolean, byEntry = false) {
+  constructor(thinking: boolean, byEntry = false, say: Say = plainSay) {
     this.#thinking = thinking;
     this.#byEntry = byEntry;
+    this.say = say;
   }
 
   #key(message: ModelMessage | undefined, entry?: number): string {
@@ -155,7 +167,7 @@ export class Mapper {
       out.push(...this.#delta('text', `${key}.0`, message.content));
     this.reason = reasonOf(message.stopReason);
     this.error =
-      message.stopReason === 'error' ? clip(message.errorMessage ?? 'error', 1000) : undefined;
+      message.stopReason === 'error' ? this.say(message.errorMessage ?? 'error', long) : undefined;
     if (this.error) out.push({ t: 'error', id: String(entry.id), message: this.error });
     return out;
   }
@@ -184,8 +196,14 @@ export class Mapper {
     const message = entry.model?.[0] as ModelMessage | undefined;
     if (entry.kind === 'pi.user' && message) {
       const lick = entryLick(entry);
-      if (lick) return [{ t: 'notice', id, text: clip(`lick ${lick.channel}: ${lick.title}`) }];
-      return [{ t: 'user', id, text: redactSecrets(textOf(message.content)).text, delivered }];
+      if (lick) {
+        const named = (title: string) => clip(`lick ${lick.channel}: ${title}`);
+        const text = lick.channel === RUN ? this.say(lick.title, named) : named(lick.title);
+        return [{ t: 'notice', id, text }];
+      }
+      const said = textOf(message.content);
+      const text = said.includes(`channel="${RUN}"`) ? this.say(said, redacted) : redacted(said);
+      return [{ t: 'user', id, text, delivered }];
     }
     if (entry.kind === 'pi.assistant' && message) return this.#assistant(message, entry);
     if (entry.kind === 'pi.tool-result' && message)
@@ -276,7 +294,8 @@ export class Mapper {
     }
     if (matched) {
       this.reason = 'error';
-      this.error = clip(failure.detail ?? failure.reason, 1000);
+      this.error =
+        failure.detail === undefined ? long(failure.reason) : this.say(failure.detail, long);
       this.endedReason = 'error';
       this.endedError = this.error;
       return [
@@ -303,7 +322,7 @@ export class Mapper {
       {
         t: 'notice',
         id: `retry-${retry.at}`,
-        text: clip(`retrying (attempt ${attempt}): ${retry.error}`),
+        text: this.say(retry.error, (shown) => clip(`retrying (attempt ${attempt}): ${shown}`)),
       },
     ];
   }
@@ -357,9 +376,10 @@ export function arrange(
 export function replayOf(
   entries: readonly EntryRecord[],
   partial: ModelMessage | undefined,
-  thinking: boolean
+  thinking: boolean,
+  say: Say = plainSay
 ): { events: RemoteEvent[]; partial: RemoteEvent[] } {
-  const mapper = new Mapper(thinking);
+  const mapper = new Mapper(thinking, false, say);
   const events: RemoteEvent[] = [];
   for (const entry of entries) events.push(...mapper.entry(entry));
   const tail = mapper.partial(partial);
