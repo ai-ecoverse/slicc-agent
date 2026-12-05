@@ -55,21 +55,27 @@ export class ChangesAdapter extends Emitter<ChangesEvents> implements ChangesPor
     return [CLONE_COMMAND];
   }
 
-  accept(path: string): void {
-    const handle = this.#actions.get(path);
+  accept(path: string, handle?: string): void {
+    const target = this.#target(path, handle);
     attempt(
-      handle !== undefined
-        ? this.#connection.control.changeAcceptHandle(handle, BACKGROUND_CONTEXT)
+      target !== undefined
+        ? this.#connection.control.changeAcceptHandle(target, BACKGROUND_CONTEXT)
         : Promise.reject(new Error(STALE)),
       'accept changes',
       this.#report
     );
   }
 
-  async revert(path: string): Promise<void> {
-    const handle = this.#actions.get(path);
-    if (handle === undefined) throw new Error(STALE);
-    const result = await this.#connection.control.changeRevertHandle(handle, BACKGROUND_CONTEXT);
+  async revert(path: string, handle?: string): Promise<void> {
+    const target = this.#target(path, handle);
+    if (target === undefined) throw new Error(STALE);
+    const result = await this.#connection.control.changeRevertHandle(target, BACKGROUND_CONTEXT);
     if (result.error !== null) throw new Error(result.error);
+  }
+
+  #target(path: string, handle: string | undefined): string | undefined {
+    if (handle === undefined) return this.#actions.get(path);
+    const listed = this.#connection.changes?.value?.changes ?? [];
+    return listed.some((row) => row.handle === handle) ? handle : undefined;
   }
 }
