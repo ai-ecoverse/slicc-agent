@@ -365,7 +365,7 @@ Root's global pnpm (`/usr/local/share/pnpm`) isn't scanned. The first name wins.
 - **Templates:** `/parallel-review` and `/review-loop`, from [pi-subagents](https://github.com/nicobailon/pi-subagents) (MIT). Their wording is kept, and they're rewritten to use `agent --async --agent reviewer|worker`, `agent wait --notify`, `agent send` and `agent stop` instead of pi-subagents' `subagent` tool. The parts that need workflow scripts or forked contexts are left out.
 
 **v6 skills.** None of the 29 skills SLICC v6 ships runs here unchanged. They name v6 paths (`/shared`, `/workspace`) or commands this kernel doesn't have. By what they wait for:
-- **Rewritten here:** `delegation` (now the `agent` skill), `automation` (now `licks`), `skill-authoring`, `sprinkles`, `dips` (no `dips` command, see Dips), `welcome` and `transcript-export` (now `freezer show`).
+- **Rewritten here:** `delegation` (now the `agent` skill), `automation` (now `licks`), `skill-authoring`, `sprinkles`, `dips` (now part of `sprinkles`, and there's no `dips` command; see Dips), `welcome` and `transcript-export` (now `freezer show`).
 - **Memory:** `memory` is rewritten here (below); its `status`, `log`, `curate` and `dream` and the curation ledger are not ported. `gelatiere` is rewritten here (below), reading v6's www.sliccy.com catalog; `wiki` needs its `wiki` CLI.
 - **The tray hub, upskill or the Install/Update panel:** `upgrade` (`upgrade apply`, bios#70), `handoff`, `slicc`, `ssh`, `cherry`.
 - **A browser and CDP:** `playwright-cli` is rewritten as the `browser` skill (below); `computer` and `v86` don't apply.
@@ -782,7 +782,7 @@ The built-in `sprinkles` skill teaches the files, the bridge, `cgi-bin/` and `pa
 - **Calls.** `SprinklePort.dipCall(ref, method, args)` becomes `AgentControl.sprinkleCall` with the same id. Only `getState` and `setState` answer: one JSON value of at most 64 KB per dip in `slicc.sprinkles`, where `null` removes it, and only the newest 200 dips (by entry, then place) keep theirs. `readFile`, `exists`, `cgi` and anything else are refused with an error telling the agent to build a sprinkle, and a dip the worker can't find rejects.
 - **Who.** As for sprinkles, guests and view-only devices can't call `sprinkleSend` or `sprinkleCall`. An older spectrum shows the code block; an older worker answers `delivered: false` and rejects the calls.
 
-The built-in `dips` skill tells agents to answer with an `shtml` block, what its bridge has, and how its licks come back.
+The built-in `sprinkles` skill has a Dips section that tells agents to answer with an `shtml` block, what its bridge has, and how its licks come back. Its description names dips, so the cone's prompt lists one skill for both and stays within its token budget.
 
 ### Panels
 
