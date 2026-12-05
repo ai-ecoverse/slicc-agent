@@ -102,6 +102,8 @@ export interface AgentRemote {
 
 export interface RemoteHost {
   displayEntries?: (records: readonly EntryRecord[]) => Promise<EntryRecord[]>;
+  displayView?: (view: ConversationView) => Promise<ConversationView>;
+  displayError?: (text: string) => Promise<string>;
   harness: Harness;
   conversation(agentId: string | null, context: Context): Promise<Conversation | undefined>;
   send(request: SendRequest, conversation: number, context: Context): Promise<SendResponse>;
@@ -231,6 +233,15 @@ async function submissionOf(
 ): Promise<SubmissionRecord | undefined> {
   const submission = await harness.submission(id, context);
   return submission?.status(context);
+}
+
+async function shownRecord(
+  host: RemoteHost,
+  record: SubmissionRecord | undefined
+): Promise<SubmissionRecord | undefined> {
+  const detail = record?.status === 'unanswered' ? record.detail : undefined;
+  if (typeof detail !== 'string' || !detail || !host.displayError) return record;
+  return { ...record, detail: await host.displayError(detail) } as SubmissionRecord;
 }
 
 async function caughtUp(
@@ -406,7 +417,7 @@ async function attachWatch(
     throw error;
   }
   const display = async (view: ConversationView) =>
-    host.displayEntries ? { ...view, entries: await host.displayEntries(view.entries) } : view;
+    host.displayView ? host.displayView(view) : view;
   const view = await display(watch.value);
   const transcript = new ConversationTranscript(async (query, limit, ctx) => {
     const page = await conversation.entries(query, limit, undefined, ctx);
@@ -516,7 +527,7 @@ export function createRemote(
       mapper.holdUsers = true;
       const follower = new Follower(mapper, submission, delivered);
       const { id, stream } = watched.open(async (view, frame) => {
-        const status = await submissionOf(host.harness, submission, frame);
+        const status = await shownRecord(host, await submissionOf(host.harness, submission, frame));
         const entries = await caughtUp(watched.transcript, view, frame);
         const ended = follower.take(entries, liveOf(view), status);
         stream.push(follower.drain());

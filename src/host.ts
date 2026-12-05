@@ -473,7 +473,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     floor: options.secrets?.vault,
     harness: agent.harness,
     agents: agent.agents,
-    views: mounted.views,
+    views: mounted.originals,
     reports: agent.reports,
     timings: agent.timings,
     context,
@@ -500,6 +500,8 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
   const control: AgentControl = { ...made, ...runs.controls };
   const remote = createRemote({
     displayEntries: texts.entries,
+    displayView: texts.settled,
+    displayError: texts.error,
     harness: agent.harness,
     send: sendTo,
     vault: options.secrets?.vault ?? idleVault,

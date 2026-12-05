@@ -8,6 +8,7 @@ const page = {
     'test/integration/page/agent-worker.js',
     'test/integration/page/storage-worker.js',
     'test/integration/page/handoff-worker.js',
+    'test/integration/page/failure-worker.js',
     'test/integration/page/upgrade-worker.js',
     'test/integration/page/legacy-worker.js',
     'test/integration/page/page.js',
