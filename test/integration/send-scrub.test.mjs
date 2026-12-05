@@ -186,3 +186,126 @@ test('two sends whose scrubs finish in reverse order are admitted in the order t
   assert.ok(Number(result.a.submissionId) < Number(result.b.submissionId));
   assert.deepEqual(result.users, ['Slow first.', `Quick second ${proxyId(790)}.`]);
 });
+
+test("a message sent from spectrum's composer whose agent rewinds while its scrub is held shows the refusal and is never delivered", async (t) => {
+  const page = await chrome.page(t);
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 860,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await page.goto('/');
+  const result = await staged(page, 'a composer send refused as moved', async () => {
+    const spectrum = '/node_modules/@ai-ecoverse/slicc-spectrum/dist';
+    await import(`${spectrum}/slicc-ui.js`);
+    const { createDummyModel } = await import(`${spectrum}/slicc-dummy.js`);
+    const { bootKernel } = await import('/kernel.js');
+    await import('/dist-test/page.js');
+    const kernel = await bootKernel();
+    const params = new URLSearchParams([
+      ['scrub', ''],
+      ['answer', 'First.'],
+      ['answer', 'Spare.'],
+    ]);
+    let worker;
+    const owner = await startTracked({
+      worker: () => {
+        worker = new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' });
+        return worker;
+      },
+      kernel: { connect: () => kernel.connect() },
+    });
+    const connection = await owner.connect();
+    const model = createAgentModel(connection, { storage: localStorage });
+    const app = document.createElement('slicc-app');
+    app.style.cssText = 'display:block;width:100vw;height:100vh';
+    document.body.style.margin = '0';
+    document.body.append(app);
+    app.model = { ...createDummyModel({ storage: localStorage }), ...model };
+    await customElements.whenDefined('slicc-app');
+    await model.agent.ready();
+    const until = (check, what) => when([changed, every(50)], check, what);
+    const find = (root, selector) => {
+      const found = root.querySelector(selector);
+      if (found) return found;
+      for (const node of root.querySelectorAll('*'))
+        if (node.shadowRoot) {
+          const inner = find(node.shadowRoot, selector);
+          if (inner) return inner;
+        }
+      return null;
+    };
+    const shownText = (root = document) => {
+      const out = [];
+      for (const node of root.querySelectorAll('*')) {
+        if (node.shadowRoot) out.push(shownText(node.shadowRoot));
+        for (const child of node.childNodes) if (child.nodeType === 3) out.push(child.textContent);
+      }
+      return out.join(' ');
+    };
+    const ask = (name) =>
+      new Promise((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = ({ data }) => resolve(data);
+        worker.postMessage({ [name]: channel.port2 }, [channel.port2]);
+      });
+    const held = () => ask('vaultHeld');
+    const requests = () => ask('requests');
+    const composer = () => find(document, 'slicc-composer');
+    const typed = (text) => {
+      composer().value = text;
+      composer().send();
+    };
+    const view = () => connection.transcript.value;
+    const answers = () => (view()?.entries ?? []).filter((e) => e.kind === 'pi.assistant');
+    const idle = () => !view()?.docs['pi.live']?.run && !view()?.docs['pi.inbox']?.items?.length;
+    typed('Start.');
+    await until(() => answers().length === 1 && idle(), 'the first answer');
+    const answer = answers()[0];
+    worker.postMessage({ vaultHoldReplies: 'Held composer' });
+    await held();
+    typed('Held composer text.');
+    const cleared = composer().value;
+    await until(async () => (await held()) > 0, 'the held input scrub');
+    const pause = (ms) => new Promise((resolve) => setTimeout(() => resolve('blocked'), ms));
+    const rewinding = model.agent.rewind('cone', `e${answer.id}`);
+    const early = await Promise.race([rewinding, pause(3000)]);
+    worker.postMessage({ vaultReleaseReplies: true });
+    const rewound = await rewinding;
+    const MOVED = 'That agent moved to another conversation';
+    const noticed = (m) => m.role === 'system' && (m.text ?? '').startsWith(MOVED);
+    const shown = await Promise.race([
+      until(
+        () => model.agent.messages('cone').some(noticed) && shownText().includes(MOVED),
+        'the shown refusal'
+      ),
+      pause(10000),
+    ]);
+    await pause(500);
+    const said = (await requests()).some((request) => request.includes('Held composer text'));
+    const out = {
+      cleared,
+      early,
+      rewound,
+      shown,
+      users: model.agent
+        .messages('cone')
+        .filter((m) => m.role === 'user')
+        .map((m) => m.text),
+      entries: connection.transcript.value.entries.some((entry) =>
+        JSON.stringify(entry.model ?? []).includes('Held composer text')
+      ),
+      said,
+    };
+    await owner.release();
+    return out;
+  });
+  assert.equal(result.cleared, '', 'the composer kept the draft');
+  assert.notEqual(result.early, 'blocked', 'the rewind waited for the held send');
+  assert.deepEqual(result.rewound, { text: 'Start.' });
+  assert.equal(result.shown, true, 'no refusal notice was shown');
+  assert.ok(!result.users.some((text) => text?.includes('Held composer')), result.users.join('|'));
+  assert.equal(result.entries, false, 'the held message reached the transcript');
+  assert.equal(result.said, false, 'the held message reached the model');
+});
