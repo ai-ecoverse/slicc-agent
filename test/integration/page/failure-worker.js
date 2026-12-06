@@ -194,7 +194,18 @@ void hosted.then((host) => {
     }
   });
 });
-const setup = { entries: false, snapshots: false, watch: false, held: [], observers: 0 };
+const setup = {
+  entries: false,
+  snapshots: false,
+  watch: false,
+  held: [],
+  observers: 0,
+  made: [],
+  rejections: [],
+};
+self.addEventListener('unhandledrejection', (event) => {
+  setup.rejections.push(String(event.reason?.message ?? event.reason));
+});
 const hold = (kind) => new Promise((resolve) => setup.held.push({ kind, resolve }));
 void hosted.then((host) => {
   const { harness } = host.agent;
@@ -210,7 +221,9 @@ void hosted.then((host) => {
       setup.watch = false;
       await hold('watch');
     }
-    return watch.apply(this, args);
+    const made = await watch.apply(this, args);
+    setup.made.push(made);
+    return made;
   };
   const snapshot = harness.snapshot.bind(harness);
   harness.snapshot = async (token, ...args) => {
@@ -246,6 +259,16 @@ void hosted.then((host) => {
     }
     if (data?.attached)
       data.done.postMessage({ watches: watches.open, observers: setup.observers });
+    if (data?.rejections) data.done.postMessage(setup.rejections);
+    if (data?.endWatch) {
+      setup.made.at(-1)?.end({ kind: 'failed', error: new Error('the source ended') });
+      data.done.postMessage(true);
+    }
+    if (data?.pass) {
+      for (const held of setup.held.filter((h) => h.kind === data.pass)) held.resolve();
+      setup.held = setup.held.filter((h) => h.kind !== data.pass);
+      data.done.postMessage(true);
+    }
     if (data?.lick)
       void commit(async (tx) => {
         const outbox = await tx.doc(LicksOutbox);

@@ -449,6 +449,11 @@ function connector(
   };
 }
 
+function checkLimit(limit: number | undefined): void {
+  if (limit === undefined || (Number.isSafeInteger(limit) && limit > 0)) return;
+  throw new RangeError(`remoteLimit must be a positive integer, not ${limit}`);
+}
+
 function remoteOf(
   agent: Agent,
   texts: ReturnType<typeof deviceText>,
@@ -472,6 +477,7 @@ function remoteOf(
 }
 
 export async function hostAgent(agent: Agent, options: HostOptions = {}): Promise<AgentHost> {
+  checkLimit(options.remoteLimit);
   const context = options.context ?? BACKGROUND_CONTEXT;
   const serverId = options.serverId ?? crypto.randomUUID();
   let refresh = () => {};

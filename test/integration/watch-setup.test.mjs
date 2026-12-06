@@ -109,7 +109,7 @@ const shape = (events) =>
       if (e.t === 'text') return `text:${e.delta}`;
       if (e.t === 'user') return `user:${e.text}`;
       if (e.t === 'notice') return `notice:${e.text}`;
-      if (e.t === 'error') return `error:${e.message}`;
+      if (e.t === 'error') return `error:${e.id.startsWith('run-') ? 'run:' : ''}${e.message}`;
       return e.t;
     });
 
@@ -144,14 +144,16 @@ test('a run while a resumed watch pages back for its history reaches the watch w
   assert.deepEqual(shape(result.plain), ['text:One.', ...run]);
 });
 
-test('a failed run that compacts and retries while a resumed watch pages back keeps its compacting and retry notices and its run error', async (t) => {
+test('a failed run that retries, compacts and fails while a resumed watch pages back keeps its retry and compacting notices and its run failure', async (t) => {
   const page = await open(t, [
     ['compact', ''],
     ['delay', '300'],
+    ['fail', JSON.stringify({ output: ['The tool failed.'] })],
     step({ answer: 'One.' }),
     step({ answer: 'Summary.' }),
     step({ error: 'overloaded now' }),
-    step({ error: 'Refused now' }),
+    step({ tool: 'fail_tool' }),
+    step({ error: 'Summary refused now' }),
   ]);
   const result = await staged(page, 'a failed run during a held recall', async () => {
     const { remote, owner, until, within, post, pump, ask, ended, idle, paged } = s;
@@ -179,13 +181,137 @@ test('a failed run that compacts and retries while a resumed watch pages back ke
   for (const seen of [result.reference, result.opened]) {
     const lines = shape(seen);
     const at = (line) => lines.findIndex((each) => each.startsWith(line));
-    assert.ok(at('notice:compacting') > at('run:start'), JSON.stringify(lines));
-    assert.ok(at('notice:retrying (attempt 1): overloaded now') > at('run:start'));
-    assert.ok(at('error:Refused now') > at('notice:retrying'), JSON.stringify(lines));
-    assert.equal(lines.at(-2), 'run:end:error', JSON.stringify(lines));
-    assert.equal(lines.at(-1), 'busy:false');
+    const failure = 'error:run:Compaction failed: Summarization failed: Summary refused now';
     assert.ok(at('busy:true') >= 0 && at('busy:true') < at('run:start'), JSON.stringify(lines));
+    assert.ok(at('notice:compacting') > at('run:start'), JSON.stringify(lines));
+    assert.ok(at('notice:retrying (attempt 1): overloaded now') > at('notice:compacting'));
+    assert.ok(at('tool-result') > at('notice:retrying'), JSON.stringify(lines));
+    assert.deepEqual(lines.slice(-3), [failure, 'run:end:error', 'busy:false']);
+    assert.match(seen.findLast((e) => e.t === 'error').id, /^run-\d+$/);
   }
+});
+
+test('a watch whose source ends while it pages back for its history is refused and leaves nothing attached', async (t) => {
+  const page = await open(t, [step({ answer: 'One.' })]);
+  const result = await staged(page, 'a source ending during a held recall', async () => {
+    const { remote, owner, until, within, post, paged } = s;
+    const since = await paged('One.');
+    const before = await post({ attached: true });
+    await post({ hold: 'entries' });
+    const opening = remote.watch({ since, busy: true }).then(
+      () => 'opened',
+      (error) => error.message
+    );
+    await until(async () => (await post({ held: 'entries' })) >= 1, 'the held recall');
+    await post({ endWatch: true });
+    await window.pause(100);
+    await post({ release: 'entries' });
+    const outcome = await within(3000, opening);
+    await window.pause(300);
+    const after = await post({ attached: true });
+    const rejections = await post({ rejections: true });
+    await owner.release();
+    return { outcome, before, after, rejections };
+  });
+  assert.match(result.outcome, /Watch is stopped/);
+  assert.deepEqual(result.after, result.before);
+  assert.deepEqual(result.rejections, []);
+});
+
+test('the idle line of a run a watch buffered while it opened waits for the events still behind a slow gap read', async (t) => {
+  const answer = `Streamed ${'word '.repeat(30)}done.`;
+  const page = await open(t, [['tps', '25'], step({ answer: 'One.' }), step({ answer })]);
+  const result = await staged(page, 'a gap read behind a buffered run', async () => {
+    const { remote, owner, until, within, post, pump, ask, send, ended, idle } = s;
+    await ask('One.');
+    const reference = pump((await remote.watch({ busy: true })).events);
+    await post({ hold: 'snapshots' });
+    const opening = remote.watch({ busy: true });
+    await until(async () => (await post({ held: 'snapshot' })) >= 1, 'the held busy snapshot');
+    await send('Two.');
+    await until(
+      () => reference.seen.some((e) => e.t === 'run' && e.state === 'start'),
+      'the run start'
+    );
+    await post({ bulk: 120 });
+    await until(() => ended(reference.seen) && idle(reference.seen), 'the reference idle');
+    await post({ hold: 'entries' });
+    await post({ release: 'snapshots' });
+    const opened = pump((await opening).events);
+    await until(async () => (await post({ held: 'entries' })) >= 1, 'the held gap read');
+    await window.pause(400);
+    await post({ release: 'entries' });
+    await within(
+      5000,
+      until(() => ended(opened.seen) && idle(opened.seen), 'the mapped run')
+    );
+    await window.pause(300);
+    for (const watched of [reference, opened]) {
+      await watched.stop();
+      await watched.done;
+    }
+    await owner.release();
+    return { opened: opened.seen };
+  });
+  assert.deepEqual(shape(result.opened), [
+    'busy:true:cone',
+    'run:start',
+    'user:Two.',
+    `text:${answer}`,
+    'run:end:stop',
+    'busy:false',
+  ]);
+});
+
+test('a watch whose source ends while it still maps what it buffered gets those events, then an end', async (t) => {
+  const answer = `Streamed ${'word '.repeat(30)}done.`;
+  const page = await open(t, [['tps', '25'], step({ answer: 'One.' }), step({ answer })]);
+  const result = await staged(page, 'a source ending behind a slow gap read', async () => {
+    const { remote, owner, until, within, post, pump, ask, send, ended, idle } = s;
+    await ask('One.');
+    const reference = pump((await remote.watch({ busy: true })).events);
+    await post({ hold: 'snapshots' });
+    const opening = remote.watch({ busy: true });
+    await until(async () => (await post({ held: 'snapshot' })) >= 1, 'the held busy snapshot');
+    await send('Two.');
+    await until(
+      () => reference.seen.some((e) => e.t === 'run' && e.state === 'start'),
+      'the run start'
+    );
+    await post({ bulk: 120 });
+    await until(() => ended(reference.seen) && idle(reference.seen), 'the reference idle');
+    await post({ hold: 'entries' });
+    await post({ release: 'snapshots' });
+    const opened = pump((await opening).events);
+    await until(async () => (await post({ held: 'entries' })) >= 1, 'the held gap read');
+    await post({ endWatch: true });
+    await window.pause(100);
+    await post({ release: 'entries' });
+    const finished = await within(
+      5000,
+      opened.done.then(() => 'done')
+    );
+    await reference.stop();
+    await reference.done;
+    const rejections = await post({ rejections: true });
+    await owner.release();
+    return { finished, opened: opened.seen, rejections };
+  });
+  assert.equal(result.finished, 'done', JSON.stringify(result.opened));
+  assert.deepEqual(shape(result.opened), [
+    'busy:true:cone',
+    'run:start',
+    'user:Two.',
+    `text:${answer}`,
+    'run:end:stop',
+    'end',
+  ]);
+  assert.deepEqual(result.opened.at(-1), {
+    t: 'end',
+    reason: 'error',
+    message: 'Watch is stopped',
+  });
+  assert.deepEqual(result.rejections, []);
 });
 
 test('a watch cancelled while it reads the busy state releases its watch and its commit observer at once', async (t) => {
@@ -209,8 +335,9 @@ test('a watch cancelled while it reads the busy state releases its watch and its
     await post({ release: 'snapshots' });
     await window.pause(500);
     const released = await post({ attached: true });
+    const rejections = await post({ rejections: true });
     await owner.release();
-    return { before, during, rejected, cancelled, released };
+    return { before, during, rejected, cancelled, released, rejections };
   });
   assert.deepEqual(result.during, {
     watches: result.before.watches + 1,
@@ -219,6 +346,7 @@ test('a watch cancelled while it reads the busy state releases its watch and its
   assert.ok(!['opened', 'pending'].includes(result.rejected), result.rejected);
   assert.deepEqual(result.cancelled, result.before, 'the cancelled setup was left attached');
   assert.deepEqual(result.released, result.before);
+  assert.deepEqual(result.rejections, []);
 });
 
 test('a watch whose conversation changes past the stream limit while it opens gets only the stream-behind end', async (t) => {
