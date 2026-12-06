@@ -1174,6 +1174,26 @@ test('a page hands out the held form of a buffered failure text while its vault 
 
 test('a failed tool result sealed after it was written reaches no device, paged entry, remote history or watch with the value, its notes or details', async (t) => {
   const fresh = 'TOOL-VALUE-1';
+  const ph = proxyId(777);
+  const shown = `Broken ${ph} here\nsecond line`;
+  const note = { severity: 'error', message: `Noted ${ph}` };
+  const want = {
+    shown,
+    stored: {
+      content: [
+        { type: 'text', text: shown },
+        { type: 'text', text: '' },
+        { type: 'text', text: `<harness>\n[error] Noted ${ph}\n</harness>` },
+      ],
+      details: {
+        ran: { programs: [{ name: ph, status: 1 }], ms: 1, intent: `Intent ${ph}` },
+        patch: `patch ${ph}`,
+      },
+      data: { diagnostics: [note] },
+    },
+    card: { output: shown, notes: [{ severity: 'error', text: `Noted ${ph}` }] },
+    events: [[false, `Broken ${ph} here`]],
+  };
   const failing = {
     output: ['Broken TOOL-', 'VALUE-1 here\nsecond line'],
     diagnostic: { code: `code ${fresh}`, message: `Noted ${fresh}` },
@@ -1191,9 +1211,16 @@ test('a failed tool result sealed after it was written reaches no device, paged 
   const result = await staged(
     page,
     'a failed tool result sealed later',
-    async ({ fresh, sealed }) => {
+    async ({ sealed, want }) => {
       const { local, viewer, owner, vault, until, events, record, pump } = f;
       const ctx = BACKGROUND_CONTEXT;
+      const json = (value) =>
+        JSON.stringify(value, (_, v) =>
+          v && typeof v === 'object' && !Array.isArray(v)
+            ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+            : v
+        );
+      const same = (value, expected) => json(value) === json(expected);
       const seat = { id: 'seat-t', label: 'Tess' };
       await local.control.guestOpen(
         { ...seat, agentId: 'cone', expiresAt: null, gates: { messages: 'off', tools: 'user' } },
@@ -1205,6 +1232,12 @@ test('a failed tool result sealed after it was written reaches no device, paged 
       const entry = (c) =>
         (c.transcript.value?.entries ?? []).find((e) => e.kind === 'pi.tool-result');
       const result = (c) => entry(c)?.model[0].content[0]?.text;
+      const stored = (c) => {
+        const found = entry(c);
+        if (!found) return null;
+        const { model, data } = found;
+        return { content: model[0].content, details: model[0].details, data };
+      };
       const { agent } = createAgentModel(viewer);
       await agent.ready();
       const card = () =>
@@ -1234,26 +1267,28 @@ test('a failed tool result sealed after it was written reaches no device, paged 
           until(check, 'the new placeholder'),
           new Promise((r) => setTimeout(r, 3000)),
         ]);
-      await settled(() => all.every((c) => result(c)?.includes(sealed.placeholder)));
-      await settled(() => card()?.output?.includes(sealed.placeholder));
+      await settled(
+        () =>
+          all.every((c) => result(c) === want.shown) &&
+          [local, viewer].every((c) => same(stored(c), want.stored))
+      );
+      await settled(() => same({ output: card()?.output, notes: card()?.notes }, want.card));
       const remote = remoteControl(local);
       const history = await remote.history({ before: null, limit: 50 });
       const since = history.events.find((e) => e.t === 'user').id;
       const watched = pump((await remote.watch({ since })).events);
-      await settled(() => watched.seen.some((e) => e.t === 'tool-result'));
+      const results = (seen) =>
+        seen.filter((e) => e.t === 'tool-result').map((e) => [e.ok, e.summary]);
+      await settled(() => same(results(watched.seen), want.events));
       await watched.stop();
       await watched.done;
       const paged = await viewer.control.entries({ agentId: null, limit: 50 }, ctx);
-      const shown = card();
       const out = {
         cut,
         after: events.slice(cut),
         shown: all.map(result),
-        stored: [local, viewer].map((c) => {
-          const { model, data } = entry(c);
-          return { content: model[0].content, details: model[0].details, data };
-        }),
-        card: { output: shown.output, notes: shown.notes },
+        stored: [local, viewer].map(stored),
+        card: { output: card().output, notes: card().notes },
         history: history.events.filter((e) => e.t === 'tool-result'),
         watched: watched.seen.filter((e) => e.t === 'tool-result'),
         paged: paged.entries.find((e) => e.kind === 'pi.tool-result'),
@@ -1262,10 +1297,8 @@ test('a failed tool result sealed after it was written reaches no device, paged 
       await owner.release();
       return out;
     },
-    { fresh, sealed: later('TOOLVALUE', fresh, 777) }
+    { sealed: later('TOOLVALUE', fresh, 777), want }
   );
-  const ph = proxyId(777);
-  const shown = `Broken ${ph} here\nsecond line`;
   assert.ok(result.cut > 0 && result.after.length > 0);
   for (const text of result.after) assert.ok(!text.includes(fresh), text.slice(0, 300));
   clean(
@@ -1273,30 +1306,14 @@ test('a failed tool result sealed after it was written reaches no device, paged 
     [fresh]
   );
   assert.deepEqual(result.shown, [shown, shown, shown]);
-  const note = { severity: 'error', message: `Noted ${ph}` };
-  const stored = {
-    content: [
-      { type: 'text', text: shown },
-      { type: 'text', text: '' },
-      { type: 'text', text: `<harness>\n[error] Noted ${ph}\n</harness>` },
-    ],
-    details: {
-      ran: { programs: [{ name: ph, status: 1 }], ms: 1, intent: `Intent ${ph}` },
-      patch: `patch ${ph}`,
-    },
-    data: { diagnostics: [note] },
-  };
-  assert.deepEqual(result.stored, [stored, stored]);
-  assert.deepEqual(result.paged.model[0].content, stored.content);
-  assert.deepEqual(result.paged.data, stored.data);
-  assert.deepEqual(result.card, {
-    output: shown,
-    notes: [{ severity: 'error', text: `Noted ${ph}` }],
-  });
+  assert.deepEqual(result.stored, [want.stored, want.stored]);
+  assert.deepEqual(result.paged.model[0].content, want.stored.content);
+  assert.deepEqual(result.paged.data, want.stored.data);
+  assert.deepEqual(result.card, want.card);
   for (const events of [result.history, result.watched])
     assert.deepEqual(
       events.map((e) => [e.ok, e.summary]),
-      [[false, `Broken ${ph} here`]]
+      want.events
     );
 });
 
@@ -1366,11 +1383,16 @@ test('an image in a failed tool result keeps its index on every surface, so its 
 test("a guest's proposals, the asked and delivered copies of their texts and the owner's denial reason are scrubbed, masked and scrubbed again when a value is sealed later", async (t) => {
   const fresh = 'REASON-VALUE-1';
   const said = 'TEXT-VALUE-1';
+  const denied = `No ${proxyId(779)} or ${fresh}`;
+  const decided = [
+    ['approved', `Please ${proxyId(779)} and ${proxyId(780)}`, null],
+    ['rejected', 'Second', `No ${proxyId(779)} or ${proxyId(778)}`],
+  ];
   const page = await open(t, [step({ answer: 'Sure.' })], null);
   const result = await staged(
     page,
     'a delivered and a denied proposal',
-    async ({ fresh, said, sealed, spoken, early }) => {
+    async ({ fresh, said, sealed, spoken, early, denied, decided }) => {
       const { local, viewer, owner, vault, until, events, record, answers } = f;
       const ctx = BACKGROUND_CONTEXT;
       const seat = { id: 'seat-r', label: 'Rae' };
@@ -1397,7 +1419,7 @@ test("a guest's proposals, the asked and delivered copies of their texts and the
         (c.transcript.value?.entries ?? []).filter((e) => kinds.includes(e.kind));
       await until(
         () =>
-          rows()[1]?.reason?.includes(fresh) &&
+          rows()[1]?.reason === denied &&
           [local, viewer].every(
             (c) =>
               copies(c).length === 3 &&
@@ -1415,8 +1437,8 @@ test("a guest's proposals, the asked and delivered copies of their texts and the
       vault.publish({ needed: true, version: vault.version });
       await until(() => local.vault.value.version > version, 'the newer vault version');
       const scrubbed = () =>
-        rows()[1]?.reason?.includes(sealed.placeholder) &&
-        rows()[0]?.text?.includes(spoken.placeholder) &&
+        JSON.stringify(rows().map((row) => [row.state, row.text, row.reason])) ===
+          JSON.stringify(decided) &&
         [local, viewer, guest].every((c) => {
           const shown = JSON.stringify(copies(c));
           return shown.includes(spoken.placeholder) && !shown.includes(said);
@@ -1442,19 +1464,18 @@ test("a guest's proposals, the asked and delivered copies of their texts and the
       sealed: later('REASONVALUE', fresh, 778),
       spoken: later('TEXTVALUE', said, 780),
       early: later('EARLYREASON', 'EARLY-REASON-1', 779),
+      denied,
+      decided,
     }
   );
   clean(result.events, ['EARLY-REASON-1']);
-  assert.equal(result.before.rows[1].reason, `No ${proxyId(779)} or ${fresh}`);
+  assert.equal(result.before.rows[1].reason, denied);
   assert.ok(JSON.stringify(result.before.copies).includes(said));
   for (const text of result.after)
     for (const value of [fresh, said]) assert.ok(!text.includes(value), text.slice(0, 300));
   assert.deepEqual(
     result.rows.map((row) => [row.state, row.text, row.reason]),
-    [
-      ['approved', `Please ${proxyId(779)} and ${proxyId(780)}`, null],
-      ['rejected', 'Second', `No ${proxyId(779)} or ${proxyId(778)}`],
-    ]
+    decided
   );
   for (const copies of result.copies)
     assert.ok(!JSON.stringify(copies).includes(said), JSON.stringify(copies).slice(0, 300));
