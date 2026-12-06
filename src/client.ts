@@ -57,6 +57,7 @@ import {
   offers,
   type Remote,
   type Replica,
+  refusedRemote,
   replica,
   SELF,
   serviceOf,
@@ -199,11 +200,7 @@ export async function negotiate(
     refusal = outcome.error;
     if (refusal.code !== 'contract_mismatch') break;
   }
-  return {
-    variant: undefined,
-    refused: otherService(serviceOf(made), refusal),
-    release: () => undefined,
-  };
+  return refusedRemote(otherService(serviceOf(made), refusal));
 }
 
 export interface Client {
@@ -318,7 +315,7 @@ export async function connectAgent(
   const closed = client.link.ended;
   return {
     serverId: client.serverId,
-    readOnly: controlHandle.variant === 'view',
+    readOnly: !controlHandle.granted.has('drive'),
     control,
     transcript: state<ConversationView>('state') as State<ConversationView>,
     deliveries: state<Record<string, Delivered>>('deliveries') as State<Record<string, Delivered>>,
@@ -336,8 +333,8 @@ export async function connectAgent(
     vault: state<VaultState>('vault'),
     labels: state<Record<string, string>>('labels'),
     guests: state<GuestSeat[]>('guests'),
-    viewOnly: controlHandle.variant === 'view',
-    owner: pagesHandle.variant === 'pages',
+    viewOnly: !controlHandle.granted.has('drive'),
+    owner: pagesHandle.granted.has('panels'),
     approvals: state<Approval[]>('approvals'),
     approvalPolicy: state<ApprovalPolicy>('approvalPolicy'),
     approvalRunnable: state<Record<string, Runnable>>('approvalRunnable'),
@@ -345,7 +342,7 @@ export async function connectAgent(
     remote,
     history: offers(controlHandle, 'entries'),
     pages,
-    ...(inventoryHandle.variant === 'owner'
+    ...(inventoryHandle.granted.has('listing')
       ? { inventory: client.follow<InventoryState>(inventoryHandle.inventory) }
       : {}),
     closed,

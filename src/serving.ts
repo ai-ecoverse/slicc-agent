@@ -83,7 +83,9 @@ export interface Admitted {
 interface Step {
   readonly variants: Variants;
   readonly methods: readonly string[];
+  readonly members: ReadonlySet<string>;
   readonly plain: ReadonlySet<string>;
+  readonly ticks: ReadonlySet<string>;
   readonly grants: ReadonlyMap<string, ReadonlySet<string>>;
   readonly seats: ReadonlyMap<Seat, string>;
 }
@@ -164,7 +166,8 @@ function stepOf(
   const present = (member: string) => !later.has(member);
   const state = (declared.state ?? []).filter(present);
   const methods = (declared.methods ?? []).filter(present);
-  const plain = new Set([...state, ...methods].filter((member) => !given.has(member)));
+  const members = new Set([...state, ...methods]);
+  const plain = new Set([...members].filter((member) => !given.has(member)));
   const grants = new Map(
     Object.entries(declared.variants).map(([variant, names]) => [
       variant,
@@ -177,7 +180,7 @@ function stepOf(
       return [variant, { state: state.filter(has), methods: methods.filter(has) }];
     })
   );
-  return { variants, methods, plain, grants, seats };
+  return { variants, methods, members, plain, ticks: new Set(Object.keys(ticks)), grants, seats };
 }
 
 function addedOf(name: string, declared: Declaration, since: number, history: History) {
@@ -252,6 +255,13 @@ export function admittedOf(made: Contract, principal: AgentPrincipal): Admitted 
     ? undefined
     : { variant, granted: step.grants.get(variant) as ReadonlySet<string> };
 }
+
+const NOTHING: ReadonlySet<string> = new Set();
+
+export const grantedOf = (made: Contract, variant: string | undefined): ReadonlySet<string> =>
+  (variant === undefined ? undefined : steps.get(made)?.grants.get(variant)) ?? NOTHING;
+
+export const ticksOf = (made: Contract): ReadonlySet<string> => (steps.get(made) as Step).ticks;
 
 export function methodsOf(made: Contract, granted: ReadonlySet<string>): readonly string[] {
   const step = steps.get(made) as Step;
@@ -352,6 +362,7 @@ export function following<T>(source: () => State<T>): FollowAttach<T> {
 
 export interface Remote {
   readonly variant: string | undefined;
+  readonly granted: ReadonlySet<string>;
   readonly refused?: Error;
   release(): void;
   [member: string]: unknown;
@@ -361,25 +372,33 @@ const boundAt = new WeakMap<Remote, Contract>();
 
 export const bindAt = (handle: Remote, made: Contract): Remote => {
   boundAt.set(handle, made);
+  Object.defineProperty(handle, 'granted', {
+    get: () => grantedOf(made, handle.variant),
+    enumerable: true,
+  });
   return handle;
 };
 
-const membersOf = (made: Contract | undefined, variant: string | undefined): readonly string[] => {
-  const shape = made && variant !== undefined ? variantsOf(made)?.[variant] : undefined;
-  return [...(shape?.methods ?? []), ...(shape?.state ?? [])];
+export const refusedRemote = (refused: Error): Remote => ({
+  variant: undefined,
+  granted: NOTHING,
+  refused,
+  release: () => undefined,
+});
+
+const plainAt = (handle: Remote): ReadonlySet<string> => {
+  const made = boundAt.get(handle);
+  return (made && steps.get(made)?.plain) ?? NOTHING;
 };
 
 export const offers = (handle: Remote, name: string): boolean =>
-  membersOf(boundAt.get(handle), handle.variant).includes(name);
+  plainAt(handle).has(name) || handle.granted.has(name);
 
 const lacking = (handle: Remote, name: string): Error | undefined => {
   if (handle.refused) return handle.refused;
   const made = boundAt.get(handle);
-  if (!made) return undefined;
-  const variants = Object.keys(variantsOf(made) ?? {});
-  return variants.some((variant) => membersOf(made, variant).includes(name))
-    ? undefined
-    : otherService(serviceOf(made));
+  if (!made || steps.get(made)?.members.has(name)) return undefined;
+  return otherService(serviceOf(made));
 };
 
 export type LiveState<T> = State<T> & { readonly live: boolean };

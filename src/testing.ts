@@ -1,6 +1,6 @@
 import { binaryCodec, type Message } from '@earendil-works/chord';
 import { CONTRACTS, helloOf } from './services.ts';
-import { AGENT_HOST, historyOf, type Variants, variantsOf } from './serving.ts';
+import { AGENT_HOST, grantedOf, historyOf, ticksOf, type Variants, variantsOf } from './serving.ts';
 import { CHORD_PROTOCOL, type Frame, type Hello, type PortEndpoint } from './wire.ts';
 
 export type { Hello, PortEndpoint } from './wire.ts';
@@ -22,6 +22,7 @@ export type RawAnswer = { value: unknown } | { error: { code: string; message: s
 export interface RawHold {
   readonly hold: number;
   readonly variant: string | null;
+  readonly granted: readonly string[];
   readonly methods: readonly string[];
   readonly error: { code: string; message: string } | null;
   call(method: string, args?: unknown[]): Promise<RawAnswer>;
@@ -199,6 +200,10 @@ export async function openRawLink(
       const bound = holdsOf(reply).find((entry) => entry.hold === hold);
       const variant = bound ? (Object.keys(variants).sort()[bound.variant] as string) : null;
       const methods = variant ? [...(variants[variant]?.methods ?? [])].sort() : [];
+      const ticks = ticksOf(contract);
+      const granted = [...grantedOf(contract, variant ?? undefined)]
+        .filter((name) => ticks.has(name))
+        .sort();
       const failure =
         reply.kind === 'failed'
           ? (reply.cause as { error: WireError }).error
@@ -208,6 +213,7 @@ export async function openRawLink(
       return {
         hold,
         variant,
+        granted,
         methods,
         error: failure ? errorOf(failure) : null,
         call(method, args = []) {
