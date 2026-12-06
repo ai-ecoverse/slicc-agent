@@ -111,7 +111,7 @@ async function hold() {
     fauxAssistantMessage([fauxToolCall('hold', {})], { stopReason: 'toolUse' }),
   ]);
   const agent = await openAgent({ models, model, storage, registry: registryWithHold() });
-  await agent.cone().submit({ type: 'input', content: 'Hold on.' }, context);
+  await agent.cone().submit({ type: 'input', content: 'SEEDED-VALUE-1' }, context);
   return new Promise(() => {});
 }
 
