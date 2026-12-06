@@ -283,3 +283,164 @@ test('a cron lick makes the agent busy only once it is queued, and idle again af
     JSON.stringify(seen.seen)
   );
 });
+
+const post = () => {
+  window.post = (key, extra = {}) =>
+    new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = ({ data }) => {
+        port1.close();
+        resolve(data);
+      };
+      window.worker.postMessage({ [key]: port2, ...extra }, [port2]);
+    });
+  window.paged = async () => {
+    await when(
+      [files(window.kernel, ['/var/lib/slicc/agent/requests'])],
+      async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+      'the cone control directory'
+    );
+    const ctx = BACKGROUND_CONTEXT;
+    const { control } = window.connection;
+    const sent = await control.send({ text: 'One.', whenBusy: 'followUp', requestId: null }, ctx);
+    await control.wait(sent.submissionId, ctx);
+    await window.post('fillers', { count: 60 });
+    let before = null;
+    for (let page = 0; page < 20; page++) {
+      const got = await window.remote.history({ before, limit: 200 });
+      const found = got.events.find((event) => event.t === 'user' && event.text === 'One.');
+      if (found) return found.id;
+      before = got.before;
+    }
+    throw new Error('no One. in the history');
+  };
+  window.opening = async (since) => {
+    await window.post('holdEntries');
+    const opening = window.remote.watch({ since, busy: true });
+    await window.watching(async () => (await window.post('heldEntries')) > 0, 'the held recall');
+    return { opening };
+  };
+  window.resume = async ({ opening }) => {
+    await window.post('releaseEntries');
+    const opened = await opening;
+    const seen = [];
+    void (async () => {
+      for await (const event of opened.events) {
+        seen.push(event);
+        for (const look of window.listening) look();
+      }
+    })();
+    return { opened, seen };
+  };
+};
+
+test('two runs and a scoop that work while a resumed watch pages back reach it with their run boundaries and its busy lines', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(post);
+  await page.goto('/');
+  const query = new URLSearchParams([
+    ['answer', 'One.'],
+    ['answer', 'First.'],
+    ['answer', 'Scoop done.'],
+    ['answer', 'Noted.'],
+  ]).toString();
+  const seen = await staged(
+    page,
+    'runs during a held recall',
+    async ({ query, command }) => {
+      await window.setup(query, undefined, true);
+      const since = await window.paged();
+      const reference = await window.follow();
+      const opening = await window.opening(since);
+      const ctx = BACKGROUND_CONTEXT;
+      const { control } = window.connection;
+      const sent = await control.send(
+        { text: 'First run.', whenBusy: 'followUp', requestId: null },
+        ctx
+      );
+      await control.wait(sent.submissionId, ctx);
+      await window.watching(() => window.settled(reference.seen), 'the reference idle');
+      const spawned = await window.sh(command, { user: 'cone' });
+      const ends = (events) =>
+        events.filter((event) => event.t === 'run' && event.state === 'end').length;
+      await window.watching(
+        () => ends(reference.seen) === 2 && window.settled(reference.seen),
+        'the notify turn'
+      );
+      const resumed = await window.resume(opening);
+      await Promise.race([
+        window.watching(
+          () => ends(resumed.seen) === 2 && window.settled(resumed.seen),
+          'the resumed watch idle'
+        ),
+        window.pause(5000),
+      ]);
+      await window.pause(500);
+      await window.owner.release();
+      return {
+        spawned: spawned.status,
+        opened: resumed.opened.busy,
+        reference: reference.seen,
+        resumed: resumed.seen,
+      };
+    },
+    { query, command: spawn().replace('SLICC_AGENT=cone:cone ', '') }
+  );
+  assert.equal(seen.spawned, 0);
+  assert.equal(seen.opened, false);
+  const runs = (events) =>
+    events
+      .filter((event) => event.t === 'run')
+      .map((event) => `${event.state}:${event.reason ?? ''}`);
+  assert.deepEqual(runs(seen.reference), ['start:', 'end:stop', 'start:', 'end:stop']);
+  assert.deepEqual(runs(seen.resumed), runs(seen.reference), JSON.stringify(seen.resumed));
+  const at = (find) => seen.resumed.findIndex(find);
+  const busy = seen.resumed.filter((event) => event.t === 'busy');
+  assert.equal(busy[0]?.busy, true, JSON.stringify(seen.resumed));
+  assert.ok(at((event) => event.t === 'busy') < at((event) => event.t === 'run'));
+  assert.equal(busy.at(-1).busy, false);
+  assert.ok(
+    seen.resumed.findLastIndex((event) => event.t === 'busy') >
+      seen.resumed.findLastIndex((event) => event.t === 'run')
+  );
+  assert.ok(
+    seen.resumed.some(
+      (event) => event.t === 'notice' && event.text.startsWith('lick scoop-notify: helper')
+    ),
+    JSON.stringify(seen.resumed)
+  );
+});
+
+test('a scoop still working when a resumed watch has read its history opens it busy', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(post);
+  await page.goto('/');
+  const query = new URLSearchParams([
+    ['answer', 'One.'],
+    ['scoop-step', JSON.stringify({ gate: 'scoop', answer: 'Scoop done.' })],
+    ['answer', 'Noted.'],
+  ]).toString();
+  const seen = await staged(
+    page,
+    'a scoop working through a held recall',
+    async ({ query, command }) => {
+      await window.setup(query, undefined, true);
+      const since = await window.paged();
+      const opening = await window.opening(since);
+      const spawned = await window.sh(command, { user: 'cone' });
+      await window.helper('working');
+      const resumed = await window.resume(opening);
+      const opened = resumed.opened.busy;
+      window.worker.postMessage({ gate: 'scoop' });
+      await window.watching(() => window.settled(resumed.seen), 'the resumed watch idle');
+      await window.owner.release();
+      return { spawned: spawned.status, opened, resumed: resumed.seen };
+    },
+    { query, command: spawn().replace('SLICC_AGENT=cone:cone ', '') }
+  );
+  assert.equal(seen.spawned, 0);
+  assert.equal(seen.opened, true);
+  assert.equal(seen.resumed.filter((event) => event.t === 'busy').at(-1).busy, false);
+});

@@ -58,7 +58,7 @@ import type { MemoryRuntime } from './memory/index.ts';
 import { createMonitor, type MonitorOptions } from './monitor/index.ts';
 import { viewRemote } from './readonly.ts';
 import { linkDecide } from './remote/decide.ts';
-import { type AgentRemote, createRemote } from './remote/host.ts';
+import { type AgentRemote, createRemote, type RemoteHost } from './remote/host.ts';
 import { createPages, ownedPages, type Pages } from './remote/pages.ts';
 import { deviceText } from './secrets/device-text.ts';
 import type { SecretListing } from './secrets/names.ts';
@@ -353,6 +353,7 @@ export type HostOptions = {
   thumbnail?: Thumbnail;
   labels?: LabelsRuntime;
   runs?: { kernel: RunKernel & { protocol?: readonly number[] }; boot: string | null } & RunTimes;
+  remoteLimit?: number;
 } & ApprovalOptions;
 
 type OwnControls = 'approvalPolicySet' | 'approvalRunNotice' | 'ownerAlways' | 'ownerAlwaysForget';
@@ -448,7 +449,35 @@ function connector(
   };
 }
 
+function checkLimit(limit: number | undefined): void {
+  if (limit === undefined || (Number.isSafeInteger(limit) && limit > 0)) return;
+  throw new RangeError(`remoteLimit must be a positive integer, not ${limit}`);
+}
+
+function remoteOf(
+  agent: Agent,
+  texts: ReturnType<typeof deviceText>,
+  send: RemoteHost['send'],
+  options: HostOptions
+) {
+  return createRemote({
+    displayEntries: texts.remote,
+    displayError: texts.error,
+    displaySlot: texts.slot,
+    displayPlain: texts.plain,
+    displayEpoch: texts.epoch,
+    harness: agent.harness,
+    send,
+    vault: options.secrets?.vault ?? idleVault,
+    ...(options.remoteLimit ? { limit: options.remoteLimit } : {}),
+    async conversation(agentId, using) {
+      return agentId === null ? agent.cone() : agent.agents.conversation(agentId, using);
+    },
+  });
+}
+
 export async function hostAgent(agent: Agent, options: HostOptions = {}): Promise<AgentHost> {
+  checkLimit(options.remoteLimit);
   const context = options.context ?? BACKGROUND_CONTEXT;
   const serverId = options.serverId ?? crypto.randomUUID();
   let refresh = () => {};
@@ -505,19 +534,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
   const imports =
     options.freezer && shownImports(options.freezer.importing, options.secrets?.vault);
   options.freezer?.showErrors?.(texts.error);
-  const remote = createRemote({
-    displayEntries: texts.remote,
-    displayError: texts.error,
-    displaySlot: texts.slot,
-    displayPlain: texts.plain,
-    displayEpoch: texts.epoch,
-    harness: agent.harness,
-    send: sendTo,
-    vault: options.secrets?.vault ?? idleVault,
-    async conversation(agentId, using) {
-      return agentId === null ? agent.cone() : agent.agents.conversation(agentId, using);
-    },
-  });
+  const remote = remoteOf(agent, texts, sendTo, options);
   const shownViews = () => [state.value, ...Object.values(mounted.views.value)];
   const kept = options.labels?.labels ?? createState<Record<string, string>>({});
   const labels = visibleLabels(kept, [state, mounted.views], shownViews);

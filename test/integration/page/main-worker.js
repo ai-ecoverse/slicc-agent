@@ -1373,3 +1373,34 @@ if (!params.has('novault')) {
     locked: false,
   });
 }
+const entries = { hold: false, held: [] };
+self.addEventListener('message', ({ data }) => {
+  if (data?.holdEntries) {
+    entries.hold = true;
+    data.holdEntries.postMessage(true);
+  }
+  data?.heldEntries?.postMessage(entries.held.length);
+  if (data?.releaseEntries) {
+    entries.hold = false;
+    for (const resolve of entries.held.splice(0)) resolve();
+    data.releaseEntries.postMessage(true);
+  }
+  if (data?.fillers)
+    void running
+      .then((host) => {
+        const cone = host.agent.cone();
+        return cone.commit(async (tx) => {
+          for (let n = 0; n < data.count; n++)
+            await tx.appendEntry(cone.id, { kind: 'test.filler', data: { n } });
+        }, BACKGROUND_CONTEXT);
+      })
+      .then(() => data.fillers.postMessage(true));
+});
+void running.then((host) => {
+  const proto = Object.getPrototypeOf(host.agent.cone());
+  const read = proto.entries;
+  proto.entries = async function (...args) {
+    if (entries.hold) await new Promise((resolve) => entries.held.push(resolve));
+    return read.apply(this, args);
+  };
+});

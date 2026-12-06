@@ -4,6 +4,7 @@ import {
   type Conversation,
   ConversationTranscript,
   type ConversationView,
+  type ConversationWatch,
   type EntryRecord,
   type Harness,
   InboxDoc,
@@ -18,7 +19,7 @@ import { HELD_ERROR, knownReason, type Shown, UNSCRUBBED } from '../secrets/devi
 import { holdText, type VaultState } from '../secrets/vault.ts';
 import type { Delivered, SendMode, SendRequest, SendResponse } from '../services.ts';
 import type { State } from '../state.ts';
-import { watchBusy } from './busy.ts';
+import { type BusyGate, raced, watchBusy } from './busy.ts';
 import type { RemoteDecide, RemoteDecided } from './decide.ts';
 import {
   arrange,
@@ -248,14 +249,19 @@ export class Stream<T = RemoteEvent> {
   push(events: readonly T[]): void {
     if (this.done || !events.length) return;
     if (this.queue.length + events.length > this.#limit) {
-      this.#release();
-      this.queue.push(...this.#overflow);
-      void this.finish();
+      this.overflow();
       return;
     }
     for (const event of events) this.#hold(event);
     this.queue.push(...events);
     this.#wake();
+  }
+
+  overflow(): void {
+    if (this.done) return;
+    this.#release();
+    this.queue.push(...this.#overflow);
+    void this.finish();
   }
 
   #hold(event: T): void {
@@ -559,29 +565,129 @@ type Watched = {
   transcript: ConversationTranscript;
   open(
     onView: (view: ConversationView, context: Context) => Promise<void>,
-    ended?: () => void
+    ended?: () => void,
+    gate?: Pick<BusyGate, 'hold' | 'release'>
   ): { id: string; stream: Stream };
   stop(): Promise<void>;
 };
+
+type OnView = (view: ConversationView, context: Context) => Promise<void>;
+
+const STOPPED = 'Watch is stopped';
+
+function stopped(stream: Stream): Promise<void> {
+  stream.push([{ t: 'end', reason: 'error', message: STOPPED }]);
+  return stream.finish();
+}
+
+class Early {
+  readonly #calls: { view: ConversationView; frame: Context }[] = [];
+  readonly #limit: number;
+  readonly #stop: () => void;
+  #body: OnView | undefined;
+  #stream: Stream | undefined;
+  ended = false;
+  over = false;
+
+  constructor(limit: number, stop: () => void) {
+    this.#limit = limit;
+    this.#stop = stop;
+  }
+
+  take(view: ConversationView, frame: Context): Promise<void> {
+    if (this.#body) return this.#body(view, frame);
+    this.#calls.push({ view, frame });
+    if (this.#calls.length > this.#limit) this.#overflow();
+    return Promise.resolve();
+  }
+
+  #overflow(): void {
+    this.#calls.length = 0;
+    if (this.#stream) {
+      this.#stream.overflow();
+      return;
+    }
+    this.over = true;
+    this.#stop();
+  }
+
+  async drain(stream: Stream, body: OnView, gate?: Pick<BusyGate, 'hold' | 'release'>) {
+    this.#stream = stream;
+    if (this.ended) return stopped(stream);
+    gate?.hold();
+    for (let call = this.#calls.shift(); call && !stream.done; call = this.#calls.shift())
+      await body(call.view, call.frame);
+    if (stream.done) return;
+    this.#body = body;
+    gate?.release();
+  }
+
+  end(): void {
+    if (this.ended) return;
+    this.ended = true;
+    if (this.#stream) void stopped(this.#stream);
+  }
+
+  clear(): void {
+    this.#calls.length = 0;
+  }
+}
+
+function follow(signal: AbortSignal | undefined, abort: (reason: unknown) => void): () => void {
+  const listener = () => abort(signal?.reason);
+  signal?.addEventListener('abort', listener, { once: true });
+  return () => signal?.removeEventListener('abort', listener);
+}
 
 async function attachWatch(
   host: RemoteHost,
   agentId: string | null,
   context: Context,
   now: number,
-  track: (stream: Stream) => string
+  track: (stream: Stream) => string,
+  early = false
 ): Promise<Watched | undefined> {
-  const conversation = await host.conversation(agentId, context);
-  if (!conversation) return undefined;
   const cancel = withCancel(BACKGROUND_CONTEXT);
-  let watch: Awaited<ReturnType<Conversation['watch']>>;
-  try {
-    watch = await conversation.watch(cancel.context);
-  } catch (error) {
+  const unlink = early ? follow(context.abortSignal, cancel.cancel) : () => undefined;
+  const settle = <T>(start: () => Promise<T>) => {
+    if (!early) return start();
+    context.abortSignal?.throwIfAborted();
+    return raced(start(), context);
+  };
+  const release = () => {
+    unlink();
     cancel.cancel();
+  };
+  let found: { conversation: Conversation; watch: ConversationWatch } | undefined;
+  try {
+    const looked = await settle(() => host.conversation(agentId, context));
+    if (looked)
+      found = { conversation: looked, watch: await settle(() => looked.watch(cancel.context)) };
+  } catch (error) {
+    release();
     throw error;
   }
+  if (!found) {
+    release();
+    return undefined;
+  }
+  const { conversation, watch } = found;
   const view = watch.value;
+  const limit = host.limit ?? MAX_QUEUED;
+  const buffer = early ? new Early(limit, () => void watch.stop()) : undefined;
+  let unclose = () => undefined as void;
+  if (buffer) {
+    void watch.closed.then(() => buffer.end());
+    try {
+      watch.start((call, frame) =>
+        call.kind === 'value' ? buffer.take(call.value, frame) : Promise.resolve()
+      );
+      unclose = host.harness.subscribeClose(() => buffer.end());
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
   const transcript = new ConversationTranscript((query, limit, ctx) =>
     conversation.entries(query, limit, undefined, ctx)
   );
@@ -591,37 +697,46 @@ async function attachWatch(
     ms: host.slotMs ?? SLOT_MS,
     ...(host.displayEpoch ? { epoch: host.displayEpoch } : {}),
   };
-  const open = (
-    onView: (next: ConversationView, frame: Context) => Promise<void>,
-    ended?: () => void
-  ) => {
+  const open = (onView: OnView, ended?: () => void, gate?: Pick<BusyGate, 'hold' | 'release'>) => {
+    unlink();
     let off = () => undefined as void;
     const stream = new Stream<RemoteEvent>(
       async () => {
+        buffer?.clear();
+        unclose();
         off();
         ended?.();
         await watch.stop();
         cancel.cancel();
       },
       now,
-      host.limit ?? MAX_QUEUED,
+      limit,
       [{ t: 'end', reason: 'error', message: 'the stream fell too far behind' }],
       slots || undefined
     );
     const id = track(stream);
-    off = vaultNotices(host.vault, (notices) => stream.push(notices));
-    watch.start(async (call, frame) => {
-      if (call.kind !== 'value') return;
+    const body: OnView = async (next, frame) => {
       try {
-        await onView(call.value, frame);
+        await onView(next, frame);
       } catch (error) {
+        if (stream.done) return;
         const message = error instanceof Error ? error.message : 'the stream failed';
         stream.push([
           { t: 'end', reason: 'error', message: say(message, (shown) => clip(shown, 1000)) },
         ]);
         await stream.finish();
       }
-    });
+    };
+    if (buffer?.over) {
+      stream.overflow();
+      return { id, stream };
+    }
+    off = vaultNotices(host.vault, (notices) => stream.push(notices));
+    if (buffer) queueMicrotask(() => void buffer.drain(stream, body, gate));
+    else
+      watch.start(async (call, frame) => {
+        if (call.kind === 'value') await body(call.value, frame);
+      });
     return { id, stream };
   };
   return {
@@ -630,6 +745,8 @@ async function attachWatch(
     transcript,
     open,
     stop: async () => {
+      unlink();
+      unclose();
       await watch.stop();
       cancel.cancel();
     },
@@ -643,13 +760,9 @@ async function watchFrom(
   context: Context,
   say: Say
 ): Promise<RemoteOpened> {
-  const recalled = await recall(
-    watched.transcript,
-    watched.view,
-    request.since,
-    request.thinking,
-    context,
-    say
+  const recalled = await raced(
+    recall(watched.transcript, watched.view, request.since, request.thinking, context, say),
+    context
   );
   const head = headOf(recalled.events);
   const at =
@@ -676,12 +789,17 @@ async function watchFrom(
     busy?.stop();
     throw context.abortSignal.reason;
   }
-  const { id, stream } = watched.open(async (view, frame) => {
-    const entries = await caughtUp(watched.transcript, view, frame);
-    const mapped = mapper.apply(entries, liveOf(view));
-    const events = arrange(mapped.entryEvents, mapped.liveEvents);
-    stream.push(busy ? busy.gate.before(events) : events);
-  }, busy?.stop);
+  const { id, stream } = watched.open(
+    async (view, frame) => {
+      const entries = await caughtUp(watched.transcript, view, frame);
+      if (stream.done) return;
+      const mapped = mapper.apply(entries, liveOf(view));
+      const events = arrange(mapped.entryEvents, mapped.liveEvents);
+      stream.push(busy ? busy.gate.before(events) : events);
+    },
+    busy?.stop,
+    busy?.gate
+  );
   sink = stream;
   if (at >= 0) {
     const own = recalled.events[at] as RemoteEvent;
@@ -736,8 +854,22 @@ export function createRemote(
     timer ??= setInterval(sweep, host.sweepMs ?? IDLE_MS / 4);
     return id;
   };
-  const watching = (agentId: string | null, context: Context) =>
-    attachWatch(host, agentId, context, now(), track);
+  const watching = (agentId: string | null, context: Context, early = false) =>
+    attachWatch(host, agentId, context, now(), track, early);
+  const setups = new Set<{ cancel: () => void; settled: Promise<void> }>();
+  let disposed = false;
+  const watchWith = async (request: Parameters<AgentRemote['watch']>[0], context: Context) => {
+    const watched = await watching(request.agentId, context, true);
+    if (!watched) return noAgent(host, request.agentId, context);
+    let owned = false;
+    try {
+      const opened = await watchFrom(host, watched, request, context, say);
+      owned = true;
+      return opened;
+    } finally {
+      if (!owned) await watched.stop();
+    }
+  };
   return {
     async prompt(request, context) {
       sweep();
@@ -778,15 +910,16 @@ export function createRemote(
     },
     async watch(request, context) {
       sweep();
-      const watched = await watching(request.agentId, context);
-      if (!watched) return noAgent(host, request.agentId, context);
-      let owned = false;
+      const setup = withCancel(context);
+      const settled = Promise.withResolvers<void>();
+      const entry = { cancel: () => setup.cancel(), settled: settled.promise };
+      setups.add(entry);
+      if (disposed) setup.cancel();
       try {
-        const opened = await watchFrom(host, watched, request, context, say);
-        owned = true;
-        return opened;
+        return await watchWith(request, setup.context);
       } finally {
-        if (!owned) await watched.stop();
+        setups.delete(entry);
+        settled.resolve();
       }
     },
     async history(request, context) {
@@ -828,6 +961,10 @@ export function createRemote(
       return { aborted: busy };
     },
     async dispose() {
+      disposed = true;
+      const pending = [...setups];
+      for (const setup of pending) setup.cancel();
+      await Promise.all(pending.map((setup) => setup.settled));
       clearInterval(timer);
       timer = undefined;
       const all = [...streams.values()];

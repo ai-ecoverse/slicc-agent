@@ -1,4 +1,4 @@
-import type { Context } from '@earendil-works/chord/context';
+import { awaitWithContext, type Context } from '@earendil-works/chord/context';
 import {
   type CommitPublication,
   type ConversationId,
@@ -171,6 +171,11 @@ export class BusyTracker {
   }
 }
 
+export function raced<T>(work: Promise<T>, context: Context): Promise<T> {
+  work.catch(() => undefined);
+  return awaitWithContext(work, context);
+}
+
 export async function trackBusy(
   harness: Harness,
   conversation: number,
@@ -180,6 +185,7 @@ export async function trackBusy(
   const buffer: CommitPublication[] = [];
   let ready = false;
   let listener: () => void = () => undefined;
+  context.abortSignal?.throwIfAborted();
   const commits = harness.observeCommits({
     advance(publication) {
       if (!ready) buffer.push(publication);
@@ -188,25 +194,36 @@ export async function trackBusy(
     end() {},
   });
   const stop = () => commits.detach();
+  const signal = context.abortSignal;
+  signal?.addEventListener('abort', stop, { once: true });
   try {
-    const [agents, work, outbox] = await Promise.all([
-      harness.snapshot(AgentsDoc, context),
-      harness.snapshot(ScoopWorkDoc, context),
-      harness.snapshot(LicksOutbox, context),
-    ]);
+    const [agents, work, outbox] = await raced(
+      Promise.all([
+        harness.snapshot(AgentsDoc, context),
+        harness.snapshot(ScoopWorkDoc, context),
+        harness.snapshot(LicksOutbox, context),
+      ]),
+      context
+    );
     tracker.seed(agents, work, outbox);
-    await Promise.all(
-      tracker.conversations().map(async (id) => {
-        const [liveDoc, inboxDoc] = await Promise.all([
-          harness.snapshot(LiveDoc, id as ConversationId, context),
-          harness.snapshot(InboxDoc, id as ConversationId, context),
-        ]);
-        tracker.conversation(id, liveDoc, inboxDoc);
-      })
+    signal?.throwIfAborted();
+    await raced(
+      Promise.all(
+        tracker.conversations().map(async (id) => {
+          const [liveDoc, inboxDoc] = await Promise.all([
+            harness.snapshot(LiveDoc, id as ConversationId, context),
+            harness.snapshot(InboxDoc, id as ConversationId, context),
+          ]);
+          tracker.conversation(id, liveDoc, inboxDoc);
+        })
+      ),
+      context
     );
   } catch (error) {
     stop();
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', stop);
   }
   for (const publication of buffer.splice(0)) tracker.apply(publication);
   ready = true;
@@ -228,6 +245,7 @@ export class BusyGate {
   readonly #push: (events: RemoteEvent[]) => void;
   #sent: boolean;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #held = false;
 
   constructor(tracker: BusyTracker, push: (events: RemoteEvent[]) => void, sent: boolean) {
     this.#tracker = tracker;
@@ -245,14 +263,24 @@ export class BusyGate {
   }
 
   changed(): void {
-    if (this.#timer !== undefined || this.#tracker.value().busy === this.#sent) return;
+    const busy = this.#tracker.value().busy;
+    if (this.#timer !== undefined || busy === this.#sent || (this.#held && !busy)) return;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       const now = this.#tracker.value();
-      if (now.busy === this.#sent) return;
+      if (now.busy === this.#sent || (this.#held && !now.busy)) return;
       this.#sent = now.busy;
       this.#push([busyLine(now)]);
     }, 0);
+  }
+
+  hold(): void {
+    this.#held = true;
+  }
+
+  release(): void {
+    this.#held = false;
+    this.changed();
   }
 
   stop(): void {
