@@ -18,6 +18,14 @@ const vault = new Vault();
 listenVault(self, vault);
 scrubWith(vault);
 const query = new URLSearchParams(self.location.search);
+if (query.has('slow-scrub')) {
+  const texts = vault.texts.bind(vault);
+  const slow = Number(query.get('slow-scrub'));
+  vault.texts = async (...args) => {
+    await new Promise((resolve) => setTimeout(resolve, slow));
+    return texts(...args);
+  };
+}
 const faux = fauxProvider(
   query.has('tps')
     ? { tokensPerSecond: Number(query.get('tps')), tokenSize: { min: 1, max: 1 } }
