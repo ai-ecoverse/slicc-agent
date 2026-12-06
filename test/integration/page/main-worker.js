@@ -359,8 +359,9 @@ const scoopSteps = params.getAll('scoop-step').map((spec) => {
 });
 const steps = [
   ...params.getAll('step').map((spec) => {
-    const { tool, answer, think, error, hold, gate: name } = JSON.parse(spec);
+    const { tool, answer, think, error, hold, gate: name, parts } = JSON.parse(spec);
     if (hold) return HOLD;
+    if (parts) return fauxAssistantMessage(parts.map((text) => fauxText(text)));
     const called = tool
       ? fauxAssistantMessage([fauxToolCall(tool.name, tool.args)], { stopReason: 'toolUse' })
       : fauxAssistantMessage(answer);
