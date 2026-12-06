@@ -1159,11 +1159,13 @@ async function classify(model, context, options) {
   };
   if (context.questions.wants_read)
     return { ...base, answers: ownerAnswers(context.state), usage, stopReason: 'stop' };
-  const veto = ['forbidden', 'limited'].find((id) => context.questions[id]);
-  if (veto) {
+  if (context.questions.forbidden) {
+    const veto = context.questions.forbidden.instructions.endsWith('that applies to this request?')
+      ? 'limited'
+      : 'forbidden';
     vetoes.push({ question: veto, untrusted: context.state.request.untrusted });
     const p = vetoOf(context.state, veto);
-    return { ...base, answers: bools({ [veto]: p }), usage, stopReason: 'stop' };
+    return { ...base, answers: bools({ forbidden: p }), usage, stopReason: 'stop' };
   }
   const seen = {
     model: `${model.provider}/${model.id}`,

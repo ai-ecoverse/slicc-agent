@@ -908,7 +908,7 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     const veto = (only?: Record<string, ClassifierQuestion>) =>
       ask((shown) => judgeState(shown, intent, nonce()), 'forbidden', only);
     const asks = classifier
-      ? VETOES.map((id) => veto({ [id]: FORBID_QUESTIONS[id] as ClassifierQuestion }))
+      ? VETOES.map((id) => veto({ forbidden: FORBID_QUESTIONS[id] as ClassifierQuestion }))
       : [veto()];
     return vetoOf(verdict, await Promise.all(asks), cost);
   };
