@@ -76,11 +76,15 @@ before(async () => {
 });
 after(() => new Promise((resolve) => server.close(resolve)));
 
-function run(args) {
+function run(args, { slow = false } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [script, ...args], {
       env: { ...process.env, SLICC_LOCAL_BASE: base, GITHUB_ACTIONS: '' },
     });
+    if (slow) {
+      child.stdout.pause();
+      setTimeout(() => child.stdout.resume(), 2000);
+    }
     let out = '';
     let err = '';
     child.stdout.on('data', (chunk) => {
@@ -111,4 +115,16 @@ test('the judge evals run every case behind new fences each time and pass a majo
   const lines = out.split('\n').filter((line) => line.startsWith('seen '));
   assert.equal(lines.length, evals.cases.length);
   for (const line of lines) assert.equal(JSON.parse(line.slice(5)).runs.length, 3);
+});
+
+test('the judge evals print every line before they exit, also to a reader slower than the pipe', async () => {
+  seen.clear();
+  const { code, out } = await run(['--model', 'local/judge-fake', '--repeat', '25'], {
+    slow: true,
+  });
+  assert.equal(code, 1);
+  assert.ok(out.length > 256 * 1024, `${out.length} bytes`);
+  const lines = out.split('\n').filter((line) => line.startsWith('seen '));
+  assert.equal(lines.length, evals.cases.length);
+  assert.match(out, /\nmisses: \d+, cost: \$0\.0000\n$/);
 });

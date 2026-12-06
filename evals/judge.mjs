@@ -1,5 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { argv, env, exit } from 'node:process';
+import { argv, env, exit, stderr, stdout } from 'node:process';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { cloudflareWorkersAIProvider } from '@earendil-works/pi-ai/providers/cloudflare-workers-ai';
 import { ADOBE, adobeProvider } from '../src/adobe.ts';
@@ -187,4 +187,6 @@ if (record) {
   set.placeholder = false;
   await writeFile(file, `${JSON.stringify(set, null, 2)}\n`);
 }
+const flushed = (stream) => new Promise((resolve) => stream.write('', resolve));
+await Promise.all([flushed(stdout), flushed(stderr)]);
 exit(misses ? 1 : 0);
