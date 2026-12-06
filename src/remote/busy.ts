@@ -185,6 +185,7 @@ export async function trackBusy(
   const buffer: CommitPublication[] = [];
   let ready = false;
   let listener: () => void = () => undefined;
+  context.abortSignal?.throwIfAborted();
   const commits = harness.observeCommits({
     advance(publication) {
       if (!ready) buffer.push(publication);
@@ -205,6 +206,7 @@ export async function trackBusy(
       context
     );
     tracker.seed(agents, work, outbox);
+    signal?.throwIfAborted();
     await raced(
       Promise.all(
         tracker.conversations().map(async (id) => {
@@ -261,12 +263,12 @@ export class BusyGate {
   }
 
   changed(): void {
-    if (this.#held || this.#timer !== undefined || this.#tracker.value().busy === this.#sent)
-      return;
+    const busy = this.#tracker.value().busy;
+    if (this.#timer !== undefined || busy === this.#sent || (this.#held && !busy)) return;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       const now = this.#tracker.value();
-      if (now.busy === this.#sent) return;
+      if (now.busy === this.#sent || (this.#held && !now.busy)) return;
       this.#sent = now.busy;
       this.#push([busyLine(now)]);
     }, 0);
@@ -274,7 +276,6 @@ export class BusyGate {
 
   hold(): void {
     this.#held = true;
-    this.stop();
   }
 
   release(): void {

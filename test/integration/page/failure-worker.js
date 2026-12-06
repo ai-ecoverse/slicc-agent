@@ -228,7 +228,18 @@ void hosted.then((host) => {
   const snapshot = harness.snapshot.bind(harness);
   harness.snapshot = async (token, ...args) => {
     if (setup.snapshots && token.definition.kind === 'slicc.agents') await hold('snapshot');
-    return snapshot(token, ...args);
+    const value = await snapshot(token, ...args);
+    if (setup.endAt !== undefined && token.definition.kind === 'pi.live') {
+      let left = setup.endAt;
+      const made = setup.made.at(-1);
+      setup.endAt = undefined;
+      const step = () => {
+        if (left-- > 0) queueMicrotask(step);
+        else made.end({ kind: 'failed', error: new Error('the source ended') });
+      };
+      step();
+    }
+    return value;
   };
   const observe = harness.observeCommits.bind(harness);
   harness.observeCommits = (observer) => {
@@ -260,6 +271,15 @@ void hosted.then((host) => {
     if (data?.attached)
       data.done.postMessage({ watches: watches.open, observers: setup.observers });
     if (data?.rejections) data.done.postMessage(setup.rejections);
+    if (data?.endAt !== undefined) {
+      setup.endAt = data.endAt;
+      data.done.postMessage(true);
+    }
+    if (data?.closeHarness)
+      void harness.close(BACKGROUND_CONTEXT).then(
+        () => data.done.postMessage(true),
+        (error) => data.done.postMessage(String(error?.message ?? error))
+      );
     if (data?.endWatch) {
       setup.made.at(-1)?.end({ kind: 'failed', error: new Error('the source ended') });
       data.done.postMessage(true);

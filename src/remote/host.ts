@@ -575,13 +575,19 @@ type OnView = (view: ConversationView, context: Context) => Promise<void>;
 
 const STOPPED = 'Watch is stopped';
 
+function stopped(stream: Stream): Promise<void> {
+  stream.push([{ t: 'end', reason: 'error', message: STOPPED }]);
+  return stream.finish();
+}
+
 class Early {
   readonly #calls: { view: ConversationView; frame: Context }[] = [];
   readonly #limit: number;
   readonly #stop: () => void;
   #body: OnView | undefined;
   #stream: Stream | undefined;
-  #ended = false;
+  #running: Promise<void> = Promise.resolve();
+  ended = false;
   over = false;
 
   constructor(limit: number, stop: () => void) {
@@ -590,7 +596,10 @@ class Early {
   }
 
   take(view: ConversationView, frame: Context): Promise<void> {
-    if (this.#body) return this.#body(view, frame);
+    if (this.#body) {
+      this.#running = this.#body(view, frame);
+      return this.#running;
+    }
     this.#calls.push({ view, frame });
     if (this.#calls.length > this.#limit) this.#overflow();
     return Promise.resolve();
@@ -612,17 +621,16 @@ class Early {
     for (let call = this.#calls.shift(); call && !stream.done; call = this.#calls.shift())
       await body(call.view, call.frame);
     if (stream.done) return;
-    if (this.#ended) {
-      stream.push([{ t: 'end', reason: 'error', message: STOPPED }]);
-      await stream.finish();
-      return;
-    }
+    if (this.ended) return stopped(stream);
     this.#body = body;
     gate?.release();
   }
 
   end(): void {
-    this.#ended = true;
+    if (this.ended) return;
+    this.ended = true;
+    const stream = this.#stream;
+    if (stream && this.#body) void this.#running.then(() => stopped(stream));
   }
 
   clear(): void {
@@ -672,16 +680,14 @@ async function attachWatch(
   const view = watch.value;
   const limit = host.limit ?? MAX_QUEUED;
   const buffer = early ? new Early(limit, () => void watch.stop()) : undefined;
-  let stopped = false;
+  let unclose = () => undefined as void;
   if (buffer) {
-    void watch.closed.then(() => {
-      stopped = true;
-      buffer.end();
-    });
+    void watch.closed.then(() => buffer.end());
     try {
       watch.start((call, frame) =>
         call.kind === 'value' ? buffer.take(call.value, frame) : Promise.resolve()
       );
+      unclose = host.harness.subscribeClose(() => buffer.end());
     } catch (error) {
       release();
       throw error;
@@ -698,14 +704,11 @@ async function attachWatch(
   };
   const open = (onView: OnView, ended?: () => void, gate?: Pick<BusyGate, 'hold' | 'release'>) => {
     unlink();
-    if (buffer && stopped && !buffer.over) {
-      ended?.();
-      throw new Error(STOPPED);
-    }
     let off = () => undefined as void;
     const stream = new Stream<RemoteEvent>(
       async () => {
         buffer?.clear();
+        unclose();
         off();
         ended?.();
         await watch.stop();
@@ -721,6 +724,7 @@ async function attachWatch(
       try {
         await onView(next, frame);
       } catch (error) {
+        if (buffer?.ended) return stopped(stream);
         const message = error instanceof Error ? error.message : 'the stream failed';
         stream.push([
           { t: 'end', reason: 'error', message: say(message, (shown) => clip(shown, 1000)) },
@@ -747,6 +751,7 @@ async function attachWatch(
     open,
     stop: async () => {
       unlink();
+      unclose();
       await watch.stop();
       cancel.cancel();
     },
@@ -855,7 +860,7 @@ export function createRemote(
   };
   const watching = (agentId: string | null, context: Context, early = false) =>
     attachWatch(host, agentId, context, now(), track, early);
-  const setups = new Set<{ cancel: () => void; settled: Promise<unknown> }>();
+  const setups = new Set<{ cancel: () => void; settled: Promise<void> }>();
   let disposed = false;
   const watchWith = async (request: Parameters<AgentRemote['watch']>[0], context: Context) => {
     const watched = await watching(request.agentId, context, true);
@@ -910,18 +915,15 @@ export function createRemote(
     async watch(request, context) {
       sweep();
       const setup = withCancel(context);
-      const entry = {
-        cancel: () => setup.cancel(),
-        settled: Promise.resolve() as Promise<unknown>,
-      };
+      const settled = Promise.withResolvers<void>();
+      const entry = { cancel: () => setup.cancel(), settled: settled.promise };
       setups.add(entry);
       if (disposed) setup.cancel();
       try {
-        const work = watchWith(request, setup.context);
-        entry.settled = work.catch(() => undefined);
-        return await work;
+        return await watchWith(request, setup.context);
       } finally {
         setups.delete(entry);
+        settled.resolve();
       }
     },
     async history(request, context) {
