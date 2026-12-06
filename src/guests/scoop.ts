@@ -61,11 +61,14 @@ export async function reviewPayload(
   options: ScrubOptions
 ): Promise<unknown | null> {
   const tags = nonces.map((nonce) => `<untrusted-${nonce}>`);
+  const latest = tags.at(-1);
   const evidence = evidenceOf(payload, tags, []);
-  const kept = await scrubExact(evidence, options).catch(() => null);
-  if (!kept?.exact || kept.value.some((text, at) => text !== evidence[at])) return null;
+  if (!latest || !evidence.some((text) => text.includes(latest))) return null;
   const checked = await scrubValuesExact(payload, { ...options, keys: true }).catch(() => null);
   if (!checked?.exact) return null;
+  const returned = evidenceOf(checked.value, tags, []);
+  const same = returned.length === evidence.length;
+  if (!same || returned.some((text, at) => text !== evidence[at])) return null;
   const sent = JSON.stringify(checked.value);
   const seen = await scrubExact([sent], options).catch(() => null);
   return seen?.exact && seen.value[0] === sent ? checked.value : null;

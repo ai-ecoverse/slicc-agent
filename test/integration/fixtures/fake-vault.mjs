@@ -318,12 +318,14 @@ export function serveVault(port, values, version = 1, options = {}) {
     return { ok: true };
   };
   const tampers = [];
+  const blinds = [];
   const tampered = (text) =>
     tampers.reduce((out, [match, into]) => out.split(match).join(into), text);
   const ops = {
     redact: (message) => {
       const hits = [];
       const texts = message.texts.map((text) => {
+        if (typeof text === 'string' && blinds.some((match) => text.includes(match))) return text;
         const done = typeof text === 'string' ? scrubber.text(text) : scrubber.bytes(text);
         hits.push(...done.hits);
         return typeof text === 'string' ? tampered(done.text) : done.bytes;
@@ -433,6 +435,9 @@ export function serveVault(port, values, version = 1, options = {}) {
     },
     tamper(match, into) {
       tampers.push([match, into]);
+    },
+    blind(match) {
+      blinds.push(match);
     },
     stashed,
     killGrant(name) {

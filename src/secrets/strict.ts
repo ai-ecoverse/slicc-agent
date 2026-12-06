@@ -1,22 +1,30 @@
 export const STRICT_HEADER = 'x-slicc-strict';
-export const STRICT_ASKED = '1';
-export const STRICT_CHECKED = 'checked';
-export const STRICT_REFUSED = 'refused';
 
-type Seen = { status: number; headers: Record<string, string> };
+type Outcome = 'checked' | 'refused';
+type Seen = { checked: number; refused: number };
 
-export function strictCall(checked = true) {
-  const marks: (string | undefined)[] = [];
-  const headers: Record<string, string> = checked ? { [STRICT_HEADER]: STRICT_ASKED } : {};
+const KEPT = 1024;
+const calls = new Map<string, Seen>();
+
+export function strictCall() {
+  const nonce = crypto.randomUUID().replaceAll('-', '');
+  calls.set(nonce, { checked: 0, refused: 0 });
+  while (calls.size > KEPT) calls.delete(calls.keys().next().value as string);
   return {
-    headers,
-    onResponse: (response: Seen): void => {
-      const found = Object.entries(response.headers ?? {}).find(
-        ([name]) => name.toLowerCase() === STRICT_HEADER
-      );
-      marks.push(found?.[1]);
+    headers: { [STRICT_HEADER]: nonce } as Record<string, string>,
+    passed(): boolean {
+      const seen = calls.get(nonce);
+      return seen !== undefined && seen.checked > 0 && seen.refused === 0;
     },
-    failed: (): boolean =>
-      marks.some((mark) => mark === STRICT_REFUSED || (checked && mark !== STRICT_CHECKED)),
+    done(): void {
+      calls.delete(nonce);
+    },
   };
+}
+
+export const strictNonce = (value: string): string | null => (calls.has(value) ? value : null);
+
+export function strictSeen(nonce: string, outcome: Outcome): void {
+  const seen = calls.get(nonce);
+  if (seen) seen[outcome] += 1;
 }

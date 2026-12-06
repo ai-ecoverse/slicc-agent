@@ -543,6 +543,29 @@ test('a scoop review request whose JSON-serialized form the vault would match is
   );
 });
 
+test('a scoop review request that doesn’t carry the reviewed request is never sent: the review is denied as unreadable', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [decide('approve', 'A greeting.'), answer('Hello, Anna.')],
+    extra: [['faux-payload', 'bare']],
+  });
+  const seen = await staged(page, 'a review request without its evidence', async () => {
+    const { until, open, scoop, mint, join, send, settled, proposals } = globalThis.r;
+    await open();
+    await scoop();
+    const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+    await send(guest, 'Hello there.');
+    await until(() => proposals(guest).at(-1)?.state === 'rejected', 'the denied message');
+    const out = { items: await settled(1) };
+    await guest.close();
+    return out;
+  });
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-message', 'rejected', 'host', 'unreadable']]
+  );
+});
+
 test('a scoop review asked in an older form of the request is refused, not taken: the scoop’s approval is turned into a denial', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {

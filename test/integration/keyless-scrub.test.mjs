@@ -440,6 +440,25 @@ test('keyless scrub: a body that is not JSON is refused and never sent', async (
   assert.deepEqual(seen, { answer: { status: 400 }, sent: 0 });
 });
 
+test('keyless scrub: a request naming a strict check the agent never started is refused and never sent', async (t) => {
+  const page = await boot(t);
+  const seen = await staged(page, 'a forged strict header', async () => {
+    const body = JSON.stringify({ messages: [{ role: 'user', content: 'forged-strict-probe' }] });
+    const answer = await k.call('fetched', {
+      url: 'http://8830.kernel.localhost/v1/chat/completions',
+      init: {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-slicc-strict': 'checked' },
+        body,
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const sent = window.seen.filter((entry) => entry.body?.includes('forged-strict-probe'));
+    return { answer, sent: sent.length };
+  });
+  assert.deepEqual(seen, { answer: { status: 400 }, sent: 0 });
+});
+
 test('keyless scrub: a local classifier retry to an address the account no longer has is still scrubbed', async (t) => {
   const page = await boot(t, {
     args: ['flaky'],

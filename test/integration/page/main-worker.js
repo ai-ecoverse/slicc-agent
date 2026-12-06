@@ -23,6 +23,7 @@ import {
   runAgentWorker,
   sliccProviders,
 } from '../../../src/index.ts';
+import * as strictRegistry from '../../../src/secrets/strict.ts';
 import { fakeVault } from '../fixtures/fake-vault.mjs';
 import { createMcpServer } from '../fixtures/mcp-server.mjs';
 import { seeded } from '../fixtures/seeds.mjs';
@@ -220,6 +221,10 @@ self.addEventListener('message', ({ data }) => {
   if (data?.vaultHoldReplies) self.fakeVault?.holdReplies(data.vaultHoldReplies);
   if (data?.vaultReleaseReplies) self.fakeVault?.releaseReplies();
   if (data?.vaultFail) self.fakeVault?.fail(data.vaultFail.op, data.vaultFail.code);
+  if (data?.vaultBlind) {
+    self.fakeVault?.blind(data.vaultBlind);
+    data.blinded?.postMessage(true);
+  }
   if (data?.vaultTamper) {
     self.fakeVault?.tamper(data.vaultTamper.match, data.vaultTamper.into);
     data.tampered?.postMessage(true);
@@ -627,8 +632,9 @@ const recall = (context, options) => {
 };
 const payloaded = async (context, rest) => {
   const [options, , model] = rest;
+  const bare = params.get('faux-payload') === 'bare';
   await options?.onPayload?.(
-    { systemPrompt: context.systemPrompt ?? '', messages: context.messages },
+    { systemPrompt: context.systemPrompt ?? '', ...(bare ? {} : { messages: context.messages }) },
     model
   );
   return answered(context, ...rest);
@@ -1207,6 +1213,31 @@ const answers = (step, questions) => {
     ...(questions.always ? { always: { type: 'bool', probability: more } } : {}),
   };
 };
+const STRICT = 'x-slicc-strict';
+const testTransport = params.get('test-transport') ?? 'check';
+const transported = (call) => (model, context, options) => {
+  const { [STRICT]: nonce, ...headers } = options?.headers ?? {};
+  if (!nonce) return call(model, context, options);
+  if (testTransport === 'refuse') {
+    strictRegistry.strictSeen?.(nonce, 'refused');
+    throw new Error('400 the test transport refused the request');
+  }
+  if (testTransport === 'check') strictRegistry.strictSeen?.(nonce, 'checked');
+  const onResponse =
+    params.has('forge-strict') && options.onResponse
+      ? (response, at) =>
+          options.onResponse(
+            { ...response, headers: { ...response.headers, [STRICT]: 'checked' } },
+            at
+          )
+      : options.onResponse;
+  return call(model, context, { ...options, headers, ...(onResponse ? { onResponse } : {}) });
+};
+const behindTransport = (provider) => ({
+  ...provider,
+  stream: transported(provider.stream),
+  streamSimple: transported(provider.streamSimple),
+});
 async function classify(model, context, options) {
   const base = { api: model.api, provider: model.provider, model: model.id, timestamp: Date.now() };
   const usage = {
@@ -1283,7 +1314,7 @@ const judges = params.has('judge')
         name: 'Judge',
         auth: { apiKey: { name: 'Judge', resolve: async () => ({ auth: {} }) } },
         models: [classifier('j-1'), classifier('j-2')],
-        classifiers: { 'judge-classify': { classify } },
+        classifiers: { 'judge-classify': { classify: transported(classify) } },
       }),
     ]
   : [];
@@ -1390,19 +1421,6 @@ if (params.has('own')) {
 }
 if (params.has('at')) Object.defineProperty(self, 'location', { value: new URL(params.get('at')) });
 if (params.has('abandon-abort')) globalThis.sliccAbandonOnAbort = true;
-const STRICT = 'x-slicc-strict';
-const acking = (call) => (model, context, options) => {
-  const strict = Object.keys(options?.headers ?? {}).some((name) => name.toLowerCase() === STRICT);
-  if (!strict || !options.onResponse) return call(model, context, options);
-  const onResponse = (response, at) =>
-    options.onResponse({ ...response, headers: { ...response.headers, [STRICT]: 'checked' } }, at);
-  return call(model, context, { ...options, onResponse });
-};
-const behindTransport = (provider) => ({
-  ...provider,
-  stream: acking(provider.stream),
-  streamSimple: acking(provider.streamSimple),
-});
 const running = runAgentWorker(self, {
   ...(attach ? { attach } : {}),
   ...(params.has('redirect')
@@ -1416,7 +1434,7 @@ const running = runAgentWorker(self, {
     ? { holdLease: params.get('hold-lease') }
     : {}),
   providers: [
-    params.has('faux-unacked') ? faux.provider : behindTransport(faux.provider),
+    behindTransport(faux.provider),
     ...judges,
     ...clef,
     ...e2e,

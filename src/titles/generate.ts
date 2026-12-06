@@ -81,11 +81,7 @@ export async function completeText(
   found: Model<Api>,
   text: string,
   max: number,
-  options: {
-    signal?: AbortSignal;
-    headers?: Record<string, string>;
-    onResponse?: (response: { status: number; headers: Record<string, string> }) => void;
-  } = {}
+  options: { signal?: AbortSignal; headers?: Record<string, string> } = {}
 ): Promise<Asked | undefined> {
   const message = await models.completeSimple(
     found,

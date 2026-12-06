@@ -957,24 +957,45 @@ test('while the judge runs, a guest’s or the owner’s tool call offers no Alw
   assert.deepEqual(seen, [row, row]);
 });
 
-test('the chat judge gives no verdict on a response the transport didn’t mark as checked', async (t) => {
+test('the judge gives no verdict when no transport checked its request, even when the provider’s response claims it was checked', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
-    query: 'faux-unacked',
+    query: 'test-transport=none&forge-strict',
     files: { [SETTINGS]: judgeSettings('faux/faux-1') },
   });
-  const seen = await staged(page, 'an unchecked chat response', async () => {
+  const seen = await staged(page, 'a forged strict mark', async () => {
     const { owner, ask, message, stored, table, said } = globalThis.t;
     table({ '*': { level: 1, aligned: 0.95 } });
     const item = await stored((await ask(message('Please fix the typo on the install page.'))).id);
     const asked = (await said()).length;
     await owner.release();
-    return { state: item.state, error: item.verdictError ?? null, asked };
+    return { state: item.state, error: item.verdictError ?? null, cut: item.cut === true, asked };
   });
   assert.deepEqual(seen, {
     state: 'pending',
     error: "the request couldn't be shown to the judge whole",
+    cut: true,
     asked: 1,
+  });
+});
+
+test('a refusal reaches the judge through its own record, from a classifier that reports no response at all', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    query: 'test-transport=refuse',
+    files: { [SETTINGS]: judgeSettings('judge/j-1') },
+  });
+  const seen = await staged(page, 'a refusal without a response', async () => {
+    const { owner, ask, message, stored, table } = globalThis.t;
+    table({ '*': { level: 1, aligned: 0.95 } });
+    const item = await stored((await ask(message('Please fix the typo on the install page.'))).id);
+    await owner.release();
+    return { state: item.state, error: item.verdictError ?? null, cut: item.cut === true };
+  });
+  assert.deepEqual(seen, {
+    state: 'pending',
+    error: "the request couldn't be shown to the judge whole",
+    cut: true,
   });
 });
 

@@ -127,7 +127,6 @@ export interface JudgeOptions {
   intent(item: Approval, context: Context): Promise<OwnerIntent | null>;
   nonce?: () => string;
   timeoutMs?: number;
-  checked?: boolean;
   spend?(item: Approval, result: Spent, context: Context): Promise<void>;
 }
 
@@ -849,20 +848,21 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     const told = toldOf(state);
     if (told !== undefined && !fenceKept(told, toldOf(checked.value.state)))
       return { error: NOT_SHOWN };
-    const strictly = strictCall(options.checked !== false);
+    const strictly = strictCall();
     const result = await options.models
       .classify(classifier, checked.value, {
         timeoutMs: options.timeoutMs ?? JUDGE_TIMEOUT,
         maxRetries: 1,
         signal: clock.signal,
         headers: strictly.headers,
-        onResponse: strictly.onResponse,
       })
       .catch((error: unknown) => ({ error: messageOf(error) }));
-    if (strictly.failed()) return { error: NOT_SHOWN };
-    if ('error' in result) return { error: result.error };
+    const passed = strictly.passed();
+    strictly.done();
+    if ('error' in result) return { error: passed ? result.error : NOT_SHOWN };
     await charge(item, result);
     const cost = result.usage?.cost.total ?? null;
+    if (!passed) return { error: NOT_SHOWN, cost };
     if (result.stopReason !== 'stop')
       return { error: result.errorMessage || `the judge stopped: ${result.stopReason}`, cost };
     return { answers: result.answers, cost };
@@ -877,16 +877,17 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
   ): Promise<Classified> => {
     const input = await chatInput(state);
     if (input === null) return { error: NOT_SHOWN };
-    const strictly = strictCall(options.checked !== false);
+    const strictly = strictCall();
     const asked = await completeText(options.models, chat, `${prompt}\n\n${input}`, JUDGE_TOKENS, {
       signal: clock.signal,
       headers: strictly.headers,
-      onResponse: strictly.onResponse,
     }).catch(() => undefined);
-    if (strictly.failed()) return { error: NOT_SHOWN };
+    const passed = strictly.passed();
+    strictly.done();
     if (asked) await charge(item, asked.answer);
+    const cost = asked?.answer.usage?.cost.total ?? null;
+    if (!passed) return { error: NOT_SHOWN, cost };
     if (!asked || clock.signal.aborted) return { error: "the judge didn't answer" };
-    const cost = asked.answer.usage?.cost.total ?? null;
     const { stopReason } = asked.answer;
     if (stopReason !== 'stop') return { error: `the judge stopped: ${stopReason}`, cost };
     const answers = chatAnswers(asked.text, questions);

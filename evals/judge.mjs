@@ -12,6 +12,7 @@ import {
   route,
   VETOES,
 } from '../src/approvals/index.ts';
+import { STRICT_HEADER, strictSeen } from '../src/secrets/strict.ts';
 import { CLOUDFLARE, ensureJudgeCreds, judgeCredentials } from './judge-creds.mjs';
 import { LOCAL, localProvider } from './local.mjs';
 import { measureSession, reportSession, SESSION_REPEATS, sessionOf } from './session.mjs';
@@ -135,7 +136,9 @@ for (const ref of refs) {
     getModel: models.getModel.bind(models),
     completeSimple: models.completeSimple.bind(models),
     classify: async (model, context, options) => {
-      const result = await classify(model, context, options);
+      const { [STRICT_HEADER]: nonce, ...headers } = options?.headers ?? {};
+      if (nonce) strictSeen(nonce, 'checked');
+      const result = await classify(model, context, { ...options, headers });
       heard.push({ questions: context.questions, result });
       return result;
     },
@@ -145,7 +148,6 @@ for (const ref of refs) {
     model: async () => ref,
     intent: async (item) => intentOf(set.cases.find((entry) => `eval-${entry.name}` === item.id)),
     timeoutMs: JUDGE_TIMEOUT,
-    checked: false,
     spend: async (_item, result) => {
       spent += result.usage?.cost.total ?? 0;
     },
