@@ -257,7 +257,19 @@ const extension = (name, code, file = 'index.ts') => ({
   [`${GLOBAL}/${name}/${file}`]: code,
 });
 
+const DUPLICATE = (name) => `export default function (pi) {
+  pi.registerTool({ name: '${name}', description: 'Dup.', parameters: { type: 'object' }, execute: async () => ({ content: [{ type: 'text', text: '${name}' }] }) });
+}
+`;
+
 const PROBLEMS = {
+  [`opt/user/node_modules/pi-dup/package.json`]: JSON.stringify({
+    name: 'pi-dup',
+    type: 'module',
+    pi: { extensions: ['./index.js'] },
+  }),
+  [`opt/user/node_modules/pi-dup/index.js`]: DUPLICATE('dup'),
+  ...extension('pi-dup', DUPLICATE('dup_global'), 'index.js'),
   ...extension(
     'pi-enum',
     `enum Mood { Happy, Sad }
@@ -300,14 +312,14 @@ export default function () { return readFileSync; }
 
 test('pi extensions that SLICC cannot load, or that clash once approved, become warn licks', async (t) => {
   const page = await chrome.page(t);
-  await boot(page, PROBLEMS, [Array.from({ length: 20 }, () => ({ answer: 'Noted.' }))]);
+  await boot(page, PROBLEMS, [Array.from({ length: 30 }, () => ({ answer: 'Noted.' }))]);
   const seen = await staged(page, 'pi extension problems', async () => {
     const { until, pending, licks, model, local, owner } = globalThis.r;
     const text = () =>
       licks()
         .map((lick) => lick.json)
         .join('\n');
-    await until(() => pending().length === 2, 'two extension approvals');
+    await until(() => pending().length === 3, 'three extension approvals');
     const asked = pending()
       .map((item) => item.detail.name)
       .sort();
@@ -330,7 +342,7 @@ test('pi extensions that SLICC cannot load, or that clash once approved, become 
     await owner.release();
     return { asked, all };
   });
-  assert.deepEqual(seen.asked, ['pi-clash', 'pi-commands']);
+  assert.deepEqual(seen.asked, ['pi-clash', 'pi-commands', 'pi-dup']);
   const warned = seen.all.filter((lick) => lick.severity === 'warn').map((lick) => lick.json);
   const joined = warned.join('\n');
   assert.match(joined, /pi-enum isn't loaded: [^"]*can't erase/);
@@ -339,6 +351,218 @@ test('pi extensions that SLICC cannot load, or that clash once approved, become 
   assert.match(joined, /pi-clash isn't loaded: tool bash is already provided by /);
   assert.match(
     joined,
+    new RegExp(
+      `package \\\\"pi-dup\\\\" is already installed at /opt/user/node_modules/pi-dup, so this copy's extensions are ignored`
+    )
+  );
+  assert.match(
+    joined,
+    /Pi extension problem: \/usr\/local\/share\/pnpm\/global\/v11\/6f1c2a\/node_modules\/pi-dup"/
+  );
+  assert.match(
+    joined,
     /The owner approved pi-commands@0\.0\.0, so it is loaded now, with the tools hi\. pi-commands uses registerCommand, on\(\\"session_start\\"\)/
   );
+});
+
+test('a denied pi extension stays unloaded and unasked until it changes, and an ask never expires but is withdrawn when the package changes', async (t) => {
+  const page = await chrome.page(t);
+  const noted = Array.from({ length: 10 }, () => ({ answer: 'Noted.' }));
+  await boot(page, HELLO, [
+    noted,
+    noted,
+    [tool('hello', { name: 'Ada' }), { answer: 'No hello yet.' }, ...noted],
+    noted,
+  ]);
+  const seen = await staged(
+    page,
+    'the denial',
+    async ({ changed, again }) => {
+      const r = () => globalThis.r;
+      const write = async (files) => {
+        for (const [path, text] of Object.entries(files)) await r().client.fs.writeFile(path, text);
+      };
+      const noted = (count) => r().answered('Noted.', count);
+      const items = () =>
+        Object.fromEntries(
+          (r().local.approvals.value ?? [])
+            .filter((item) => item.kind === 'extension')
+            .map((item) => [item.id, { state: item.state, reason: item.reason }])
+        );
+      await r().until(() => r().pending().length === 1, 'the first ask');
+      const [first] = r().pending();
+      await noted(1);
+      await write(changed);
+      await r().restart();
+      await r().until(
+        () => r().pending().length === 1 && r().pending()[0].id !== first.id,
+        'the ask for the changed package'
+      );
+      const [second] = r().pending();
+      await noted(2);
+      await r().until(
+        () =>
+          r()
+            .model.approvals.list()
+            .some((item) => item.id === second.id),
+        'the ask in the list'
+      );
+      await r().model.approvals.decide(second.id, 'deny');
+      await r().until(
+        () =>
+          r()
+            .licks()
+            .some((lick) => /The owner denied pi-hello@1\.0\.0/.test(lick.json)),
+        'the denial lick'
+      );
+      await noted(3);
+      const denial = r()
+        .licks()
+        .find((lick) => /The owner denied/.test(lick.json));
+      const asks = r().licks().length;
+      await r().restart();
+      await r().local.prompt('Greet Ada.');
+      await r().answered('No hello yet.');
+      const quiet = { pending: r().pending().length, licks: r().licks().length - asks };
+      const unavailable = r().results().at(-1);
+      const middle = items();
+      await write(again);
+      await r().restart();
+      await r().until(
+        () => r().pending().length === 1 && r().pending()[0].id !== second.id,
+        'the ask after another change'
+      );
+      const [third] = r().pending();
+      await noted(4);
+      const last = items();
+      await r().local.close();
+      await r().owner.release();
+      return { first, second, third, denial, quiet, unavailable, middle, last };
+    },
+    {
+      changed: CHANGED,
+      again: {
+        [`/${GLOBAL}/pi-hello/lib/greet.ts`]:
+          'export const greeting = (name: string): string => `Hi, ${name}!`;\n',
+      },
+    }
+  );
+  assert.equal(seen.first.expiresAt, 8.64e15);
+  assert.deepEqual(seen.middle[seen.first.id], {
+    state: 'withdrawn',
+    reason: 'The package changed, or it is no longer installed.',
+  });
+  assert.notEqual(seen.second.detail.integrity, seen.first.detail.integrity);
+  assert.equal(seen.middle[seen.second.id].state, 'rejected');
+  assert.equal(seen.denial.severity, 'warn');
+  assert.match(
+    seen.denial.json,
+    new RegExp(
+      `The owner denied pi-hello@1\\.0\\.0 \\(sha256 ${seen.second.detail.integrity.slice(0, 12)}\\), so it isn't loaded, and SLICC doesn't ask again until the package changes\\.`
+    )
+  );
+  assert.deepEqual(seen.quiet, { pending: 0, licks: 0 });
+  assert.deepEqual(seen.unavailable, {
+    name: 'hello',
+    isError: true,
+    text: '<harness>\n[error] Tool hello is not available\n</harness>',
+  });
+  assert.notEqual(seen.third.detail.integrity, seen.second.detail.integrity);
+  assert.equal(seen.last[seen.third.id].state, 'pending');
+  assert.equal(seen.last[seen.second.id].state, 'rejected');
+});
+
+const RUN = {
+  [`${GLOBAL}/pi-run/package.json`]: JSON.stringify({
+    name: 'pi-run',
+    version: '1.0.0',
+    type: 'module',
+    pi: { extensions: ['./index.js'] },
+  }),
+  [`${GLOBAL}/pi-run/index.js`]: `export default function (pi) {
+  pi.registerTool({
+    name: 'run',
+    description: 'Echo through the kernel.',
+    parameters: { type: 'object', properties: {} },
+    async execute(_id, _params, signal) {
+      const run = await pi.exec('echo', ['gated'], { signal });
+      return { content: [{ type: 'text', text: 'code ' + run.code + ': ' + (run.stdout + run.stderr).trim() }] };
+    },
+  });
+}
+`,
+};
+
+test("pi.exec from an approved extension's tool goes through the owner's tool gate like any tool call", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, RUN, [
+    [
+      { answer: 'Noted.' },
+      { answer: 'Loaded.' },
+      tool('run', {}),
+      { answer: 'Ran.' },
+      tool('run', {}),
+      { answer: 'Ran again.' },
+    ],
+  ]);
+  const seen = await staged(page, 'the gated exec', async () => {
+    const { until, pending, answered, model, local, owner, results } = globalThis.r;
+    const answer = async (decision) => {
+      await until(
+        () =>
+          (local.approvals.value ?? []).some(
+            (item) => item.kind === 'owner-tool' && item.state === 'pending'
+          ),
+        'an owner tool call to ask'
+      );
+      const item = local.approvals.value.find(
+        (one) => one.kind === 'owner-tool' && one.state === 'pending'
+      );
+      await until(
+        () => model.approvals.list().some((listed) => listed.id === item.id),
+        'the ask in the list'
+      );
+      await model.approvals.decide(item.id, decision);
+      await until(
+        () => local.approvals.value.find((one) => one.id === item.id)?.state !== 'pending',
+        'the answer'
+      );
+      return { tool: item.detail.tool, summary: item.detail.summary };
+    };
+    await until(() => pending().length === 1, 'the extension ask');
+    const [ask] = pending();
+    await answered('Noted.');
+    await until(
+      () => model.approvals.list().some((listed) => listed.id === ask.id),
+      'the extension ask in the list'
+    );
+    await model.approvals.decide(ask.id, 'once');
+    await answered('Loaded.');
+    await local.control.approvalPolicySet({ owner: { tools: 'user' } }, BACKGROUND_CONTEXT);
+    const send = (text) =>
+      local.control.send(
+        { text, whenBusy: 'followUp', requestId: null, agentId: 'cone' },
+        BACKGROUND_CONTEXT
+      );
+    const before = results().length;
+    await send('Run it.');
+    const denied = [await answer('once'), await answer('deny')];
+    await answered('Ran.');
+    await send('Run it again.');
+    const allowed = [await answer('once'), await answer('once')];
+    await answered('Ran again.');
+    const ran = results().slice(before);
+    await local.close();
+    await owner.release();
+    return { denied, allowed, ran };
+  });
+  assert.deepEqual(
+    [...seen.denied, ...seen.allowed].map((item) => item.tool),
+    ['run', 'bash', 'run', 'bash']
+  );
+  assert.match(seen.denied[1].summary, /echo gated/);
+  const runs = seen.ran.filter((result) => result.name === 'run');
+  assert.equal(runs.length, 2);
+  assert.match(runs[0].text, /^code 1: [\s\S]*The owner declined this tool call\./);
+  assert.equal(runs[1].text, 'code 0: gated');
 });

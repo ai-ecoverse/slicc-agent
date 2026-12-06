@@ -20,7 +20,7 @@ import { extensionPackages, extensionRoots, type Problem } from './discover.ts';
 import { importPrepared, type Prepared, prepare, type Registers } from './load.ts';
 
 export const EXTENSION_PREFIX = 'pi:';
-export const EXTENSION_APPROVAL_MS = 86_400_000;
+export const NEVER = 8.64e15;
 export const EXTENSION_CHANGED = 'The package changed, or it is no longer installed.';
 
 export type Pin = {
@@ -32,16 +32,18 @@ export type Pin = {
   at: number;
 };
 
-export const PiExtensionsDoc = defineDoc<{ approved: Pin[] }>({
+type Pins = { approved: Pin[]; denied: Pin[] };
+
+export const PiExtensionsDoc = defineDoc<Pins>({
   kind: 'slicc.pi-extensions',
   checkpointWhen: boundedDeltas,
   version: 1,
   scope: 'session',
-  initial: () => ({ approved: [] }),
+  initial: () => ({ approved: [], denied: [] }),
 });
 
 export interface ExtensionsHost {
-  harness: Pick<Harness, 'commit'>;
+  harness: Pick<Harness, 'commit' | 'snapshot'>;
   approvals: Pick<Approvals, 'state' | 'request' | 'settled' | 'withdraw'>;
   licks: Pick<Licks, 'deliver'>;
   agentId: string;
@@ -165,15 +167,21 @@ export async function setupPiExtensions(
       const now = host.now ?? Date.now;
       const deliver = (problem: Problem) =>
         host.licks.deliver(extensionLick(problem, host.home), BACKGROUND_CONTEXT);
-      const waiting = candidates.filter((prepared) => !pinned.has(prepared.name));
+      const denied =
+        (await host.harness.snapshot(PiExtensionsDoc, BACKGROUND_CONTEXT))?.denied ?? [];
+      const waiting = candidates.filter(
+        (prepared) => !pinned.has(prepared.name) && !denied.some((pin) => same(prepared, pin))
+      );
       const pending = (host.approvals.state.value as Approval[]).filter(
         (item): item is ExtensionApproval => item.kind === 'extension' && item.state === 'pending'
       );
       for (const item of pending)
         if (!waiting.some((prepared) => same(prepared, item.detail)))
           await host.approvals.withdraw(item.id, EXTENSION_CHANGED, BACKGROUND_CONTEXT);
-      const approved = async (prepared: Prepared, item: Approval) => {
-        if (item.state !== 'approved' || !personal(item.decidedBy as DecidedBy)) return;
+      const decided = async (prepared: Prepared, item: Approval) => {
+        if (item.state !== 'approved' && item.state !== 'rejected') return;
+        if (!personal(item.decidedBy as DecidedBy)) return;
+        const list: keyof Pins = item.state === 'approved' ? 'approved' : 'denied';
         const pin = {
           name: prepared.name,
           version: prepared.version,
@@ -184,8 +192,15 @@ export async function setupPiExtensions(
         };
         await host.harness.commit(async (tx) => {
           const doc = await tx.doc(PiExtensionsDoc);
-          doc.approved = [...doc.approved.filter((kept) => kept.name !== pin.name), pin];
+          doc.approved = doc.approved.filter((kept) => kept.name !== pin.name);
+          doc.denied = doc.denied.filter((kept) => kept.name !== pin.name);
+          doc[list] = [...doc[list], pin];
         }, BACKGROUND_CONTEXT);
+        if (list === 'denied')
+          return deliver({
+            path: prepared.dir,
+            message: `The owner denied ${prepared.name}@${prepared.version} (sha256 ${prepared.integrity.slice(0, 12)}), so it isn't loaded, and SLICC doesn't ask again until the package changes.`,
+          });
         for (const problem of await activation(prepared, true)) await deliver(problem);
       };
       for (const prepared of waiting) {
@@ -198,7 +213,7 @@ export async function setupPiExtensions(
               requester: { kind: 'agent', name: 'SLICC', agentId: host.agentId },
               tier: 'user',
               detail: detailOf(prepared),
-              expiresAt: now() + EXTENSION_APPROVAL_MS,
+              expiresAt: NEVER,
             },
             BACKGROUND_CONTEXT
           ));
@@ -208,7 +223,7 @@ export async function setupPiExtensions(
         });
         void host.approvals
           .settled(asked.id, BACKGROUND_CONTEXT)
-          .then((item) => approved(prepared, item))
+          .then((item) => decided(prepared, item))
           .catch(() => undefined);
       }
       for (const problem of problems) void deliver(problem).catch(() => undefined);

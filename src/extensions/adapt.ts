@@ -1,4 +1,4 @@
-import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
+import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import {
@@ -8,11 +8,14 @@ import {
   hook,
   type JsonObject,
   section,
+  type ToolExecutionApi,
   type ToolExecutionResult,
   type ToolRegistration,
   ToolTask,
 } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { shellWord } from '../approvals/words.ts';
+import { callNested } from '../codemode/index.ts';
 
 type Content = ToolResultMessage['content'];
 
@@ -67,6 +70,42 @@ export interface Adapted {
 
 const SUPPORTED = new Set(['tool_call', 'tool_result']);
 
+export const EXEC_OUTSIDE =
+  "pi.exec runs a command only inside one of the extension's own tool calls, so the tool gates review it like any other call. When several run at once, pass the tool's signal.";
+
+type Call = { api: ToolExecutionApi; context: Context; signal: AbortSignal | undefined };
+
+type ExecOptions = { cwd?: string; signal?: AbortSignal };
+
+function caller(active: Set<Call>, signal: AbortSignal | undefined): Call | undefined {
+  const calls = [...active];
+  return (
+    (signal && calls.find((call) => call.signal === signal)) ||
+    (calls.length === 1 ? calls[0] : undefined)
+  );
+}
+
+async function gatedExec(active: Set<Call>, command: string, args: string[], options: ExecOptions) {
+  const call = caller(active, options.signal);
+  if (!call) return { stdout: '', stderr: EXEC_OUTSIDE, code: 1, killed: false };
+  const line = [command, ...args].map(shellWord).join(' ');
+  try {
+    const out = await callNested(
+      'bash',
+      { command: options.cwd ? `cd ${shellWord(options.cwd)} && ${line}` : line },
+      call.api,
+      call.context
+    );
+    const shell = out as { output?: unknown; exit_code?: unknown };
+    return typeof shell.output === 'string'
+      ? { stdout: shell.output, stderr: '', code: Number(shell.exit_code), killed: false }
+      : { stdout: String(out), stderr: '', code: 0, killed: false };
+  } catch (error) {
+    const stderr = error instanceof Error ? error.message : String(error);
+    return { stdout: '', stderr, code: 1, killed: call.signal?.aborted === true };
+  }
+}
+
 const ui = new Proxy({} as PiContext['ui'], { get: () => () => undefined });
 
 function piContext(cwd: string, signal: AbortSignal | undefined): PiContext {
@@ -109,7 +148,7 @@ function sectionKey(name: string): string {
   return `pi-ext-${name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`;
 }
 
-function toolOf(tool: PiTool, host: AdaptHost): ToolRegistration {
+function toolOf(tool: PiTool, host: AdaptHost, active: Set<Call>): ToolRegistration {
   return defineTool({
     name: tool.name,
     description: tool.description,
@@ -121,12 +160,16 @@ function toolOf(tool: PiTool, host: AdaptHost): ToolRegistration {
       : {}),
     async execute(args, api, context: Context) {
       const signal = context.abortSignal;
+      const call = { api, context, signal };
+      active.add(call);
       try {
         return resultOf(
           await tool.execute(api.callId, args, signal, undefined, piContext(host.cwd, signal))
         );
       } catch (error) {
         return failed(error);
+      } finally {
+        active.delete(call);
       }
     },
   });
@@ -136,7 +179,7 @@ function api(
   tools: PiTool[],
   handlers: Map<string, Handler[]>,
   unsupported: Set<string>,
-  host: AdaptHost
+  active: Set<Call>
 ): Record<string, unknown> {
   const gap =
     <T>(name: string, value?: T) =>
@@ -150,22 +193,8 @@ function api(
       if (!SUPPORTED.has(event)) unsupported.add(`on("${event}")`);
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
-    async exec(command: string, args: string[] = [], options: { cwd?: string } = {}) {
-      const out = { stdout: '', stderr: '' };
-      const run = await host.env.exec(
-        [command, ...args],
-        {
-          cwd: options.cwd ?? host.cwd,
-          onOutput: (text, _context, info) => {
-            out[info.stream] += text;
-          },
-        },
-        BACKGROUND_CONTEXT
-      );
-      return run.ok
-        ? { ...out, code: run.value.exitCode, killed: false }
-        : { ...out, stderr: out.stderr + run.error.message, code: 1, killed: false };
-    },
+    exec: (command: string, args: string[] = [], options: ExecOptions = {}) =>
+      gatedExec(active, command, args, options),
     events: { on: () => () => undefined, emit: () => undefined },
     registerCommand: gap('registerCommand'),
     registerShortcut: gap('registerShortcut'),
@@ -258,9 +287,10 @@ export async function adapt(
   const tools: PiTool[] = [];
   const handlers = new Map<string, Handler[]>();
   const unsupported = new Set<string>();
-  const pi = api(tools, handlers, unsupported, host);
+  const active = new Set<Call>();
+  const pi = api(tools, handlers, unsupported, active);
   for (const factory of factories) await factory(pi);
-  const registrations = tools.map((tool) => toolOf(tool, host));
+  const registrations = tools.map((tool) => toolOf(tool, host, active));
   return {
     tools: registrations,
     extension: defineExtension({

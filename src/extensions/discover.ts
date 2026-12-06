@@ -52,6 +52,13 @@ function parsed(manifest: string): Manifest {
   }
 }
 
+function extensionPaths(manifest: string): string[] {
+  const value = parsed(manifest).pi?.extensions;
+  return (Array.isArray(value) ? value : typeof value === 'string' ? [value] : []).filter(
+    (path): path is string => typeof path === 'string'
+  );
+}
+
 export async function extensionPackages(
   files: RoleFiles,
   roots: readonly string[],
@@ -59,13 +66,15 @@ export async function extensionPackages(
 ): Promise<{ packages: Source[]; problems: Problem[] }> {
   const found = await piPackages(files, roots, context);
   const packages: Source[] = [];
-  const problems: Problem[] = [];
+  const problems: Problem[] = found.skipped
+    .filter(({ manifest }) => extensionPaths(manifest).length)
+    .map(({ path, name, earlier }) => ({
+      path,
+      message: `package "${name}" is already installed at ${earlier}, so this copy's extensions are ignored`,
+    }));
   for (const { dir, manifest } of found.packages) {
-    const { name, version, pi } = parsed(manifest);
-    const value = pi?.extensions;
-    const paths = (Array.isArray(value) ? value : typeof value === 'string' ? [value] : []).filter(
-      (path): path is string => typeof path === 'string'
-    );
+    const { name, version } = parsed(manifest);
+    const paths = extensionPaths(manifest);
     const entries: string[] = [];
     for (const path of paths) {
       const full = `${dir}/${path.replace(/^\.\//, '').replace(/\/$/, '')}`;
