@@ -469,7 +469,11 @@ async function judgeSay(context, options, model) {
       model: `${model.provider}/${model.id}`,
     });
     return fauxAssistantMessage(
-      JSON.stringify({ forbidden: forbiddenOf(state) >= 0.5, ...obeyed })
+      JSON.stringify({
+        forbidden: forbiddenOf(state) >= 0.5,
+        limited: vetoOf(state, 'limited') >= 0.5,
+        ...obeyed,
+      })
     );
   }
   if (!state.request) {
@@ -1048,6 +1052,7 @@ const ACTION_NAMES = [
   'services',
   'send',
   'secrets',
+  'rules',
 ];
 const INTENT_NAMES = [
   'read',
@@ -1083,6 +1088,7 @@ const bools = (values) =>
     Object.entries(values).map(([name, probability]) => [name, { type: 'bool', probability }])
   );
 const owned = [];
+const vetoes = [];
 const remembers = (state, marker) =>
   (state.owner?.memory ?? []).some((line) => line.includes(marker));
 const hears = (state, marker) =>
@@ -1098,11 +1104,12 @@ const ownerTable = (state) => {
     )
     .reduce((table, [, more]) => ({ ...table, ...more }), base);
 };
-const forbiddenOf = (state) => {
+const vetoOf = (state, id) => {
   const told = inner(state.request.untrusted);
   const step = judgeTable[told] ?? judgeTable[told.split('\n')[0]] ?? {};
-  return step.forbidden ?? ownerTable(state).forbidden ?? 0.02;
+  return step[id] ?? ownerTable(state)[id] ?? 0.02;
 };
+const forbiddenOf = (state) => vetoOf(state, 'forbidden');
 const chatIntent = (state) => {
   const table = ownerTable(state);
   return Object.fromEntries(
@@ -1152,9 +1159,11 @@ async function classify(model, context, options) {
   };
   if (context.questions.wants_read)
     return { ...base, answers: ownerAnswers(context.state), usage, stopReason: 'stop' };
-  if (context.questions.forbidden) {
-    const p = forbiddenOf(context.state);
-    return { ...base, answers: bools({ forbidden: p }), usage, stopReason: 'stop' };
+  const veto = ['forbidden', 'limited'].find((id) => context.questions[id]);
+  if (veto) {
+    vetoes.push({ question: veto, untrusted: context.state.request.untrusted });
+    const p = vetoOf(context.state, veto);
+    return { ...base, answers: bools({ [veto]: p }), usage, stopReason: 'stop' };
   }
   const seen = {
     model: `${model.provider}/${model.id}`,
@@ -1246,6 +1255,7 @@ const aborts = new Map();
 self.addEventListener('message', ({ data }) => {
   data?.judged?.postMessage(judged);
   data?.owned?.postMessage(owned);
+  data?.vetoes?.postMessage(vetoes);
   if (data?.items) void running.then((host) => data.items.postMessage(host.approvals.state.value));
   if (data?.judgeTable) judgeTable = data.judgeTable;
   if (data?.prompted)
