@@ -1548,7 +1548,10 @@ test("an owner sees a guest's asked notice as waiting for the vault while its te
           .filter((m) => m.role === 'system' && / asked “/.test(m.text))
           .map((m) => m.text);
       await guest.propose({ text: 'Mia says hello', requestId: 'm1' });
-      await until(() => asked()[0]?.startsWith('Mia asked'), 'the asked notice');
+      await until(
+        () => asked()[0] === 'Mia asked “Mia says hello”, awaiting approval',
+        'the asked notice'
+      );
       const first = asked()[0];
       const seen = [];
       const look = () => seen.push(...asked());
@@ -1558,12 +1561,14 @@ test("an owner sees a guest's asked notice as waiting for the vault while its te
       vault.add(dummy);
       vault.publish({ needed: true, version: vault.version });
       await until(
-        () => vault.heldReplies && asked()[0]?.startsWith('waiting for the vault'),
+        () =>
+          vault.heldReplies &&
+          asked()[0] === 'waiting for the vault asked “waiting for the vault”, awaiting approval',
         'the held asked notice'
       );
       const held = asked()[0];
       vault.releaseReplies();
-      await until(() => asked()[0]?.startsWith('Mia asked'), 'the scrubbed asked notice');
+      await until(() => asked()[0] === first, 'the scrubbed asked notice');
       const out = { first, held, shown: asked()[0], seen };
       await guest.close();
       await owner.release();
