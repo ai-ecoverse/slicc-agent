@@ -1398,8 +1398,13 @@ test("a guest's proposals, the asked and delivered copies of their texts and the
       await until(
         () =>
           rows()[1]?.reason?.includes(fresh) &&
-          [local, viewer].every((c) => copies(c).length === 3) &&
-          copies(guest).length === 1,
+          [local, viewer].every(
+            (c) =>
+              copies(c).length === 3 &&
+              copies(c).every((e) => !JSON.stringify(e).includes('waiting for the vault'))
+          ) &&
+          copies(guest).length === 1 &&
+          JSON.stringify(copies(viewer)).includes(said),
         'the shown proposals'
       );
       const before = { rows: rows(), copies: copies(viewer) };
@@ -1519,4 +1524,61 @@ test("a guest's proposal list shows a decision at once while its texts still wai
   assert.ok(['Nope', 'waiting for the vault'].includes(result.decided.reason));
   assert.ok(result.decided.decidedAt > 0);
   assert.deepEqual([result.last.state, result.last.reason], ['rejected', 'Nope']);
+});
+
+test("an owner sees a guest's asked notice as waiting for the vault while its texts are scrubbed, never with an empty name or message", async (t) => {
+  const page = await open(t, [], null);
+  const result = await staged(
+    page,
+    'a masked asked notice',
+    async (dummy) => {
+      const { local, owner, vault, until } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      const seat = { id: 'seat-m', label: 'Mia' };
+      await local.control.guestOpen(
+        { ...seat, agentId: 'cone', expiresAt: null, gates: { messages: 'user', tools: 'user' } },
+        ctx
+      );
+      const guest = await connectGuest(await owner.port({ guest: seat }));
+      const { agent } = createAgentModel(local);
+      await agent.ready();
+      const asked = () =>
+        agent
+          .messages('cone')
+          .filter((m) => m.role === 'system' && / asked “/.test(m.text))
+          .map((m) => m.text);
+      await guest.propose({ text: 'Mia says hello', requestId: 'm1' });
+      await until(() => asked()[0]?.startsWith('Mia asked'), 'the asked notice');
+      const first = asked()[0];
+      const seen = [];
+      const look = () => seen.push(...asked());
+      agent.on('messages', look);
+      agent.on('message', look);
+      vault.holdReplies('Mia');
+      vault.add(dummy);
+      vault.publish({ needed: true, version: vault.version });
+      await until(
+        () => vault.heldReplies && asked()[0]?.startsWith('waiting for the vault'),
+        'the held asked notice'
+      );
+      const held = asked()[0];
+      vault.releaseReplies();
+      await until(() => asked()[0]?.startsWith('Mia asked'), 'the scrubbed asked notice');
+      const out = { first, held, shown: asked()[0], seen };
+      await guest.close();
+      await owner.release();
+      return out;
+    },
+    later('ASKDUMMY', 'UNUSED-ASK-1', 818)
+  );
+  assert.equal(result.first, 'Mia asked “Mia says hello”, awaiting approval');
+  assert.equal(
+    result.held,
+    'waiting for the vault asked “waiting for the vault”, awaiting approval'
+  );
+  assert.equal(result.shown, result.first);
+  assert.ok(
+    result.seen.every((line) => !line.startsWith(' asked') && !line.includes('“”')),
+    JSON.stringify(result.seen)
+  );
 });

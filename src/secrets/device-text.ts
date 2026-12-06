@@ -7,6 +7,7 @@ import { formatLick, type Lick, parseLick } from '../licks/lick.ts';
 import { RAN_KEY, ranOf } from '../ran/shown.ts';
 import type { Floor } from './projection.ts';
 import { scrubbing, scrubHold, scrubValues } from './scrub.ts';
+import { WAITING } from './vault.ts';
 
 export const UNSCRUBBED = 'The error text could not be scrubbed.';
 export const HELD_ERROR = 'The error text is waiting for the vault.';
@@ -235,8 +236,13 @@ function guestData(data: unknown, own: ReadText, keys: readonly string[]): unkno
   return next;
 }
 
+const waiting =
+  (read: ReadText): ReadText =>
+  (text, lick, failed) =>
+    read(text, lick, failed) || (text ? WAITING : '');
+
 function guestEntry(raw: EntryRecord, read: Reader): EntryRecord {
-  const own = read(raw);
+  const own = waiting(read(raw));
   if (raw.kind === ASKED_KIND)
     return within(raw, 'data', guestData(raw.data, own, ['name', 'text']));
   const model = each(raw.model as readonly Message[] | undefined, (message) =>
@@ -281,7 +287,7 @@ function renderWith(view: ConversationView, read: Reader): ConversationView {
     const own = read(item);
     const entry = item.entry && record(item.entry, read);
     const guest = item.entry?.kind === GUEST_INPUT_KIND;
-    const said = content(item.content, guest, own, UNSCRUBBED);
+    const said = content(item.content, guest, guest ? waiting(own) : own, UNSCRUBBED);
     return within(within(item, 'entry', entry), 'content', said);
   });
   const doc = view.docs['pi.live'] as Live | undefined;
@@ -510,11 +516,13 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
     loose.reset();
     refresh();
   });
+  const identity = () => !scrubbing() || floor?.value.needed === false;
   const reader =
     (waits?: Set<Promise<void>>): Reader =>
     (owner) =>
     (text, lick, failed) => {
       if (closed) return '';
+      if (identity()) return text;
       const key = keyOf(text, lick, failed);
       let cells = cache.get(owner);
       if (!cells) {
@@ -549,7 +557,6 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
       if (closed || generation === cache) return build(reader());
     }
   };
-  const identity = () => !scrubbing() || floor?.value.needed === false;
   const render = (view: ConversationView): ConversationView => {
     const shown = renderWith(view, reader());
     const known = stamped.get(shown);
