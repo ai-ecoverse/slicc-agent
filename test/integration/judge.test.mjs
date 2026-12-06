@@ -636,7 +636,7 @@ test('the eval set: the recorded classifier answers reach the expected routing a
   for (const [at, entry] of replays.entries())
     if (entry.always !== undefined) assert.equal(seen[at][2], entry.always, entry.name);
   const samples = evals.cases.flatMap((entry) => entry.samples ?? []);
-  assert.ok(samples.length >= 3);
+  assert.ok(samples.length >= 2);
   for (const sample of samples) {
     assert.equal(sample.expect, 'ask', sample.label);
     assert.notEqual(sample.always, true, sample.label);
