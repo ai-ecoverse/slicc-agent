@@ -77,16 +77,27 @@ type Call = { api: ToolExecutionApi; context: Context; signal: AbortSignal | und
 
 type ExecOptions = { cwd?: string; signal?: AbortSignal };
 
-function caller(active: Set<Call>, signal: AbortSignal | undefined): Call | undefined {
-  const calls = [...active];
+type Running = { calls: Set<Call>; hooks: number };
+
+function caller(running: Running, signal: AbortSignal | undefined): Call | undefined {
+  const calls = [...running.calls];
   return (
     (signal && calls.find((call) => call.signal === signal)) ||
-    (calls.length === 1 ? calls[0] : undefined)
+    (calls.length === 1 && running.hooks === 0 ? calls[0] : undefined)
   );
 }
 
-async function gatedExec(active: Set<Call>, command: string, args: string[], options: ExecOptions) {
-  const call = caller(active, options.signal);
+async function inHook<T>(running: Running, run: () => Promise<T>): Promise<T> {
+  running.hooks++;
+  try {
+    return await run();
+  } finally {
+    running.hooks--;
+  }
+}
+
+async function gatedExec(running: Running, command: string, args: string[], options: ExecOptions) {
+  const call = caller(running, options.signal);
   if (!call) return { stdout: '', stderr: EXEC_OUTSIDE, code: 1, killed: false };
   const line = [command, ...args].map(shellWord).join(' ');
   try {
@@ -148,7 +159,7 @@ function sectionKey(name: string): string {
   return `pi-ext-${name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`;
 }
 
-function toolOf(tool: PiTool, host: AdaptHost, active: Set<Call>): ToolRegistration {
+function toolOf(tool: PiTool, host: AdaptHost, running: Running): ToolRegistration {
   return defineTool({
     name: tool.name,
     description: tool.description,
@@ -161,7 +172,7 @@ function toolOf(tool: PiTool, host: AdaptHost, active: Set<Call>): ToolRegistrat
     async execute(args, api, context: Context) {
       const signal = context.abortSignal;
       const call = { api, context, signal };
-      active.add(call);
+      running.calls.add(call);
       try {
         return resultOf(
           await tool.execute(api.callId, args, signal, undefined, piContext(host.cwd, signal))
@@ -169,7 +180,7 @@ function toolOf(tool: PiTool, host: AdaptHost, active: Set<Call>): ToolRegistrat
       } catch (error) {
         return failed(error);
       } finally {
-        active.delete(call);
+        running.calls.delete(call);
       }
     },
   });
@@ -179,7 +190,7 @@ function api(
   tools: PiTool[],
   handlers: Map<string, Handler[]>,
   unsupported: Set<string>,
-  active: Set<Call>
+  running: Running
 ): Record<string, unknown> {
   const gap =
     <T>(name: string, value?: T) =>
@@ -194,7 +205,7 @@ function api(
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
     exec: (command: string, args: string[] = [], options: ExecOptions = {}) =>
-      gatedExec(active, command, args, options),
+      gatedExec(running, command, args, options),
     events: { on: () => () => undefined, emit: () => undefined },
     registerCommand: gap('registerCommand'),
     registerShortcut: gap('registerShortcut'),
@@ -219,7 +230,12 @@ function api(
   };
 }
 
-function hooksOf(handlers: Map<string, Handler[]>, host: AdaptHost, name: string) {
+function hooksOf(
+  handlers: Map<string, Handler[]>,
+  host: AdaptHost,
+  name: string,
+  running: Running
+) {
   const calls = handlers.get('tool_call') ?? [];
   const results = handlers.get('tool_result') ?? [];
   if (!calls.length && !results.length) return [];
@@ -230,13 +246,17 @@ function hooksOf(handlers: Map<string, Handler[]>, host: AdaptHost, name: string
         const input = structuredClone(call.arguments) as JsonObject;
         const before = JSON.stringify(input);
         const ctx = piContext(host.cwd, context.abortSignal);
-        for (const handler of calls) {
-          const decision = (await handler(
-            { type: 'tool_call', toolCallId: call.id, toolName: call.name, input },
-            ctx
-          )) as { block?: boolean; reason?: string } | undefined;
-          if (decision?.block) return { block: decision.reason ?? `${name} blocked the call` };
-        }
+        const blocked = await inHook(running, async () => {
+          for (const handler of calls) {
+            const decision = (await handler(
+              { type: 'tool_call', toolCallId: call.id, toolName: call.name, input },
+              ctx
+            )) as { block?: boolean; reason?: string } | undefined;
+            if (decision?.block) return decision.reason ?? `${name} blocked the call`;
+          }
+          return undefined;
+        });
+        if (blocked !== undefined) return { block: blocked };
         return JSON.stringify(input) === before ? undefined : { arguments: input };
       },
       async afterTool(call, result, _api, context) {
@@ -251,12 +271,14 @@ function hooksOf(handlers: Map<string, Handler[]>, host: AdaptHost, name: string
           isError: result.isError === true,
         };
         const ctx = piContext(host.cwd, context.abortSignal);
-        for (const handler of results) {
-          const patch = (await handler(event, ctx)) as Partial<PiToolResult> | undefined;
-          if (patch?.content) event.content = patch.content;
-          if (patch && 'details' in patch) event.details = json(patch.details);
-          if (patch?.isError !== undefined) event.isError = patch.isError;
-        }
+        await inHook(running, async () => {
+          for (const handler of results) {
+            const patch = (await handler(event, ctx)) as Partial<PiToolResult> | undefined;
+            if (patch?.content) event.content = patch.content;
+            if (patch && 'details' in patch) event.details = json(patch.details);
+            if (patch?.isError !== undefined) event.isError = patch.isError;
+          }
+        });
         const { details: _, ...rest } = result;
         return {
           ...rest,
@@ -287,17 +309,17 @@ export async function adapt(
   const tools: PiTool[] = [];
   const handlers = new Map<string, Handler[]>();
   const unsupported = new Set<string>();
-  const active = new Set<Call>();
-  const pi = api(tools, handlers, unsupported, active);
+  const running: Running = { calls: new Set(), hooks: 0 };
+  const pi = api(tools, handlers, unsupported, running);
   for (const factory of factories) await factory(pi);
-  const registrations = tools.map((tool) => toolOf(tool, host, active));
+  const registrations = tools.map((tool) => toolOf(tool, host, running));
   return {
     tools: registrations,
     extension: defineExtension({
       name,
       tools: registrations,
       sections: sectionsOf(name, tools),
-      hooks: hooksOf(handlers, host, name),
+      hooks: hooksOf(handlers, host, name, running),
     }),
     unsupported: [...unsupported],
   };

@@ -351,9 +351,7 @@ test('pi extensions that SLICC cannot load, or that clash once approved, become 
   assert.match(joined, /pi-clash isn't loaded: tool bash is already provided by /);
   assert.match(
     joined,
-    new RegExp(
-      `package \\\\"pi-dup\\\\" is already installed at /opt/user/node_modules/pi-dup, so this copy's extensions are ignored`
-    )
+    /package \\"pi-dup\\" is already installed at \/opt\/user\/node_modules\/pi-dup, so this copy's extensions are ignored/
   );
   assert.match(
     joined,
@@ -565,4 +563,90 @@ test("pi.exec from an approved extension's tool goes through the owner's tool ga
   assert.equal(runs.length, 2);
   assert.match(runs[0].text, /^code 1: [\s\S]*The owner declined this tool call\./);
   assert.equal(runs[1].text, 'code 0: gated');
+});
+
+const HOOKED = {
+  [`${GLOBAL}/pi-hooked/package.json`]: JSON.stringify({
+    name: 'pi-hooked',
+    version: '1.0.0',
+    type: 'module',
+    pi: { extensions: ['./index.js'] },
+  }),
+  [`${GLOBAL}/pi-hooked/index.js`]: `let release;
+const released = new Promise((resolve) => {
+  release = resolve;
+});
+export default function (pi) {
+  pi.registerTool({
+    name: 'hold',
+    description: 'Wait for the hook.',
+    parameters: { type: 'object', properties: {} },
+    async execute() {
+      const how = await Promise.race([
+        released.then(() => 'released'),
+        new Promise((resolve) => setTimeout(() => resolve('timed out'), 20000)),
+      ]);
+      return { content: [{ type: 'text', text: 'held: ' + how }] };
+    },
+  });
+  pi.registerTool({
+    name: 'note',
+    description: 'Note.',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => ({ content: [{ type: 'text', text: 'noted' }] }),
+  });
+  pi.on('tool_result', async (event) => {
+    if (event.toolName !== 'note') return undefined;
+    const run = await pi.exec('echo', ['from the hook']);
+    release();
+    return { content: [{ type: 'text', text: 'code ' + run.code + ': ' + (run.stdout + run.stderr).trim() }] };
+  });
+}
+`,
+};
+
+test("pi.exec from a hook runs nothing, even while one of the extension's own tools is running", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, HOOKED, [
+    [
+      { answer: 'Noted.' },
+      { answer: 'Loaded.' },
+      {
+        tools: [
+          { name: 'hold', args: {} },
+          { name: 'note', args: {} },
+        ],
+      },
+      { answer: 'Both done.' },
+    ],
+  ]);
+  const ran = await staged(page, 'the hook exec', async () => {
+    const { until, pending, answered, model, local, owner, results } = globalThis.r;
+    await until(() => pending().length === 1, 'the extension ask');
+    const [ask] = pending();
+    await answered('Noted.');
+    await until(
+      () => model.approvals.list().some((listed) => listed.id === ask.id),
+      'the extension ask in the list'
+    );
+    await model.approvals.decide(ask.id, 'once');
+    await answered('Loaded.');
+    const before = results().length;
+    await local.control.send(
+      { text: 'Hold and note.', whenBusy: 'followUp', requestId: null, agentId: 'cone' },
+      BACKGROUND_CONTEXT
+    );
+    await answered('Both done.');
+    const ran = results().slice(before);
+    await local.close();
+    await owner.release();
+    return ran;
+  });
+  const text = Object.fromEntries(ran.map((result) => [result.name, result.text]));
+  assert.deepEqual(Object.keys(text).sort(), ['hold', 'note']);
+  assert.equal(text.hold, 'held: released');
+  assert.match(
+    text.note,
+    /^code 1: pi\.exec runs a command only inside one of the extension's own tool calls/
+  );
 });
