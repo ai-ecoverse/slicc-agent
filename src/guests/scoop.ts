@@ -8,7 +8,9 @@ import {
   defineTask,
   defineTool,
   type Extension,
+  GenerationTask,
   type Harness,
+  hook,
   LiveDoc,
   type NextTaskState,
   type TaskRuntime,
@@ -16,10 +18,18 @@ import {
 import { lit, obj, str, union } from '@earendil-works/pi-schema';
 import { type AgentsState, live, type ScoopRecord } from '../agents.ts';
 import type { Approval, Approvals, ApprovalsState } from '../approvals/index.ts';
-import { judgeState, type OwnerIntent, RENDERING, unreadOf } from '../approvals/judge.ts';
+import {
+  judgeState,
+  type OwnerIntent,
+  RENDERING,
+  unreadOf,
+  wholeInput,
+} from '../approvals/judge.ts';
 import { longReason } from '../approvals/readable.ts';
 import { ApprovalsDoc, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
+import { scrubValuesExact } from '../secrets/scrub.ts';
+import { markStrict } from '../secrets/strict.ts';
 import { taintsOf } from './guard.ts';
 import { GuestsDoc, seatIn } from './seats.ts';
 
@@ -27,6 +37,7 @@ export const SCOOP_DECIDE = 'approval_decide';
 export const SCOOP_APPROVALS = 'slicc-scoop-approvals';
 export const SCOOP_REVIEW_TASK = 'slicc.scoop-approval';
 export const SCOOP_REQUEST = 'scoop-approval:';
+const UNSHOWN = "The review request couldn't be shown to the scoop whole, so it wasn't sent.";
 
 export type ScoopReview = { approval: string; scoop: string; name: string; rendering?: number };
 
@@ -118,16 +129,17 @@ const INSTRUCTIONS = (name: string) =>
 
 const NO_OWNER: OwnerIntent = { policy: '', messages: [], memory: [] };
 
-export function reviewPrompt(
+export async function reviewPrompt(
   item: Approval,
   name: string,
   seat: { id: string; label: string; gates: object } | null,
   intent: OwnerIntent | null,
   nonce: string
-): string {
+): Promise<string | null> {
   const state = judgeState(item, intent ?? NO_OWNER, nonce);
   const shown = { ...state, seat, ...(intent ? {} : { owner: null }) };
-  return `${INSTRUCTIONS(name)}\n\n${JSON.stringify(shown, null, 2)}`;
+  const parts = [INSTRUCTIONS(name), JSON.stringify(shown, null, 2)];
+  return (await wholeInput(parts, state.request.untrusted))?.join('\n\n') ?? null;
 }
 
 type Input = ScoopReview;
@@ -223,14 +235,21 @@ async function wait(
     await host.approvals.decide(input.approval, 'deny', refusal, 'host', BACKGROUND_CONTEXT);
     return unroute(runtime, input.approval, context);
   }
-  const handle = item && (await runtime.conversation(child as ConversationId, context));
-  if (item && handle) {
+  const content = item && (await promptOf(item, input, runtime, host));
+  if (item && content === null) {
+    await host.approvals.decide(
+      input.approval,
+      'deny',
+      REASONS.unreadable,
+      'host',
+      BACKGROUND_CONTEXT
+    );
+    return unroute(runtime, input.approval, context);
+  }
+  const handle = content && (await runtime.conversation(child as ConversationId, context));
+  if (content && handle) {
     const submission = await handle.submit(
-      {
-        type: 'input',
-        content: await promptOf(item, input, runtime, host),
-        requestId: `${SCOOP_REQUEST}${input.approval}`,
-      },
+      { type: 'input', content, requestId: `${SCOOP_REQUEST}${input.approval}` },
       context
     );
     const { context: using, cancel } = withCancel(context);
@@ -354,20 +373,43 @@ export function scoopReviews(): ScoopReviews {
       });
     },
   });
-  const deny = (host: ScoopReviewHost, item: Approval, reason: string) =>
-    host.approvals
-      .decide(item.id, 'deny', reason, 'host', BACKGROUND_CONTEXT)
-      .then(() => undefined);
+  const deny = (host: ScoopReviewHost, id: string, reason: string) =>
+    host.approvals.decide(id, 'deny', reason, 'host', BACKGROUND_CONTEXT).then(() => undefined);
   return {
-    extension: defineExtension({ name: SCOOP_APPROVALS, tools: [tool], tasks: [task] }),
+    extension: defineExtension({
+      name: SCOOP_APPROVALS,
+      tools: [tool],
+      tasks: [task],
+      hooks: [
+        hook(GenerationTask, {
+          async beforeProviderRequest(request, api, context) {
+            const review = await api.snapshot(ScoopReviewDoc, api.conversationId, context);
+            if (!review?.approval) return undefined;
+            const signal = context.abortSignal;
+            const checked = await scrubValuesExact(request.payload, {
+              keys: true,
+              ...(signal ? { signal } : {}),
+            }).catch(() => null);
+            if (!checked?.exact) {
+              await deny(await lookup(), review.approval, REASONS.unreadable).catch(
+                () => undefined
+              );
+              throw new Error(UNSHOWN);
+            }
+            await markStrict(checked.value);
+            return { payload: checked.value };
+          },
+        }),
+      ],
+    }),
     async route(item) {
       const host = await lookup();
       const reviewer = reviewerOf(host.agents.state(), item.agentId, item.tier);
-      if (!reviewer) return deny(host, item, REASONS.noScoop);
-      if (!live(reviewer.record)) return deny(host, item, REASONS.scoopStopped);
-      if (askedOf(item, reviewer)) return deny(host, item, REASONS.scoopAsked);
+      if (!reviewer) return deny(host, item.id, REASONS.noScoop);
+      if (!live(reviewer.record)) return deny(host, item.id, REASONS.scoopStopped);
+      if (askedOf(item, reviewer)) return deny(host, item.id, REASONS.scoopAsked);
       const unread = unreadReason(item);
-      if (unread) return deny(host, item, unread);
+      if (unread) return deny(host, item.id, unread);
       const assigned = await host.approvals.assign(item.id, reviewer.id, BACKGROUND_CONTEXT);
       if (assigned?.reviewer !== reviewer.id) return;
       await host.harness.commit(async (tx) => {

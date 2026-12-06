@@ -5,6 +5,7 @@ import {
 } from '@earendil-works/chord/context';
 import { type HeaderList, headerList } from '../net.ts';
 import { KEY_COLLISION, scrubHold, scrubTexts, scrubValues } from './scrub.ts';
+import { anyStrict, refuseStrict, strictKeys } from './strict.ts';
 import { type RefreshTarget, type Vault, VaultRefusal } from './vault.ts';
 import type { ErrorCode, OAuthConfig, OutgoingRequest } from './vault-types.ts';
 
@@ -208,6 +209,16 @@ export const WIDE =
 export const UNSCRUBBABLE = "A keyless model request couldn't be scrubbed, so it wasn't sent";
 export const UNSCRUBBED = "A keyless model request didn't go through the scrub, so it wasn't sent";
 export const REDIRECTED = "A keyless model request was redirected, so it wasn't followed";
+export const STRICT_HIT =
+  "A request the judge read was changed by the scrub on its way out, so it wasn't sent";
+
+async function strictRequest(request: Request): Promise<string[]> {
+  if (!anyStrict() || BODYLESS.has(request.method) || !request.body) return [];
+  return strictKeys(await request.clone().text());
+}
+
+const outgoingText = (body: OutgoingRequest['body']) =>
+  body === undefined ? '' : typeof body === 'string' ? body : new TextDecoder().decode(body);
 export const KEYLESS_KEY = 'local';
 
 type Send = (request: Request) => Promise<Response>;
@@ -309,6 +320,11 @@ async function scrubbed(
       signal
     );
     if (shown.some((text, index) => text !== head[index])) return refused('EACCES', HEAD_HIT);
+    const strict = parsed.raw === undefined ? [] : await strictKeys(parsed.raw);
+    if (strict.length && JSON.stringify(values) !== JSON.stringify(parsed.body)) {
+      refuseStrict(strict);
+      return refused('EINVAL', STRICT_HIT);
+    }
     const body = parsed.raw === undefined ? undefined : JSON.stringify(values);
     const sent = body === undefined ? [...head] : [...head, body];
     const left = await until(scrubTexts(sent, { signal }), signal);
@@ -370,9 +386,17 @@ export function vaultFetch(
   ) => {
     const target: RefreshTarget | undefined = provider === null ? undefined : { provider };
     const rejected = provider === null ? undefined : rejecting(provider);
+    const strict = await strictRequest(request);
     const response = await through(
       {
-        prepare: (outgoing) => vault.model(provider ?? undefined, outgoing),
+        prepare: async (outgoing) => {
+          const ready = await vault.model(provider ?? undefined, outgoing);
+          if (strict.length && outgoingText(ready.body) !== outgoingText(outgoing.body)) {
+            refuseStrict(strict);
+            throw new VaultRefusal('EINVAL', STRICT_HIT);
+          }
+          return ready;
+        },
         ...(target ? { refresh: () => vault.refresh(target) } : {}),
       },
       inner,

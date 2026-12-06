@@ -18,7 +18,7 @@ import {
   type SudoReplay,
   type SudoStdin,
 } from './record.ts';
-import { commandOf, rootOnlyOf, shownWords } from './words.ts';
+import { commandOf, rootOnlyOf, shownWords, shownWordsExact } from './words.ts';
 
 export type SudoAnswer = 'once' | 'always' | 'deny';
 
@@ -251,7 +251,10 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
       if (!request) return { id: null, error: 'This is not a sudo request.' };
       const { requester, agentId } = sudoRequester(request, agents(), where);
       const signal = context.abortSignal;
-      const shown = await awaitWithContext(shownWords(request, signal ? { signal } : {}), context);
+      const { value: shown, exact } = await awaitWithContext(
+        shownWordsExact(request, signal ? { signal } : {}),
+        context
+      );
       signal?.throwIfAborted();
       const detail = sudoDetail(shown);
       const item = await approvals.request(
@@ -263,6 +266,7 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
           always: request.always !== false && !validating(request),
           expiresAt: request.expiresAt,
           detail,
+          ...(exact ? {} : { cut: true }),
           replay: sudoReplay(request),
         },
         context

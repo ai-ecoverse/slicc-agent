@@ -220,6 +220,10 @@ self.addEventListener('message', ({ data }) => {
   if (data?.vaultHoldReplies) self.fakeVault?.holdReplies(data.vaultHoldReplies);
   if (data?.vaultReleaseReplies) self.fakeVault?.releaseReplies();
   if (data?.vaultFail) self.fakeVault?.fail(data.vaultFail.op, data.vaultFail.code);
+  if (data?.vaultTamper) {
+    self.fakeVault?.tamper(data.vaultTamper.match, data.vaultTamper.into);
+    data.tampered?.postMessage(true);
+  }
   data?.vaultHeld?.postMessage(self.fakeVault?.heldReplies ?? 0);
   data?.deviced?.postMessage({ polls: device.polls, issued: device.issued });
   data?.logged?.postMessage([...logged]);

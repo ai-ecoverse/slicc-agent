@@ -6,8 +6,7 @@ export const TOO_LONG = 'the request is too long for the judge to read whole';
 export const TOO_LONG_COMMAND = 'the command is too long for the judge to read whole';
 export const UNREADABLE = "the call's arguments can't be read for the judge";
 export const NOT_SHOWN = "the request couldn't be shown to the judge whole";
-const CUT = '[redacted:';
-export const RENDERING = 1;
+export const RENDERING = 2;
 
 type Readable = Approval | ApprovalDraft;
 
@@ -43,19 +42,28 @@ export function untrustedOf(item: Readable): string {
 }
 
 export function unreadOf(item: Readable): string | undefined {
+  if (item.cut) return NOT_SHOWN;
   if (
     (item.kind === 'guest-tool' || item.kind === 'owner-tool') &&
     !argumentsOf(item.detail.arguments)
   )
     return UNREADABLE;
   if (item.kind === 'capture' && item.detail.clipped) return TOO_LONG;
-  const text = untrustedOf(item);
-  if (text.includes(CUT)) return NOT_SHOWN;
-  if (text.length <= UNTRUSTED_LIMIT) return undefined;
+  if (untrustedOf(item).length <= UNTRUSTED_LIMIT) return undefined;
   return item.kind === 'sudo' ? TOO_LONG_COMMAND : TOO_LONG;
 }
 
 export const readWhole = (item: Readable): boolean => unreadOf(item) === undefined;
+
+export function fenceKept(before: unknown, after: unknown): boolean {
+  if (typeof before !== 'string' || typeof after !== 'string') return false;
+  const open = before.slice(0, before.indexOf('\n'));
+  const close = `</${open.slice(1)}`;
+  if (!/^<untrusted-\w+>$/.test(open) || !before.endsWith(`\n${close}`)) return false;
+  if (!after.startsWith(`${open}\n`) || !after.endsWith(`\n${close}`)) return false;
+  const inner = after.slice(open.length + 1, after.length - close.length - 1);
+  return inner.length <= UNTRUSTED_LIMIT && !inner.includes(open.slice(1, -1));
+}
 
 export const longReason = (unread: string): boolean =>
   unread === TOO_LONG || unread === TOO_LONG_COMMAND;

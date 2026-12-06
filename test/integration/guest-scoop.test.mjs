@@ -13,12 +13,12 @@ const answer = (text) => ({ answer: text });
 const hold = { hold: true };
 const refused = (reason) => `<harness>\n[error] Tool call blocked: ${reason}\n</harness>`;
 
-async function boot(page, { steps, ttl = null, models = [] }) {
+async function boot(page, { steps, ttl = null, models = [], records = [] }) {
   await page.goto('/');
   await staged(
     page,
     'the guest-scoop agent',
-    async ({ steps, ttl, models }) => {
+    async ({ steps, ttl, models, records }) => {
       const { bootKernel } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const kernel = await bootKernel();
@@ -26,6 +26,7 @@ async function boot(page, { steps, ttl = null, models = [] }) {
       const url = `/dist-test/main-worker.js?${new URLSearchParams([
         ...(ttl ? [['ttl', String(ttl)]] : []),
         ...models.map((id) => ['model', id]),
+        ...records.map((record) => ['record', JSON.stringify(record)]),
         ...steps.map((step) => ['step', JSON.stringify(step)]),
       ])}`;
       const owner = await startTracked({
@@ -124,7 +125,7 @@ async function boot(page, { steps, ttl = null, models = [] }) {
         });
       globalThis.r = r;
     },
-    { steps, ttl, models }
+    { steps, ttl, models, records }
   );
 }
 
@@ -459,6 +460,53 @@ test('a guest message or tool call too long for a scoop to read whole is denied 
       'A guest started this run, and the request is too long for the scoop helper to read whole.'
     ),
   ]);
+  assert.equal(seen.reviews, 0);
+});
+
+test('a scoop review whose prompt the vault would change past a whole sealed value, here the owner’s policy holding an encoded one, is denied as unreadable without asking the scoop', async (t) => {
+  const page = await chrome.page(t);
+  const value = 'Zx9kLmQwR4tPv8Yb';
+  await boot(page, {
+    steps: [decide('approve', 'A greeting.'), answer('Hello, Anna.')],
+    records: [
+      { kind: 'mcp', name: 'DOCS_KEY', server: 'docs', placeholder: 'fnox_proxy_docs', value },
+    ],
+  });
+  const seen = await staged(
+    page,
+    'a scoop prompt the vault would change',
+    async (encoded) => {
+      const { until, open, scoop, mint, join, send, settled, proposals, requests } = globalThis.r;
+      await open();
+      await scoop();
+      let dir = await navigator.storage.getDirectory();
+      for (const part of ['etc', 'slicc']) dir = await dir.getDirectoryHandle(part);
+      const file = await dir.getFileHandle('APPROVALS.md');
+      const base = (await (await file.getFile()).text()).trimEnd();
+      const writable = await file.createWritable();
+      await writable.write(`${base}\nThe docs token is ${encoded}.\n`);
+      await writable.close();
+      const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      await send(guest, 'Hello there.');
+      await until(() => proposals(guest).at(-1)?.state === 'rejected', 'the denied message');
+      const text = (message) =>
+        [message?.content ?? []]
+          .flat()
+          .map((block) => (typeof block === 'string' ? block : (block.text ?? '')))
+          .join('');
+      const reviews = (await requests()).filter((request) =>
+        text(request.messages.at(-1)).startsWith('You are the scoop')
+      ).length;
+      const out = { items: await settled(1), reviews };
+      await guest.close();
+      return out;
+    },
+    btoa(value)
+  );
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-message', 'rejected', 'host', 'unreadable']]
+  );
   assert.equal(seen.reviews, 0);
 });
 

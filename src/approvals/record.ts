@@ -135,6 +135,7 @@ type Base = {
   verdict?: ApprovalVerdict;
   judging?: boolean;
   verdictError?: string;
+  cut?: boolean;
   always: boolean;
   createdAt: number;
   expiresAt: number;
@@ -163,6 +164,7 @@ type DraftOf<T extends Approval> = Pick<T, 'kind' | 'detail' | 'agentId' | 'requ
   seat?: string;
   tier: string;
   always?: boolean;
+  cut?: boolean;
   expiresAt?: number;
 };
 
@@ -173,7 +175,7 @@ export type ApprovalDraft =
   | (DraftOf<SudoApproval> & { replay?: SudoReplay })
   | DraftOf<CaptureApproval>;
 
-export type ApprovalsState = { items: Approval[] };
+export type ApprovalsState = { items: Approval[]; evidence?: number };
 
 export const ApprovalsDoc = defineDoc<ApprovalsState>({
   kind: 'slicc.approvals',

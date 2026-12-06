@@ -59,10 +59,14 @@ export async function scrubExact(
   const { texts: value, hits } = scrub.report
     ? await scrub.report(texts, options)
     : { texts: await scrub.texts(texts, options) };
-  const exact = hits
-    ? hits.every((hit) => hit.form === 'raw')
-    : value.every((text, at) => text === texts[at]);
-  return { value, exact };
+  const complete =
+    Array.isArray(value) &&
+    value.length === texts.length &&
+    value.every((text) => typeof text === 'string');
+  if (!complete) throw new Error(INCOMPLETE);
+  const changed = value.some((text, at) => text !== texts[at]);
+  const whole = (hits ?? []).every((hit) => hit.form === 'raw');
+  return { value, exact: whole && (!changed || (hits?.length ?? 0) > 0) };
 }
 
 export interface ScrubHold {
@@ -89,6 +93,8 @@ export async function retryWhenReady<T>(work: () => Promise<T>, signal: AbortSig
 }
 
 export const KEY_COLLISION = 'two keys scrub to the same name';
+
+const INCOMPLETE = 'The vault returned an incomplete text display.';
 
 function strings(value: unknown, found: string[], keys: boolean): void {
   if (typeof value === 'string') found.push(value);
@@ -131,26 +137,30 @@ export async function scrubBatch<T>(
   });
   const texts = await scrubTexts(input, options);
   if (texts.length !== input.length || input.some((_, at) => typeof texts[at] !== 'string'))
-    throw new Error('The vault returned an incomplete text display.');
+    throw new Error(INCOMPLETE);
   return finish();
+}
+
+export async function scrubBatchExact<T>(
+  plan: (collect: Collect) => () => T,
+  options?: ScrubOptions
+): Promise<Exact<T>> {
+  const input: string[] = [];
+  const finish = plan((value, keys = false) => {
+    const next = input.length;
+    strings(value, input, keys);
+    return () => rebuilt(value, { texts, next, keys }) as typeof value;
+  });
+  const { value: texts, exact } = await scrubExact(input, options);
+  return { value: finish(), exact };
 }
 
 export async function scrubValuesExact<T>(
   value: T,
   options: ValuesOptions = {}
 ): Promise<Exact<T>> {
-  const { keys = false, ...given } = options;
-  const input: string[] = [];
-  strings(value, input, keys);
-  const scrubbed = await scrubExact(input, given);
-  try {
-    return {
-      value: rebuilt(value, { texts: scrubbed.value, next: 0, keys }) as T,
-      exact: scrubbed.exact,
-    };
-  } catch {
-    return { value, exact: false };
-  }
+  const { keys, ...given } = options;
+  return scrubBatchExact((collect) => collect(value, keys), given);
 }
 
 export function scrubValues<T>(value: T, options: ValuesOptions = {}): Promise<T> {

@@ -15,6 +15,7 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import type { Conversation, ModelRef } from '@earendil-works/pi-durable';
 import { redactSecrets } from '../memory/format.ts';
 import { scrubExact, scrubValuesExact } from '../secrets/scrub.ts';
+import { strictAsk } from '../secrets/strict.ts';
 import { completeText } from '../titles/generate.ts';
 import { spend } from '../titles/labels.ts';
 import {
@@ -27,6 +28,7 @@ import {
   reaches,
 } from './aligned.ts';
 import {
+  fenceKept,
   NOT_SHOWN,
   RENDERING,
   readWhole,
@@ -45,7 +47,7 @@ import {
   type CaptureDetail,
   vetoed,
 } from './record.ts';
-import { commandOf, shownWords } from './words.ts';
+import { commandOf, shownWordsExact } from './words.ts';
 
 export { JUDGE_KIND };
 export const JUDGE_MODEL: ModelRef = { provider: 'adobe', modelId: 'clef' };
@@ -81,11 +83,13 @@ const rendered = (item: Approval, signal: AbortSignal): Promise<Approval | null>
 
 export async function freshSudo(item: SudoItem, signal?: AbortSignal): Promise<SudoItem | null> {
   if (!item.replay) return item;
-  const shown = await shownWords(item.replay, signal ? { signal } : {}).catch(() => null);
-  if (!shown) return null;
+  const exact = await shownWordsExact(item.replay, signal ? { signal } : {}).catch(() => null);
+  if (!exact) return null;
+  const { value: shown } = exact;
   const { target, cwd, rootOnly } = shown;
   return {
     ...item,
+    ...(exact.exact ? {} : { cut: true }),
     detail: {
       ...item.detail,
       command: commandOf(shown),
@@ -329,20 +333,28 @@ export function captureAsks(detail: CaptureDetail): string {
   return `${made}${length}${audioOf(detail)}`;
 }
 
+const toldOf = (state: unknown): unknown =>
+  (state as { request?: { untrusted?: unknown } } | null)?.request?.untrusted;
+
+export async function wholeInput(parts: string[], told: unknown): Promise<string[] | null> {
+  const scrubbed = await scrubExact(parts).catch(() => null);
+  if (!scrubbed?.exact) return null;
+  if (told === undefined) return scrubbed.value;
+  try {
+    return fenceKept(told, toldOf(JSON.parse(scrubbed.value.at(-1) as string)))
+      ? scrubbed.value
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function chatInput(state: JsonObject): Promise<string | null> {
   const redacted = redactSecrets(JSON.stringify(state, null, 2)).text;
-  const told = (state.request as { untrusted?: unknown } | undefined)?.untrusted;
-  const exactly = async () => {
-    const scrubbed = await scrubExact([redacted]).catch(() => null);
-    return scrubbed?.exact ? (scrubbed.value[0] as string) : null;
-  };
-  if (typeof told !== 'string') return exactly();
-  if (!redacted.includes(JSON.stringify(told))) return null;
-  const open = told.slice(0, told.indexOf('\n'));
-  const close = `</${open.slice(1)}`;
-  if (!/^<untrusted-\w+>$/.test(open) || !told.endsWith(`\n${close}`)) return null;
-  const input = await exactly();
-  return input?.includes(open) && input.includes(close) ? input : null;
+  const told = toldOf(state);
+  if (told !== undefined && (typeof told !== 'string' || !redacted.includes(JSON.stringify(told))))
+    return null;
+  return (await wholeInput([redacted], told))?.[0] ?? null;
 }
 
 export type CaptureFacts = {
@@ -833,13 +845,19 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
       { keys: true, signal: clock.signal }
     ).catch(() => null);
     if (!checked?.exact) return { error: NOT_SHOWN };
+    const told = toldOf(state);
+    if (told !== undefined && !fenceKept(told, toldOf(checked.value.state)))
+      return { error: NOT_SHOWN };
+    const strictly = strictAsk();
     const result = await options.models
       .classify(classifier, checked.value, {
         timeoutMs: options.timeoutMs ?? JUDGE_TIMEOUT,
         maxRetries: 1,
         signal: clock.signal,
+        onPayload: strictly.onPayload,
       })
       .catch((error: unknown) => ({ error: messageOf(error) }));
+    if (strictly.refused()) return { error: NOT_SHOWN };
     if ('error' in result) return { error: result.error };
     await charge(item, result);
     const cost = result.usage?.cost.total ?? null;
@@ -857,9 +875,12 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
   ): Promise<Classified> => {
     const input = await chatInput(state);
     if (input === null) return { error: NOT_SHOWN };
+    const strictly = strictAsk();
     const asked = await completeText(options.models, chat, `${prompt}\n\n${input}`, JUDGE_TOKENS, {
       signal: clock.signal,
+      onPayload: strictly.onPayload,
     }).catch(() => undefined);
+    if (strictly.refused()) return { error: NOT_SHOWN };
     if (asked) await charge(item, asked.answer);
     if (!asked || clock.signal.aborted) return { error: "the judge didn't answer" };
     const cost = asked.answer.usage?.cost.total ?? null;

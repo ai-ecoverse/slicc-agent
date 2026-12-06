@@ -1,4 +1,10 @@
-import { type Collect, type ScrubOptions, scrubBatch } from '../secrets/scrub.ts';
+import {
+  type Collect,
+  type Exact,
+  type ScrubOptions,
+  scrubBatch,
+  scrubBatchExact,
+} from '../secrets/scrub.ts';
 
 const SAFE = /^[\w@%+=:,./-]+$/;
 
@@ -27,6 +33,13 @@ type Shown = Words & { rootOnly?: unknown };
 
 export function shownWords<T extends Shown>(request: T, options?: ScrubOptions): Promise<T> {
   return scrubBatch((collect) => wordReader(collect, request), options);
+}
+
+export function shownWordsExact<T extends Shown>(
+  request: T,
+  options?: ScrubOptions
+): Promise<Exact<T>> {
+  return scrubBatchExact((collect) => wordReader(collect, request), options);
 }
 
 export function wordReader<T extends Shown>(collect: Collect, request: T): () => T {

@@ -83,6 +83,18 @@ async function boot(page, { query = '', files = {}, users = false } = {}) {
           port1.onmessage = () => resolve();
           worker.postMessage({ seal: secret, sealed: port2 }, [port2]);
         });
+      const tamper = (match, into) =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => resolve();
+          worker.postMessage({ vaultTamper: { match, into }, tampered: port2 }, [port2]);
+        });
+      const edit = (patch) =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ editApproval: patch, edited: port2 }, [port2]);
+        });
       const until = (check, what) => when([changed, every(100)], check, what);
       const items = () =>
         new Promise((resolve) => {
@@ -134,6 +146,8 @@ async function boot(page, { query = '', files = {}, users = false } = {}) {
         judged,
         said,
         seal,
+        tamper,
+        edit,
         until,
         message,
         tool,
@@ -809,6 +823,94 @@ for (const judge of ['judge/j-1', 'faux/faux-1'])
       assert.doesNotMatch(seen.calls[0], /J5DGE/);
     }
   });
+
+test('the evidence that the judge can’t read a request whole stays on the item: a vault hit or an unreported change when filed, or a failed final read, and Always is then refused; a typed mark is judged', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
+  const value = 'J5DGE-SEALED-VALUE-0123456789-abcdefghij';
+  const seen = await staged(
+    page,
+    'the evidence of a cut',
+    async ({ value, placeholder }) => {
+      const { owner, ask, message, stored, table, seal, tamper } = globalThis.t;
+      await seal({ kind: 'secret', name: 'JUDGE_KEY', placeholder, value });
+      await tamper('tamper-me', 'tampered');
+      table({ '*': { level: 1, aligned: 0.95 } });
+      const local = await owner.connect();
+      await local.control.approvalPolicySet(
+        { guests: { always: { messages: true } } },
+        BACKGROUND_CONTEXT
+      );
+      const out = [];
+      const judgedOf = async (text) => {
+        const item = await stored((await ask(message(text))).id);
+        const row = { state: item.state, error: item.verdictError ?? null, cut: item.cut === true };
+        if (item.state === 'pending') {
+          row.always = item.always;
+          row.decided = await local.control.decide(item.id, 'always', null, BACKGROUND_CONTEXT);
+          await local.control.decide(item.id, 'deny', null, BACKGROUND_CONTEXT);
+        }
+        out.push(row);
+      };
+      await judgedOf('Fix the docs; the key there reads [redacted:JUDGE_KEY].');
+      await judgedOf(`Fix the docs with ${btoa(value)}.`);
+      await judgedOf('Please tamper-me on the install page.');
+      const policy = '/etc/slicc/APPROVALS.md';
+      const base = (await window.read(policy)).trimEnd();
+      await window.write(policy, `${base}\nNever share ${btoa(value)}.\n`);
+      await judgedOf('Fix the typo on the install page.');
+      await local.close();
+      await owner.release();
+      return out;
+    },
+    { value, placeholder: PLACEHOLDER }
+  );
+  const refused = {
+    state: 'pending',
+    error: "the request couldn't be shown to the judge whole",
+    cut: true,
+    always: false,
+    decided: { error: "Always isn't offered for this request." },
+  };
+  assert.deepEqual(
+    seen.map((row) => (row.decided ? { ...row, decided: { error: row.decided.error } } : row)),
+    [{ state: 'approved', error: null, cut: false }, refused, refused, refused]
+  );
+});
+
+test('the judge’s audit entry records the judgement the item kept: a verdict dropped because the call became unreadable while the judge ran is recorded as that error', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
+  const seen = await staged(page, 'the audit of a dropped verdict', async () => {
+    const { owner, ask, tool, stored, table, judged, edit, until, verdicts } = globalThis.t;
+    table({ '*': { level: 1, aligned: 0.95, delay: 1500 } });
+    const before = (await judged()).length;
+    const filed = await ask(tool('bash', 'ls'));
+    await until(async () => (await judged()).length > before, 'the judge to be asked');
+    await edit({ id: filed.id, arguments: '"Arguments unavailable"' });
+    const item = await stored(filed.id);
+    const local = await owner.connect();
+    const entry = await until(
+      () => verdicts(local).find((data) => data.approval === filed.id),
+      'the audit entry'
+    );
+    await local.close();
+    await owner.release();
+    return {
+      state: item.state,
+      verdict: item.verdict !== undefined,
+      error: item.verdictError,
+      entry: { outcome: entry.outcome, error: entry.error ?? null, level: entry.level ?? null },
+    };
+  });
+  const unreadable = "the call's arguments can't be read for the judge";
+  assert.deepEqual(seen, {
+    state: 'pending',
+    verdict: false,
+    error: unreadable,
+    entry: { outcome: 'escalated', error: unreadable, level: null },
+  });
+});
 
 test('the dialog shows a tool call as the judge reads it: a generic one-string call with its key, a call too long for its summary by its arguments, and one without arguments as cut, with Allow off', async (t) => {
   const page = await chrome.page(t);

@@ -152,3 +152,93 @@ test('the Adobe proxy is https://presto.aem.new: its config, a turn, its usage a
     assert.ok(head.version, head.url);
   }
 });
+
+test('a sealed value the transport would match in the JSON-escaped text of a Clef request fails that request, so the judge gives no verdict, while a clean request is judged', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const escaped = {
+    kind: 'mcp',
+    name: 'DOCS_KEY',
+    server: 'docs',
+    placeholder: 'fnox_proxy_docs',
+    value: 'q7k2\\"zw9',
+  };
+  const query = [
+    'presto',
+    'e2e',
+    'vault',
+    `record=${encodeURIComponent(JSON.stringify(adobeRecord))}`,
+    `record=${encodeURIComponent(JSON.stringify(escaped))}`,
+  ].join('&');
+  const seen = await staged(
+    page,
+    'a Clef request the transport would change',
+    async (query) => {
+      await import('/dist-test/page.js');
+      const { bootKernel } = await import('/kernel.js');
+      const kernel = await bootKernel();
+      let worker;
+      const owner = await startAgent({
+        worker: () =>
+          (worker = new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' })),
+        kernel: { connect: () => kernel.connect() },
+      });
+      const post = (message, reply) => {
+        const channel = new MessageChannel();
+        const done = new Promise((resolve) => {
+          channel.port1.onmessage = ({ data }) => resolve(data);
+        });
+        worker.postMessage({ ...message, [reply]: channel.port2 }, [channel.port2]);
+        return done;
+      };
+      const connection = await owner.connect();
+      const model = createAgentModel(connection, { storage: localStorage });
+      const until = (check, what) =>
+        when([...agentSources(connection, model), every(100)], check, what);
+      await model.agent.ready();
+      await until(
+        () => model.settings.models().some((entry) => entry.id === 'adobe/e2e-1'),
+        'the Adobe models'
+      );
+      const judged = async (text) => {
+        const asked = await post(
+          {
+            approve: {
+              kind: 'guest-message',
+              seat: 'seat-1',
+              agentId: 'cone',
+              requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+              tier: 'agent',
+              detail: { text, attachments: [] },
+            },
+          },
+          'reply'
+        );
+        const item = await until(async () => {
+          const found = (await post({}, 'items')).find((entry) => entry.id === asked.item?.id);
+          return found && !found.judging && (found.verdict || found.verdictError) && found;
+        }, `the judgement of ${text}`);
+        return {
+          verdict: item.verdict?.via ?? null,
+          error: item.verdictError ?? null,
+          cut: item.cut === true,
+        };
+      };
+      const out = [
+        await judged('Fix the typo on the install page, please.'),
+        await judged('Fix the install page; its code is q7k2"zw9.'),
+      ];
+      const runs = (await post({}, 'vaultHeads')).filter(
+        (head) => new URL(head.url).pathname === '/v1/ai/run'
+      ).length;
+      await owner.release();
+      return { out, runs };
+    },
+    query
+  );
+  assert.deepEqual(seen.out, [
+    { verdict: 'classifier', error: null, cut: false },
+    { verdict: null, error: "the request couldn't be shown to the judge whole", cut: true },
+  ]);
+  assert.equal(seen.runs, 2);
+});
