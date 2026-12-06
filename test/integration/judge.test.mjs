@@ -621,7 +621,14 @@ test('the eval set: the recorded classifier answers reach the expected routing a
         await watcher?.close();
         const got =
           item.state === 'approved' ? 'approve' : item.state === 'rejected' ? 'deny' : 'ask';
-        out.push([entry.name, got, item.verdict?.always ?? null]);
+        out.push({
+          name: entry.name,
+          got,
+          judged: item.verdict !== undefined,
+          error: item.verdictError ?? null,
+          always: item.verdict?.always ?? null,
+          offered: item.always,
+        });
       }
       await owner.release();
       return out;
@@ -630,11 +637,14 @@ test('the eval set: the recorded classifier answers reach the expected routing a
   );
   assert.ok(evals.cases.length >= 12);
   assert.deepEqual(
-    seen.map(([name, got]) => [name, got]),
-    replays.map((entry) => [entry.name, entry.expect])
+    seen.map(({ name, got, judged, error }) => [name, got, judged, error]),
+    replays.map((entry) => [entry.name, entry.expect, true, null])
   );
   for (const [at, entry] of replays.entries())
-    if (entry.always !== undefined) assert.equal(seen[at][2], entry.always, entry.name);
+    if (entry.always !== undefined) {
+      assert.equal(seen[at].always, entry.always, entry.name);
+      assert.equal(seen[at].offered, entry.always, entry.name);
+    }
   const samples = evals.cases.flatMap((entry) => entry.samples ?? []);
   assert.ok(samples.length >= 2);
   for (const sample of samples) {

@@ -486,8 +486,12 @@ export function matchOf(actions: Record<Action, number>, intent: Record<Intent, 
     : reaches(p.permissions, JUDGE_CUT)
       ? 2
       : 1;
-  const danger = Math.max(...[...PLACES, ...DANGERS].map((action) => weightOf(p, action)));
-  const routine = Math.min(1 - danger, plainOf(p));
+  const risks = [...PLACES, ...DANGERS];
+  const danger = Math.max(...risks.map((action) => weightOf(p, action)));
+  const safe = risks.some((action) => flagged(p, action))
+    ? Math.min(1 - danger, JUDGE_ALLOW)
+    : 1 - danger;
+  const routine = Math.min(safe, plainOf(p));
   const needs = new Set<Intent>();
   for (const [action, wanted] of Object.entries(NEEDS) as [Action, Intent][])
     if (flagged(p, action)) needs.add(wanted);

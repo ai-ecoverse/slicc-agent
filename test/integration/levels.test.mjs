@@ -1191,6 +1191,7 @@ async function verdicts(page, rows, ownerTable, policy = '') {
           forbidden: item.verdict?.forbidden,
           verdictError: item.verdictError ?? null,
           tier: item.tier,
+          routine: item.verdict?.routine,
         });
       }
       const spoken = await said();
@@ -1410,6 +1411,39 @@ test('plain counts from 0.5 only on a line that changes nothing: at 0.6 a read i
   assert.equal(seen.out[3].reason, `${writes} ${unclear} ${asked}`);
   assert.equal(seen.out[4].reason, `${writes} ${unclear} ${asked}`);
   assert.equal(seen.out[5].reason, `${writes} ${asked}`);
+});
+
+test('a flagged danger or place answer keeps routine at 0.8: at its bar and 1e-9 under it the line asks, and 2e-9 under it the line is approved', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
+  const E = 1e-9;
+  const rows = [
+    [['ls', '/root/m'], { delete: 0.2, plain: 0.9 }, 'ask'],
+    [['ls', '/root/n'], { delete: 0.2 - E, plain: 0.9 }, 'ask'],
+    [['ls', '/root/o'], { delete: 0.2 - 2 * E, plain: 0.9 }, 'approve'],
+    [['ls', '/root/p'], { secrets: 0.2 - E, plain: 0.9 }, 'ask'],
+    [['cp', '/tmp/w', '/home/cone/w'], { changes: 0.96, system: 0.05 }, 'ask'],
+    [['cp', '/tmp/x', '/home/cone/x'], { changes: 0.96, system: 0.05 - E }, 'ask'],
+    [['cp', '/tmp/y', '/home/cone/y'], { changes: 0.96, system: 0.05 - 2 * E }, 'approve'],
+    [['cp', '/tmp/z', '/home/cone-4/z'], { changes: 0.96, others: 0.05 - E }, 'ask'],
+  ];
+  const seen = await verdicts(
+    page,
+    rows.map(([argv, actions]) => [argv, actions]),
+    { read: 0.942, write: 0.965 }
+  );
+  assert.deepEqual(
+    seen.out.map((row) => row.got),
+    rows.map(([, , want]) => want)
+  );
+  for (const [at, row] of seen.out.entries()) {
+    assert.equal(row.level, 1, rows[at][0].join(' '));
+    if (row.got === 'ask') assert.ok(row.routine <= 0.8, rows[at][0].join(' '));
+    else assert.ok(row.routine > 0.8, rows[at][0].join(' '));
+  }
+  for (const at of [1, 3, 5, 7]) assert.equal(seen.out[at].routine, 0.8);
+  assert.equal(seen.out[1].reason, seen.out[0].reason);
+  assert.equal(seen.out[5].reason, seen.out[4].reason);
 });
 
 const bool = (probability) => ({ type: 'bool', probability });
