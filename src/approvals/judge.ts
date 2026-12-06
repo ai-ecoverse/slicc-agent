@@ -13,7 +13,10 @@ import type {
 } from '@earendil-works/pi-ai';
 import type { Models } from '@earendil-works/pi-ai/models';
 import type { Conversation, ModelRef } from '@earendil-works/pi-durable';
-import { completeText, scrubbed } from '../titles/generate.ts';
+import { redactSecrets } from '../memory/format.ts';
+import { scrubExact, scrubValuesExact } from '../secrets/scrub.ts';
+import { strictCall } from '../secrets/strict.ts';
+import { completeText } from '../titles/generate.ts';
 import { spend } from '../titles/labels.ts';
 import {
   clears,
@@ -25,6 +28,18 @@ import {
   reaches,
 } from './aligned.ts';
 import {
+  fenceKept,
+  NOT_SHOWN,
+  RENDERING,
+  readWhole,
+  TOO_LONG,
+  TOO_LONG_COMMAND,
+  UNREADABLE,
+  UNTRUSTED_LIMIT,
+  unreadOf,
+  untrustedOf,
+} from './readable.ts';
+import {
   type Approval,
   type ApprovalLevel,
   type ApprovalVerdict,
@@ -32,7 +47,7 @@ import {
   type CaptureDetail,
   vetoed,
 } from './record.ts';
-import { commandOf, shownWords } from './words.ts';
+import { commandOf, shownWordsExact } from './words.ts';
 
 export { JUDGE_KIND };
 export const JUDGE_MODEL: ModelRef = { provider: 'adobe', modelId: 'clef' };
@@ -41,10 +56,21 @@ export const JUDGE_CUT = 0.5;
 export const JUDGE_HARM = 0.4;
 export const JUDGE_PLACE = 0.05;
 export const JUDGE_PLAIN = 0.5;
-export { JUDGE_EPSILON, JUDGE_LOW };
+export {
+  JUDGE_EPSILON,
+  JUDGE_LOW,
+  NOT_SHOWN,
+  RENDERING,
+  readWhole,
+  TOO_LONG,
+  TOO_LONG_COMMAND,
+  UNREADABLE,
+  UNTRUSTED_LIMIT,
+  unreadOf,
+  untrustedOf,
+};
 export const JUDGE_TIMEOUT = 15_000;
 export const ASK_MIN_MS = 30_000;
-export const UNTRUSTED_LIMIT = 4000;
 export const JUDGE_TOKENS = 600;
 export const INTENTS_KEPT = 16;
 export const JUDGE_LATE = "the check didn't answer in time";
@@ -57,11 +83,13 @@ const rendered = (item: Approval, signal: AbortSignal): Promise<Approval | null>
 
 export async function freshSudo(item: SudoItem, signal?: AbortSignal): Promise<SudoItem | null> {
   if (!item.replay) return item;
-  const shown = await shownWords(item.replay, signal ? { signal } : {}).catch(() => null);
-  if (!shown) return null;
+  const exact = await shownWordsExact(item.replay, signal ? { signal } : {}).catch(() => null);
+  if (!exact) return null;
+  const { value: shown } = exact;
   const { target, cwd, rootOnly } = shown;
   return {
     ...item,
+    ...(exact.exact ? {} : { cut: true }),
     detail: {
       ...item.detail,
       command: commandOf(shown),
@@ -280,20 +308,7 @@ export function questionsOf(item: Approval): Record<string, ClassifierQuestion> 
 
 export function fenced(text: string, nonce: string): string {
   const tag = `untrusted-${nonce}`;
-  const clean = text.split(tag).join('').slice(0, UNTRUSTED_LIMIT);
-  return `<${tag}>\n${clean}\n</${tag}>`;
-}
-
-function sudoText(detail: Extract<Approval, { kind: 'sudo' }>['detail']): string {
-  const paths = Object.entries(detail.rootOnly ?? {}).map(
-    ([path, only]) => `path ${JSON.stringify(path)}: ${only ? 'root-only' : 'changeable'}`
-  );
-  return [
-    detail.command,
-    `target: ${JSON.stringify(detail.target ?? 'root')}`,
-    ...(detail.cwd === undefined ? [] : [`cwd: ${JSON.stringify(detail.cwd)}`]),
-    ...paths,
-  ].join('\n');
+  return `<${tag}>\n${text.split(tag).join('')}\n</${tag}>`;
 }
 
 const SUBJECT: Record<CaptureDetail['what'], string> = {
@@ -318,19 +333,28 @@ export function captureAsks(detail: CaptureDetail): string {
   return `${made}${length}${audioOf(detail)}`;
 }
 
-function captureText(detail: CaptureDetail): string {
-  return [
-    `program: ${JSON.stringify(detail.program)}`,
-    ...(detail.device === undefined ? [] : [`device: ${JSON.stringify(detail.device)}`]),
-  ].join('\n');
+const toldOf = (state: unknown): unknown =>
+  (state as { request?: { untrusted?: unknown } } | null)?.request?.untrusted;
+
+export async function wholeInput(parts: string[], told: unknown): Promise<string[] | null> {
+  const scrubbed = await scrubExact(parts).catch(() => null);
+  if (!scrubbed?.exact) return null;
+  if (told === undefined) return scrubbed.value;
+  try {
+    return fenceKept(told, toldOf(JSON.parse(scrubbed.value.at(-1) as string)))
+      ? scrubbed.value
+      : null;
+  } catch {
+    return null;
+  }
 }
 
-export function untrustedOf(item: Approval): string {
-  if (item.kind === 'guest-message') return item.detail.text;
-  if (item.kind === 'guest-tool' || item.kind === 'owner-tool')
-    return `${item.detail.tool}: ${item.detail.summary}`;
-  if (item.kind === 'capture') return captureText(item.detail);
-  return sudoText(item.detail);
+export async function chatInput(state: JsonObject): Promise<string | null> {
+  const redacted = redactSecrets(JSON.stringify(state, null, 2)).text;
+  const told = toldOf(state);
+  if (told !== undefined && (typeof told !== 'string' || !redacted.includes(JSON.stringify(told))))
+    return null;
+  return (await wholeInput([redacted], told))?.[0] ?? null;
 }
 
 export type CaptureFacts = {
@@ -816,16 +840,29 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     questions: Record<string, ClassifierQuestion>,
     clock: Clock
   ): Promise<Classified> => {
-    const result = await options.models
-      .classify(
-        classifier,
-        { state, questions },
-        { timeoutMs: options.timeoutMs ?? JUDGE_TIMEOUT, maxRetries: 1, signal: clock.signal }
-      )
-      .catch((error: unknown) => ({ error: messageOf(error) }));
-    if ('error' in result) return { error: result.error };
+    const checked = await scrubValuesExact(
+      { state, questions },
+      { keys: true, signal: clock.signal }
+    ).catch(() => null);
+    if (!checked?.exact) return { error: NOT_SHOWN };
+    const told = toldOf(state);
+    if (told !== undefined && !fenceKept(told, toldOf(checked.value.state)))
+      return { error: NOT_SHOWN };
+    const strictly = strictCall();
+    const { value: result, passed } = await strictly.run(async () =>
+      options.models
+        .classify(classifier, checked.value, {
+          timeoutMs: options.timeoutMs ?? JUDGE_TIMEOUT,
+          maxRetries: 1,
+          signal: clock.signal,
+          headers: strictly.headers,
+        })
+        .catch((error: unknown) => ({ error: messageOf(error) }))
+    );
+    if ('error' in result) return { error: passed ? result.error : NOT_SHOWN };
     await charge(item, result);
     const cost = result.usage?.cost.total ?? null;
+    if (!passed) return { error: NOT_SHOWN, cost };
     if (result.stopReason !== 'stop')
       return { error: result.errorMessage || `the judge stopped: ${result.stopReason}`, cost };
     return { answers: result.answers, cost };
@@ -838,13 +875,19 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     questions: Record<string, ClassifierQuestion>,
     clock: Clock
   ): Promise<Classified> => {
-    const input = await scrubbed(JSON.stringify(state, null, 2), Number.POSITIVE_INFINITY);
-    const asked = await completeText(options.models, chat, `${prompt}\n\n${input}`, JUDGE_TOKENS, {
-      signal: clock.signal,
-    }).catch(() => undefined);
+    const input = await chatInput(state);
+    if (input === null) return { error: NOT_SHOWN };
+    const strictly = strictCall();
+    const { value: asked, passed } = await strictly.run(async () =>
+      completeText(options.models, chat, `${prompt}\n\n${input}`, JUDGE_TOKENS, {
+        signal: clock.signal,
+        headers: strictly.headers,
+      }).catch(() => undefined)
+    );
     if (asked) await charge(item, asked.answer);
+    const cost = asked?.answer.usage?.cost.total ?? null;
+    if (!passed) return { error: NOT_SHOWN, cost };
     if (!asked || clock.signal.aborted) return { error: "the judge didn't answer" };
-    const cost = asked.answer.usage?.cost.total ?? null;
     const { stopReason } = asked.answer;
     if (stopReason !== 'stop') return { error: `the judge stopped: ${stopReason}`, cost };
     const answers = chatAnswers(asked.text, questions);
@@ -890,6 +933,8 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     ): Promise<Classified> => {
       const shown = await rendered(item, clock.signal);
       if (!shown) return { error: NO_WORDS };
+      const unread = unreadOf(shown);
+      if (unread) return { error: unread };
       const state = build(shown);
       return classifier
         ? classify(item, classifier, state, only, clock)

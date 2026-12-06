@@ -10,6 +10,7 @@ import type {
   GuestToolApproval,
 } from '@ai-ecoverse/slicc-spectrum/ui';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { argumentsOf, summaryCut, summaryOf } from '../approvals/arguments.ts';
 import type { Approval as Item, SudoRun } from '../approvals/record.ts';
 import type { Runnable } from '../approvals/runnable.ts';
 import { stoppable } from '../approvals/stoppable.ts';
@@ -44,6 +45,17 @@ function argsOf(text: string | undefined): Pick<GuestToolApproval, 'args' | 'arg
     ? ARGS_LENGTH - 1
     : ARGS_LENGTH;
   return { args: args.slice(0, end), argsTruncated: true };
+}
+
+type ToolDetail = Extract<Item, { kind: 'guest-tool' }>['detail'];
+
+function callOf(detail: ToolDetail): Pick<GuestToolApproval, 'summary' | 'args' | 'argsTruncated'> {
+  const args = argumentsOf(detail.arguments);
+  if (!args) return { summary: '', args: detail.summary, argsTruncated: true };
+  return {
+    summary: summaryCut(args, detail.tool) ? '' : summaryOf(args, detail.tool),
+    ...argsOf(detail.arguments),
+  };
 }
 
 function requesterOf(item: Item): ApprovalRequester {
@@ -84,15 +96,17 @@ export function shown(item: Item, agentName: string | undefined): Approval {
     always: item.always,
     ...verdictOf(item),
   };
-  if (item.kind === 'capture') return { ...guest, kind: 'capture', detail: { ...item.detail } };
+  if (item.kind === 'capture') {
+    const { clipped: _clipped, ...detail } = item.detail;
+    return { ...guest, kind: 'capture', detail };
+  }
   if (item.kind === 'guest-tool' || item.kind === 'owner-tool')
     return {
       ...guest,
       ...(item.kind === 'owner-tool' ? { requester: { ...base.requester, name: OWNER_NAME } } : {}),
       kind: 'guest-tool',
       tool: item.detail.tool,
-      summary: item.detail.summary,
-      ...argsOf(item.detail.arguments),
+      ...callOf(item.detail),
     };
   return {
     ...guest,

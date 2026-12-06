@@ -81,7 +81,7 @@ export async function completeText(
   found: Model<Api>,
   text: string,
   max: number,
-  options: { signal?: AbortSignal } = {}
+  options: { signal?: AbortSignal; headers?: Record<string, string> } = {}
 ): Promise<Asked | undefined> {
   const message = await models.completeSimple(
     found,
@@ -90,7 +90,7 @@ export async function completeText(
         { role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() } as Message,
       ],
     },
-    { maxTokens: max, ...(options.signal ? { signal: options.signal } : {}) }
+    { maxTokens: max, ...options }
   );
   if (message.stopReason === 'error') return undefined;
   const said = message.content

@@ -530,7 +530,10 @@ test('secrets: an Always rule keeps no secret from its call, on the seat or in t
       const send = (text) =>
         guest.control.send({ text, whenBusy: 'followUp', requestId: null }, ctx);
       await send('First.');
-      const [first] = await until(() => asked().length && asked(), 'the first call');
+      const [first] = await until(
+        () => asked()[0]?.always && asked(),
+        'the first call, offered Always once the judge is done'
+      );
       const decided = await connection.control.decide(first.id, 'always', null, ctx);
       await until(() => said('One.'), 'the first answer');
       const rules = () =>

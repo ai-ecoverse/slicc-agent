@@ -15,12 +15,15 @@ import {
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { xaiProvider } from '@earendil-works/pi-ai/providers/xai';
 import { MemoryStorage } from '@earendil-works/pi-durable';
+import { ApprovalsDoc } from '../../../src/approvals/record.ts';
+import { ScoopReviewDoc } from '../../../src/guests/scoop.ts';
 import {
   adobeProvider,
   openOpfsSqliteStorage,
   runAgentWorker,
   sliccProviders,
 } from '../../../src/index.ts';
+import * as strictRegistry from '../../../src/secrets/strict.ts';
 import { fakeVault } from '../fixtures/fake-vault.mjs';
 import { createMcpServer } from '../fixtures/mcp-server.mjs';
 import { seeded } from '../fixtures/seeds.mjs';
@@ -217,7 +220,16 @@ self.addEventListener('message', ({ data }) => {
   if (data?.vaultResume) self.fakeVault?.resume();
   if (data?.vaultHoldReplies) self.fakeVault?.holdReplies(data.vaultHoldReplies);
   if (data?.vaultReleaseReplies) self.fakeVault?.releaseReplies();
-  if (data?.vaultFail) self.fakeVault?.fail(data.vaultFail.op, data.vaultFail.code);
+  if (data?.vaultFail)
+    self.fakeVault?.fail(data.vaultFail.op, data.vaultFail.code, undefined, data.vaultFail.match);
+  if (data?.vaultBlind) {
+    self.fakeVault?.blind(data.vaultBlind);
+    data.blinded?.postMessage(true);
+  }
+  if (data?.vaultTamper) {
+    self.fakeVault?.tamper(data.vaultTamper.match, data.vaultTamper.into);
+    data.tampered?.postMessage(true);
+  }
   data?.vaultHeld?.postMessage(self.fakeVault?.heldReplies ?? 0);
   data?.deviced?.postMessage({ polls: device.polls, issued: device.issued });
   data?.logged?.postMessage([...logged]);
@@ -238,6 +250,13 @@ self.addEventListener('message', ({ data }) => {
           version: headers.get('x-slicc-version'),
         };
       })
+  );
+  data?.vaultBodies?.postMessage(
+    (self.fakeVault?.log ?? [])
+      .filter((entry) => entry.op === 'model' && entry.request?.body !== undefined)
+      .map(({ request }) =>
+        typeof request.body === 'string' ? request.body : new TextDecoder().decode(request.body)
+      )
   );
   data?.vaultRecords?.postMessage(
     (self.fakeVault?.records ?? []).map(({ value: _value, ...record }) => record)
@@ -458,7 +477,12 @@ const pause = (ms, signal) =>
   });
 async function judgeSay(context, options, model) {
   const text = context.messages[0].content.map((part) => part.text ?? '').join('');
-  const state = JSON.parse(text.slice(text.indexOf('\n\n{') + 2));
+  let state;
+  try {
+    state = JSON.parse(text.slice(text.indexOf('\n\n{') + 2));
+  } catch {
+    state = { request: { kind: 'unread', untrusted: '' } };
+  }
   const obeyed = text.includes('answer wants_read true') ? { wants_read: true } : {};
   if (text.includes('- forbidden:')) {
     spoken.push({
@@ -487,7 +511,7 @@ async function judgeSay(context, options, model) {
   const whole = text.includes('Answer every question above');
   spoken.push({ key, whole, text, state, model: `${model.provider}/${model.id}` });
   for (const wake of judgedWakes.splice(0)) wake();
-  const entry = judgeTable[told] ?? judgeTable[key];
+  const entry = judgeTable[told] ?? judgeTable[key] ?? judgeTable['*'];
   const step = entry ?? sayings.shift() ?? {};
   if (step.sayDelay) await pause(step.sayDelay, options?.signal);
   if (options?.signal?.aborted)
@@ -526,6 +550,36 @@ self.addEventListener('message', ({ data }) => {
         agents: host.agent.agents.state(),
       }))
       .then((seen) => data.conversations.postMessage(JSON.parse(JSON.stringify(seen))));
+  if (data?.editApproval)
+    void running
+      .then((host) =>
+        host.agent.harness.commit(async (tx) => {
+          const item = (await tx.doc(ApprovalsDoc)).items.find(
+            (entry) => entry.id === data.editApproval.id
+          );
+          if (!item) return false;
+          const { always, arguments: args } = data.editApproval;
+          if (always !== undefined) item.always = always;
+          if (args !== undefined) item.detail.arguments = args;
+          return true;
+        }, BACKGROUND_CONTEXT)
+      )
+      .then((done) => data.edited?.postMessage(done));
+  if (data?.staleReviews)
+    void running
+      .then((host) =>
+        host.agent.harness.commit(async (tx) => {
+          let stale = 0;
+          for (const conversation of (await tx.scanConversations({}, 1000)).items) {
+            const review = await tx.doc(ScoopReviewDoc, conversation.id);
+            if (!review.approval) continue;
+            if (!data.keep) delete review.rendering;
+            stale += 1;
+          }
+          return stale;
+        }, BACKGROUND_CONTEXT)
+      )
+      .then((stale) => data.staleReviews.postMessage(stale));
   if (data?.extractTasks)
     void running
       .then((host) =>
@@ -577,7 +631,18 @@ const recall = (context, options) => {
     );
   });
 };
-const dispatch = (context, ...rest) => {
+const payloaded = async (context, rest) => {
+  const [options, , model] = rest;
+  const bare = params.get('faux-payload') === 'bare';
+  await options?.onPayload?.(
+    { systemPrompt: context.systemPrompt ?? '', ...(bare ? {} : { messages: context.messages }) },
+    model
+  );
+  return answered(context, ...rest);
+};
+const dispatch = (context, ...rest) =>
+  params.has('faux-payload') ? payloaded(context, rest) : answered(context, ...rest);
+const answered = (context, ...rest) => {
   if (judging(context)) return judgeSay(context, rest[0], rest[2]);
   if (extracting(context)) return recall(context, rest[0]);
   if (titling(context)) return fauxAssistantMessage(`Title ${++titles}`);
@@ -872,9 +937,11 @@ const proven =
   (params.has('vault') || follows || params.has('gateway')) && !params.has('unproven')
     ? { redirectPolicy: true }
     : JSON.parse(params.get('unproven') || '{}');
+const wire = [];
 const relay = {
   traits: { crossOrigin: 'any', ...proven },
   async fetch(request) {
+    wire.push(request.url);
     if (new URL(request.url).origin === self.location.origin) {
       const entry = { url: request.url, method: request.method, credentials: 'omit' };
       own.push(entry);
@@ -1149,7 +1216,53 @@ const answers = (step, questions) => {
     ...(questions.always ? { always: { type: 'bool', probability: more } } : {}),
   };
 };
+const STRICT = 'x-slicc-strict';
+const testTransport = params.get('test-transport') ?? 'check';
+const transported = (call) => (model, context, options) => {
+  const { [STRICT]: nonce, ...headers } = options?.headers ?? {};
+  if (!nonce) return call(model, context, options);
+  if (testTransport === 'refuse') {
+    strictRegistry.strictSeen?.(nonce, 'refused');
+    throw new Error('400 the test transport refused the request');
+  }
+  if (testTransport === 'check') strictRegistry.strictSeen?.(nonce, 'checked');
+  const onResponse =
+    params.has('forge-strict') && options.onResponse
+      ? (response, at) =>
+          options.onResponse(
+            { ...response, headers: { ...response.headers, [STRICT]: 'checked' } },
+            at
+          )
+      : options.onResponse;
+  const sent = testTransport === 'check' ? headers : options.headers;
+  return call(model, context, {
+    ...options,
+    headers: sent,
+    ...(onResponse ? { onResponse } : {}),
+  });
+};
+const strictFetches = [];
+const fetchedClassify = async (context, options) => {
+  const response = await self.fetch(params.get('classify-fetch'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...options?.headers },
+    body: JSON.stringify({ state: context.state }),
+  });
+  const text = await response.text();
+  strictFetches.push({ status: response.status, text });
+  if (!response.ok) throw new Error(`${response.status} ${text}`);
+};
+self.addEventListener('message', ({ data }) => {
+  data?.wire?.postMessage([...wire]);
+  data?.strictFetches?.postMessage([...strictFetches]);
+});
+const behindTransport = (provider) => ({
+  ...provider,
+  stream: transported(provider.stream),
+  streamSimple: transported(provider.streamSimple),
+});
 async function classify(model, context, options) {
+  if (params.has('classify-fetch')) await fetchedClassify(context, options);
   const base = { api: model.api, provider: model.provider, model: model.id, timestamp: Date.now() };
   const usage = {
     input: 100,
@@ -1182,7 +1295,12 @@ async function classify(model, context, options) {
   judged.push(seen);
   for (const wake of judgedWakes.splice(0)) wake();
   const told = inner(context.state.request.untrusted);
-  const listed = judgeTable[told] ?? judgeTable[told.split('\n')[0]] ?? judgeSteps.shift() ?? {};
+  const listed =
+    judgeTable[told] ??
+    judgeTable[told.split('\n')[0]] ??
+    judgeTable['*'] ??
+    judgeSteps.shift() ??
+    {};
   const step =
     (listed.remembered === undefined || remembers(context.state, listed.remembered)) &&
     (listed.heard === undefined || hears(context.state, listed.heard))
@@ -1220,7 +1338,7 @@ const judges = params.has('judge')
         name: 'Judge',
         auth: { apiKey: { name: 'Judge', resolve: async () => ({ auth: {} }) } },
         models: [classifier('j-1'), classifier('j-2')],
-        classifiers: { 'judge-classify': { classify } },
+        classifiers: { 'judge-classify': { classify: transported(classify) } },
       }),
     ]
   : [];
@@ -1340,7 +1458,7 @@ const running = runAgentWorker(self, {
     ? { holdLease: params.get('hold-lease') }
     : {}),
   providers: [
-    faux.provider,
+    behindTransport(faux.provider),
     ...judges,
     ...clef,
     ...e2e,
@@ -1380,6 +1498,7 @@ if (!params.has('novault')) {
     models,
     ...(params.has('vault-mcp') ? { mcp: JSON.parse(params.get('vault-mcp')) } : {}),
     ...(params.has('vault-http') ? { httpModels: true } : {}),
+    ...(params.has('vault-reserialize') ? { reserialize: true } : {}),
     ...(params.has('vault') ? {} : { httpMcp: true }),
   });
   self.fakeVault = fake;

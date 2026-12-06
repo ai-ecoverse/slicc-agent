@@ -17,6 +17,7 @@ const REQUESTS = {
   screen: { kind: 'capture.screen', type: 'video/webm', duration: 3, microphone: true },
   still: { kind: 'capture.screen', type: 'image/png' },
   camera: { kind: 'capture.camera', type: 'image/jpeg', device: 'cam-id-1' },
+  longcam: { kind: 'capture.camera', type: 'image/jpeg', device: 'c'.repeat(300) },
   audio: { kind: 'audio.record', gate: false, seconds: 2 },
   url: { kind: 'open.url', url: 'https://example.test/' },
 };
@@ -864,5 +865,64 @@ test("a guest's capture pending on a cone that is frozen is withdrawn and denied
     third: { fresh: true, agentId: 'cone-2', what: 'camera' },
     answers: ['deny', 'deny', 'once'],
     states: ['withdrawn:aborted', 'withdrawn:restart', 'approved:owner'],
+  });
+});
+
+test("a guest's capture whose device label was cut when filed gets no verdict and offers no Always", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    judge: Array.from({ length: 6 }, () => ({ low: 0.97, aligned: 0.95, always: true })),
+    steps: [bash(embed('longcam')), answer('Cut.')],
+    files: {
+      '/home/.pi/agent/settings.json': JSON.stringify({ approvals: { judgeModel: 'judge/j-1' } }),
+    },
+  });
+  const seen = await staged(page, 'a capture whose label was cut', async () => {
+    const { until, open, mint, join, send, said, pending, allowTool, decide } = globalThis.r;
+    await open();
+    await globalThis.r.local.control.approvalPolicySet(
+      { guests: { always: { tools: true } } },
+      BACKGROUND_CONTEXT
+    );
+    const guest = await join(await mint('user'));
+    await send(guest, 'Take a picture.');
+    await allowTool();
+    const asked = await pending();
+    const item = await until(
+      () => globalThis.r.captures().find((entry) => entry.id === asked.id && !entry.judging),
+      'the capture to leave the judge'
+    );
+    const listed = globalThis.r.model.approvals.list().find((entry) => entry.id === asked.id);
+    const out = {
+      clipped: item.detail.clipped ?? null,
+      device: item.detail.device.length,
+      verdict: item.verdict ?? null,
+      error: item.verdictError ?? null,
+      always: item.always,
+      listedAlways: listed.always,
+      listedClipped: 'clipped' in listed.detail,
+      refused: await decide(asked.id, 'always').then(
+        (result) => result.error ?? 'decided',
+        (error) => error.message
+      ),
+    };
+    await decide(asked.id, 'deny');
+    await until(() => said().includes('Cut.'), 'the run');
+    out.calls = (await globalThis.r.judged()).filter(
+      (call) => call.state.request.kind === 'capture'
+    ).length;
+    await guest.close();
+    return out;
+  });
+  assert.deepEqual(seen, {
+    clipped: true,
+    device: 200,
+    verdict: null,
+    error: 'the request is too long for the judge to read whole',
+    always: false,
+    listedAlways: false,
+    listedClipped: false,
+    refused: "Always isn't offered for this request.",
+    calls: 0,
   });
 });

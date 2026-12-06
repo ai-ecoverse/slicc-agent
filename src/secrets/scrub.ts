@@ -10,8 +10,13 @@ export interface ScrubStream {
 
 export type ScrubOptions = { signal?: AbortSignal };
 
+export type ScrubHit = { name: string; form: string; count: number };
+
+export type Reported<T> = { texts: T[]; hits?: readonly ScrubHit[] };
+
 export interface Scrub {
   texts<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<T[]>;
+  report?<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<Reported<T>>;
   stream(): ScrubStream;
   ready?(signal?: AbortSignal): Promise<void>;
 }
@@ -43,6 +48,27 @@ export async function scrubText(text: string, options?: ScrubOptions): Promise<s
   return (await scrubTexts([text], options))[0] as string;
 }
 
+export type Exact<T> = { value: T; exact: boolean };
+
+export async function scrubExact(
+  texts: readonly string[],
+  options?: ScrubOptions
+): Promise<Exact<string[]>> {
+  if (!texts.length) return { value: [], exact: true };
+  const scrub = current;
+  const { texts: value, hits } = scrub.report
+    ? await scrub.report(texts, options)
+    : { texts: await scrub.texts(texts, options) };
+  const complete =
+    Array.isArray(value) &&
+    value.length === texts.length &&
+    value.every((text) => typeof text === 'string');
+  if (!complete) throw new Error(INCOMPLETE);
+  const changed = value.some((text, at) => text !== texts[at]);
+  const whole = (hits ?? []).every((hit) => hit.form === 'raw');
+  return { value, exact: whole && (!changed || (hits?.length ?? 0) > 0) };
+}
+
 export interface ScrubHold {
   ready(signal?: AbortSignal): Promise<void>;
 }
@@ -67,6 +93,8 @@ export async function retryWhenReady<T>(work: () => Promise<T>, signal: AbortSig
 }
 
 export const KEY_COLLISION = 'two keys scrub to the same name';
+
+const INCOMPLETE = 'The vault returned an incomplete text display.';
 
 function strings(value: unknown, found: string[], keys: boolean): void {
   if (typeof value === 'string') found.push(value);
@@ -109,8 +137,30 @@ export async function scrubBatch<T>(
   });
   const texts = await scrubTexts(input, options);
   if (texts.length !== input.length || input.some((_, at) => typeof texts[at] !== 'string'))
-    throw new Error('The vault returned an incomplete text display.');
+    throw new Error(INCOMPLETE);
   return finish();
+}
+
+export async function scrubBatchExact<T>(
+  plan: (collect: Collect) => () => T,
+  options?: ScrubOptions
+): Promise<Exact<T>> {
+  const input: string[] = [];
+  const finish = plan((value, keys = false) => {
+    const next = input.length;
+    strings(value, input, keys);
+    return () => rebuilt(value, { texts, next, keys }) as typeof value;
+  });
+  const { value: texts, exact } = await scrubExact(input, options);
+  return { value: finish(), exact };
+}
+
+export async function scrubValuesExact<T>(
+  value: T,
+  options: ValuesOptions = {}
+): Promise<Exact<T>> {
+  const { keys, ...given } = options;
+  return scrubBatchExact((collect) => collect(value, keys), given);
 }
 
 export function scrubValues<T>(value: T, options: ValuesOptions = {}): Promise<T> {
