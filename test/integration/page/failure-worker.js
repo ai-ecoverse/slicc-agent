@@ -9,6 +9,7 @@ import { createRegistry, defineExtension, defineTool, section } from '@earendil-
 import { obj } from '@earendil-works/pi-schema';
 import { verdictEntry } from '../../../src/approvals/judge.ts';
 import { hostAgent, openAgent, serveConnections } from '../../../src/index.ts';
+import { LicksOutbox } from '../../../src/licks/licks.ts';
 import { secretsExtension } from '../../../src/secrets/extension.ts';
 import { scrubWith } from '../../../src/secrets/scrub.ts';
 import { listenVault, Vault } from '../../../src/secrets/vault.ts';
@@ -125,7 +126,10 @@ const hosted = openAgent({
     ...(query.has('compact') ? { compaction } : {}),
   },
 }).then((agent) =>
-  hostAgent(agent, { secrets: { vault: vault.state, list: () => names.state.value } })
+  hostAgent(agent, {
+    secrets: { vault: vault.state, list: () => names.state.value },
+    ...(query.has('remote-limit') ? { remoteLimit: Number(query.get('remote-limit')) } : {}),
+  })
 );
 serveConnections(self, hosted);
 const watches = { open: 0 };
@@ -188,5 +192,85 @@ void hosted.then((host) => {
       for (const resolve of moving.held.splice(0)) resolve();
       data.done.postMessage(true);
     }
+  });
+});
+const setup = { entries: false, snapshots: false, watch: false, held: [], observers: 0 };
+const hold = (kind) => new Promise((resolve) => setup.held.push({ kind, resolve }));
+void hosted.then((host) => {
+  const { harness } = host.agent;
+  const proto = Object.getPrototypeOf(host.agent.cone());
+  const entries = proto.entries;
+  proto.entries = async function (...args) {
+    if (setup.entries) await hold('entries');
+    return entries.apply(this, args);
+  };
+  const watch = proto.watch;
+  proto.watch = async function (...args) {
+    if (setup.watch) {
+      setup.watch = false;
+      await hold('watch');
+    }
+    return watch.apply(this, args);
+  };
+  const snapshot = harness.snapshot.bind(harness);
+  harness.snapshot = async (token, ...args) => {
+    if (setup.snapshots && token.definition.kind === 'slicc.agents') await hold('snapshot');
+    return snapshot(token, ...args);
+  };
+  const observe = harness.observeCommits.bind(harness);
+  harness.observeCommits = (observer) => {
+    const made = observe(observer);
+    let detached = false;
+    setup.observers += 1;
+    return {
+      detach() {
+        if (!detached) setup.observers -= 1;
+        detached = true;
+        made.detach();
+      },
+    };
+  };
+  const commit = (change) => harness.commit(change, BACKGROUND_CONTEXT);
+  self.addEventListener('message', ({ data }) => {
+    if (data?.hold) {
+      setup[data.hold] = true;
+      data.done.postMessage(true);
+    }
+    if (data?.held) data.done.postMessage(setup.held.filter((h) => h.kind === data.held).length);
+    if (data?.release) {
+      setup[data.release] = false;
+      const kind = data.release === 'snapshots' ? 'snapshot' : data.release;
+      for (const held of setup.held.filter((h) => h.kind === kind)) held.resolve();
+      setup.held = setup.held.filter((h) => h.kind !== kind);
+      data.done.postMessage(true);
+    }
+    if (data?.attached)
+      data.done.postMessage({ watches: watches.open, observers: setup.observers });
+    if (data?.lick)
+      void commit(async (tx) => {
+        const outbox = await tx.doc(LicksOutbox);
+        if (data.lick === 'set')
+          outbox.queues['cone|pulse'] = { pending: { lick: { channel: 'cron' } } };
+        else delete outbox.queues['cone|pulse'];
+      }).then(() => data.done.postMessage(true));
+    if (data?.unrelated)
+      void (async () => {
+        for (let n = 0; n < data.unrelated; n++)
+          await commit(async (tx) => {
+            const outbox = await tx.doc(LicksOutbox);
+            outbox.events[`unrelated-${n}`] = { n };
+          });
+        data.done.postMessage(true);
+      })();
+    if (data?.fillers)
+      void (async () => {
+        const cone = host.agent.cone();
+        for (let n = 0; n < data.fillers; n++)
+          await cone.commit(
+            (tx) => tx.appendEntry(cone.id, { kind: 'test.filler', data: { n } }),
+            BACKGROUND_CONTEXT
+          );
+        data.done.postMessage(true);
+      })();
   });
 });

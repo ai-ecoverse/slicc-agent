@@ -1,4 +1,4 @@
-import type { Context } from '@earendil-works/chord/context';
+import { awaitWithContext, type Context } from '@earendil-works/chord/context';
 import {
   type CommitPublication,
   type ConversationId,
@@ -188,25 +188,35 @@ export async function trackBusy(
     end() {},
   });
   const stop = () => commits.detach();
+  const signal = context.abortSignal;
+  signal?.addEventListener('abort', stop, { once: true });
   try {
-    const [agents, work, outbox] = await Promise.all([
-      harness.snapshot(AgentsDoc, context),
-      harness.snapshot(ScoopWorkDoc, context),
-      harness.snapshot(LicksOutbox, context),
-    ]);
+    const [agents, work, outbox] = await awaitWithContext(
+      Promise.all([
+        harness.snapshot(AgentsDoc, context),
+        harness.snapshot(ScoopWorkDoc, context),
+        harness.snapshot(LicksOutbox, context),
+      ]),
+      context
+    );
     tracker.seed(agents, work, outbox);
-    await Promise.all(
-      tracker.conversations().map(async (id) => {
-        const [liveDoc, inboxDoc] = await Promise.all([
-          harness.snapshot(LiveDoc, id as ConversationId, context),
-          harness.snapshot(InboxDoc, id as ConversationId, context),
-        ]);
-        tracker.conversation(id, liveDoc, inboxDoc);
-      })
+    await awaitWithContext(
+      Promise.all(
+        tracker.conversations().map(async (id) => {
+          const [liveDoc, inboxDoc] = await Promise.all([
+            harness.snapshot(LiveDoc, id as ConversationId, context),
+            harness.snapshot(InboxDoc, id as ConversationId, context),
+          ]);
+          tracker.conversation(id, liveDoc, inboxDoc);
+        })
+      ),
+      context
     );
   } catch (error) {
     stop();
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', stop);
   }
   for (const publication of buffer.splice(0)) tracker.apply(publication);
   ready = true;
