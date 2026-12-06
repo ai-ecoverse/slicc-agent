@@ -28,8 +28,10 @@ const committed = `${JSON.stringify(baseline, null, 2)}\n`;
 const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
 const CONTROL = `export const AgentControl: Contract = contract('slicc.agent.control', {
-  control: { methods: CONTROL_METHODS },
-  view: { methods: [...CONTROL_READS, ...OWNER_DEVICE_METHODS] },
+  methods: CONTROL_METHODS,
+  ticks: { drive: { gives: others(CONTROL_METHODS, [...CONTROL_READS, ...OWNER_DEVICE_METHODS]) } },
+  seats: { owner: ['drive'], control: ['drive'], view: [] },
+  variants: { control: ['drive'], view: [] },
 });`;
 
 const baselineServices = (text) =>
