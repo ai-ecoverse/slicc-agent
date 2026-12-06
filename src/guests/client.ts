@@ -46,7 +46,7 @@ const seatRefused = (error: unknown): unknown =>
 export async function connectGuest(endpoint: PortEndpoint): Promise<GuestConnection> {
   const { client, handles } = await handshake(endpoint, [AgentGuestService], seatRefused);
   const handle = handles[0] as Remote;
-  if (handle.variant !== 'guest') {
+  if (!handle.granted.has('guestSeat')) {
     await client.close();
     throw handle.refused ?? refusal(SEAT_REFUSED);
   }
