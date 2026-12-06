@@ -35,7 +35,7 @@ function detailReader(collect: Collect, item: Filed): () => Approval['detail'] {
     return () => {
       const display = argumentsOf();
       const summary =
-        display === OMITTED ? 'Arguments unavailable' : summaryOf(JSON.parse(display));
+        display === OMITTED ? 'Arguments unavailable' : summaryOf(JSON.parse(display), rest.tool);
       return { ...read(), summary, arguments: display };
     };
   }

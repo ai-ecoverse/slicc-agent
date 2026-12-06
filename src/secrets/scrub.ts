@@ -10,8 +10,13 @@ export interface ScrubStream {
 
 export type ScrubOptions = { signal?: AbortSignal };
 
+export type ScrubHit = { name: string; form: string; count: number };
+
+export type Reported<T> = { texts: T[]; hits?: readonly ScrubHit[] };
+
 export interface Scrub {
   texts<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<T[]>;
+  report?<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<Reported<T>>;
   stream(): ScrubStream;
   ready?(signal?: AbortSignal): Promise<void>;
 }
@@ -41,6 +46,23 @@ export function scrubTexts<T extends Scrubbable>(
 
 export async function scrubText(text: string, options?: ScrubOptions): Promise<string> {
   return (await scrubTexts([text], options))[0] as string;
+}
+
+export type Exact<T> = { value: T; exact: boolean };
+
+export async function scrubExact(
+  texts: readonly string[],
+  options?: ScrubOptions
+): Promise<Exact<string[]>> {
+  if (!texts.length) return { value: [], exact: true };
+  const scrub = current;
+  const { texts: value, hits } = scrub.report
+    ? await scrub.report(texts, options)
+    : { texts: await scrub.texts(texts, options) };
+  const exact = hits
+    ? hits.every((hit) => hit.form === 'raw')
+    : value.every((text, at) => text === texts[at]);
+  return { value, exact };
 }
 
 export interface ScrubHold {
@@ -111,6 +133,24 @@ export async function scrubBatch<T>(
   if (texts.length !== input.length || input.some((_, at) => typeof texts[at] !== 'string'))
     throw new Error('The vault returned an incomplete text display.');
   return finish();
+}
+
+export async function scrubValuesExact<T>(
+  value: T,
+  options: ValuesOptions = {}
+): Promise<Exact<T>> {
+  const { keys = false, ...given } = options;
+  const input: string[] = [];
+  strings(value, input, keys);
+  const scrubbed = await scrubExact(input, given);
+  try {
+    return {
+      value: rebuilt(value, { texts: scrubbed.value, next: 0, keys }) as T,
+      exact: scrubbed.exact,
+    };
+  } catch {
+    return { value, exact: false };
+  }
 }
 
 export function scrubValues<T>(value: T, options: ValuesOptions = {}): Promise<T> {

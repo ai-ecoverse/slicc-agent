@@ -16,13 +16,8 @@ import {
 import { lit, obj, str, union } from '@earendil-works/pi-schema';
 import { type AgentsState, live, type ScoopRecord } from '../agents.ts';
 import type { Approval, Approvals, ApprovalsState } from '../approvals/index.ts';
-import {
-  judgeState,
-  type OwnerIntent,
-  RENDERING,
-  UNREADABLE,
-  unreadOf,
-} from '../approvals/judge.ts';
+import { judgeState, type OwnerIntent, RENDERING, unreadOf } from '../approvals/judge.ts';
+import { longReason } from '../approvals/readable.ts';
 import { ApprovalsDoc, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
 import { taintsOf } from './guard.ts';
@@ -142,6 +137,15 @@ type Next = NextTaskState<Phase, null>;
 
 const DONE: Next = { status: 'terminal', outcome: { status: 'completed', result: null } };
 
+const unreadReason = (item: Approval): string | undefined => {
+  const unread = unreadOf(item);
+  if (!unread) return undefined;
+  return longReason(unread) ? REASONS.tooLong : REASONS.unreadable;
+};
+
+const refusalOf = (item: Approval, input: Input): string | undefined =>
+  input.rendering === RENDERING ? unreadReason(item) : REASONS.scoopStale;
+
 const itemIn = (doc: Readonly<ApprovalsState> | null | undefined, id: string) =>
   doc?.items.find((item) => item.id === id);
 
@@ -214,14 +218,9 @@ async function wait(
   context: Context
 ) {
   const item = await pending(runtime, input.approval, context);
-  if (item && input.rendering !== RENDERING) {
-    await host.approvals.decide(
-      input.approval,
-      'deny',
-      REASONS.scoopStale,
-      'host',
-      BACKGROUND_CONTEXT
-    );
+  const refusal = item && refusalOf(item, input);
+  if (refusal) {
+    await host.approvals.decide(input.approval, 'deny', refusal, 'host', BACKGROUND_CONTEXT);
     return unroute(runtime, input.approval, context);
   }
   const handle = item && (await runtime.conversation(child as ConversationId, context));
@@ -367,9 +366,8 @@ export function scoopReviews(): ScoopReviews {
       if (!reviewer) return deny(host, item, REASONS.noScoop);
       if (!live(reviewer.record)) return deny(host, item, REASONS.scoopStopped);
       if (askedOf(item, reviewer)) return deny(host, item, REASONS.scoopAsked);
-      const unread = unreadOf(item);
-      if (unread)
-        return deny(host, item, unread === UNREADABLE ? REASONS.unreadable : REASONS.tooLong);
+      const unread = unreadReason(item);
+      if (unread) return deny(host, item, unread);
       const assigned = await host.approvals.assign(item.id, reviewer.id, BACKGROUND_CONTEXT);
       if (assigned?.reviewer !== reviewer.id) return;
       await host.harness.commit(async (tx) => {

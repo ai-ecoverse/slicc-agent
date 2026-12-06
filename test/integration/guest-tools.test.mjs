@@ -86,6 +86,12 @@ async function boot(page, options = {}) {
         async revoke() {},
       };
       const r = { owner, until, pause, hub, gate: (name) => worker.postMessage({ gate: name }) };
+      r.edit = (patch) =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ editApproval: patch, edited: port2 }, [port2]);
+        });
       r.stored = () =>
         new Promise((resolve) => {
           const { port1, port2 } = new MessageChannel();
@@ -1442,4 +1448,65 @@ test('a guest tool call or message too long for the judge to read whole is never
       { ...row, id: null },
       { id: null, always: true, shown: true, refused: 'offered' }
     );
+});
+
+test('an item too long to read whole that a worker from before this offered Always keeps no Always: the decision refuses it, and a restart clears the offer', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { persist: `/.slicc/guest-always-${Date.now()}`, steps: [] });
+  const seen = await staged(page, 'an old Always offer', async () => {
+    const r = globalThis.r;
+    const { owner, open, mint, join, send, until } = r;
+    await open();
+    await r.local.control.approvalPolicySet(
+      { guests: { always: { messages: true } } },
+      BACKGROUND_CONTEXT
+    );
+    const guest = await join(await mint('user', 'user'));
+    await send(guest, 'm'.repeat(4001));
+    const pending = () =>
+      (r.local.approvals.value ?? []).find(
+        (entry) => entry.kind === 'guest-message' && entry.state === 'pending'
+      );
+    const filed = await until(pending, 'the long message');
+    const out = { filed: filed.always };
+    out.edited = await r.edit({ id: filed.id, always: true });
+    await until(() => pending()?.always === true, 'the old offer');
+    out.refused = await r.model.approvals.decide(filed.id, 'always').then(
+      () => 'decided',
+      (error) => error.message
+    );
+    out.still = pending()?.id === filed.id;
+    await r.edit({ id: filed.id, always: true });
+    await until(() => pending()?.always === true, 'the old offer again');
+    await guest.close();
+    await r.local.close();
+    await owner.restart();
+    await open();
+    const restored = await until(
+      () => pending()?.id === filed.id && pending(),
+      'the item after the restart'
+    );
+    const listed = await until(
+      () => r.model.approvals.list().find((entry) => entry.id === filed.id),
+      'the listing after the restart'
+    );
+    out.restored = restored.always;
+    out.listed = listed.always;
+    out.again = await r.model.approvals.decide(filed.id, 'always').then(
+      () => 'decided',
+      (error) => error.message
+    );
+    await r.model.approvals.decide(filed.id, 'deny');
+    return out;
+  });
+  const refused = "Always isn't offered for this request.";
+  assert.deepEqual(seen, {
+    filed: false,
+    edited: true,
+    refused,
+    still: true,
+    restored: false,
+    listed: false,
+    again: refused,
+  });
 });

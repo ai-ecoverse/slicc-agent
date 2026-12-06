@@ -184,13 +184,20 @@ export class Vault implements Scrub {
   }
 
   async texts<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<T[]> {
-    if (!this.needed) return [...texts];
+    return (await this.report(texts, options)).texts;
+  }
+
+  async report<T extends Scrubbable>(
+    texts: readonly T[],
+    options?: ScrubOptions
+  ): Promise<{ texts: T[]; hits?: Hit[] }> {
+    if (!this.needed) return { texts: [...texts], hits: [] };
     const answer = (await this.#call('redact', { texts: [...texts] }, options?.signal)) as {
       texts: T[];
       hits: Hit[];
       version: number;
     };
-    return answer.texts;
+    return { texts: answer.texts, ...(Array.isArray(answer.hits) ? { hits: answer.hits } : {}) };
   }
 
   async model(provider: string | undefined, request: OutgoingRequest): Promise<OutgoingRequest> {

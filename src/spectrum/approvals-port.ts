@@ -10,7 +10,7 @@ import type {
   GuestToolApproval,
 } from '@ai-ecoverse/slicc-spectrum/ui';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { argumentsOf, SUMMARY_LENGTH, summaryCut } from '../approvals/arguments.ts';
+import { argumentsOf, summaryCut, summaryOf } from '../approvals/arguments.ts';
 import type { Approval as Item, SudoRun } from '../approvals/record.ts';
 import type { Runnable } from '../approvals/runnable.ts';
 import { stoppable } from '../approvals/stoppable.ts';
@@ -51,10 +51,11 @@ type ToolDetail = Extract<Item, { kind: 'guest-tool' }>['detail'];
 
 function callOf(detail: ToolDetail): Pick<GuestToolApproval, 'summary' | 'args' | 'argsTruncated'> {
   const args = argumentsOf(detail.arguments);
-  if (args) return { summary: summaryCut(args) ? '' : detail.summary, ...argsOf(detail.arguments) };
-  const cut = detail.summary.length >= SUMMARY_LENGTH && detail.summary.endsWith('…');
-  if (cut) return { summary: '', args: detail.summary, argsTruncated: true };
-  return { summary: detail.summary, ...argsOf(detail.arguments) };
+  if (!args) return { summary: '', args: detail.summary, argsTruncated: true };
+  return {
+    summary: summaryCut(args, detail.tool) ? '' : summaryOf(args, detail.tool),
+    ...argsOf(detail.arguments),
+  };
 }
 
 function requesterOf(item: Item): ApprovalRequester {

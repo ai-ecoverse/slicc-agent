@@ -11,6 +11,7 @@ import {
   JUDGE_RESTARTED,
   type Judgement,
   readWhole,
+  unreadOf,
 } from './judge.ts';
 import { type ApprovalPolicies, alwaysFor } from './policy.ts';
 import { type Attendance, ownerPresent } from './present.ts';
@@ -321,10 +322,12 @@ type Judged = { judgement: Judgement; present: boolean; offer?: boolean };
 const routeOf = (item: Approval, { judgement, present }: Judged): Routed =>
   route(judgement.verdict, item.requester, gateOf(item.tier), present);
 
-const judgedIn = (id: string, judged: Judged, now: () => number) => (doc: ApprovalsState) => {
-  const { judgement } = judged;
+const judgedIn = (id: string, found: Judged, now: () => number) => (doc: ApprovalsState) => {
   const item = doc.items.find((entry) => entry.id === id);
   if (!item) return undefined;
+  const unread = unreadOf(item);
+  const judged = unread ? { ...found, judgement: { error: unread } } : found;
+  const { judgement } = judged;
   const late = item.state === 'unanswered' && item.reason === REASONS.timeout && !item.verdict;
   if (item.state !== 'pending' && !(late && judgement.verdict)) return undefined;
   delete item.judging;
@@ -424,7 +427,9 @@ async function migrate(
         signal.throwIfAborted();
         for (const item of doc.items) {
           const match = replacements.get(item.id);
-          if (match && JSON.stringify(item.detail) === match.before) item.detail = match.detail;
+          if (!match || JSON.stringify(item.detail) !== match.before) continue;
+          item.detail = match.detail;
+          if (item.always && !readWhole(item)) item.always = false;
         }
       }, BACKGROUND_CONTEXT);
   }, signal);
@@ -512,6 +517,7 @@ export async function attachApprovals(
         delete item.judging;
         item.verdictError = JUDGE_RESTARTED;
       }
+      if (item.always && !readWhole(item)) item.always = false;
     }
   }, context);
   const state = createState<Approval[]>(startup.items);

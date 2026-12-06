@@ -27,20 +27,7 @@ export function scrubbedArguments(
 export const OMITTED = '"Arguments unavailable"';
 export const SUMMARY_LENGTH = 2000;
 
-function shownText(args: Record<string, unknown>): string {
-  const values = Object.values(args);
-  return values.length === 1 && typeof values[0] === 'string' ? values[0] : canonical(args);
-}
-
-export function summaryOf(args: Record<string, unknown>): string {
-  const text = shownText(args);
-  return text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_LENGTH - 1)}…` : text;
-}
-
-export const summaryCut = (args: Record<string, unknown>): boolean =>
-  shownText(args).length > SUMMARY_LENGTH;
-
-const COMPACT: Record<string, string> = { bash: 'command', read: 'path' };
+const COMPACT: Record<string, string> = { bash: 'command', codemode: 'code', read: 'path' };
 
 export function callText(tool: string, args: Record<string, unknown>): string {
   const key = Object.hasOwn(COMPACT, tool) ? COMPACT[tool] : undefined;
@@ -48,6 +35,14 @@ export function callText(tool: string, args: Record<string, unknown>): string {
   const value = key && keys.length === 1 && keys[0] === key ? args[key] : undefined;
   return typeof value === 'string' ? value : canonical(args);
 }
+
+export function summaryOf(args: Record<string, unknown>, tool = ''): string {
+  const text = callText(tool, args);
+  return text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_LENGTH - 1)}…` : text;
+}
+
+export const summaryCut = (args: Record<string, unknown>, tool: string): boolean =>
+  callText(tool, args).length > SUMMARY_LENGTH;
 
 export function argumentsOf(text: string | undefined): Record<string, unknown> | undefined {
   try {

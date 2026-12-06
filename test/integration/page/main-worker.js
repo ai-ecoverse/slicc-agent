@@ -15,6 +15,7 @@ import {
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { xaiProvider } from '@earendil-works/pi-ai/providers/xai';
 import { MemoryStorage } from '@earendil-works/pi-durable';
+import { ApprovalsDoc } from '../../../src/approvals/record.ts';
 import { ScoopReviewDoc } from '../../../src/guests/scoop.ts';
 import {
   adobeProvider,
@@ -532,6 +533,21 @@ self.addEventListener('message', ({ data }) => {
         agents: host.agent.agents.state(),
       }))
       .then((seen) => data.conversations.postMessage(JSON.parse(JSON.stringify(seen))));
+  if (data?.editApproval)
+    void running
+      .then((host) =>
+        host.agent.harness.commit(async (tx) => {
+          const item = (await tx.doc(ApprovalsDoc)).items.find(
+            (entry) => entry.id === data.editApproval.id
+          );
+          if (!item) return false;
+          const { always, arguments: args } = data.editApproval;
+          if (always !== undefined) item.always = always;
+          if (args !== undefined) item.detail.arguments = args;
+          return true;
+        }, BACKGROUND_CONTEXT)
+      )
+      .then((done) => data.edited?.postMessage(done));
   if (data?.staleReviews)
     void running
       .then((host) =>
@@ -540,7 +556,7 @@ self.addEventListener('message', ({ data }) => {
           for (const conversation of (await tx.scanConversations({}, 1000)).items) {
             const review = await tx.doc(ScoopReviewDoc, conversation.id);
             if (!review.approval) continue;
-            delete review.rendering;
+            if (!data.keep) delete review.rendering;
             stale += 1;
           }
           return stale;

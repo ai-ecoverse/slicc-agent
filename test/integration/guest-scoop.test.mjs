@@ -103,13 +103,19 @@ async function boot(page, { steps, ttl = null, models = [] }) {
           channel.port1.onmessage = ({ data }) => resolve(data);
           worker.postMessage({ served: channel.port2 }, [channel.port2]);
         });
-      r.stale = () =>
+      r.stale = (stale = true) =>
         new Promise((resolve) => {
           const channel = new MessageChannel();
           channel.port1.onmessage = ({ data }) => resolve(data);
-          worker.postMessage({ staleReviews: channel.port2 }, [channel.port2]);
+          worker.postMessage({ staleReviews: channel.port2, keep: !stale }, [channel.port2]);
         });
       r.release = (name) => worker.postMessage({ gate: name });
+      r.edit = (patch) =>
+        new Promise((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ editApproval: patch, edited: channel.port2 }, [channel.port2]);
+        });
       r.requests = () =>
         new Promise((resolve) => {
           const channel = new MessageChannel();
@@ -487,5 +493,40 @@ test('a scoop review asked in an older form of the request is refused, not taken
     refused(
       "A guest started this run, and the scoop helper was asked about it in an older form, so its answer wasn't taken."
     ),
+  ]);
+});
+
+test('a scoop’s approval of a call whose arguments became unavailable while it reviewed is denied as unreadable, never taken', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [
+      bash('touch /tmp/scoop-unavailable'),
+      { gate: 'review', ...decide('approve', 'Looks fine.') },
+      answer('After.'),
+    ],
+  });
+  const seen = await staged(page, 'a call whose arguments became unavailable', async () => {
+    const { until, open, scoop, mint, join, send, said, results, settled, stale, release, edit } =
+      globalThis.r;
+    await open();
+    await scoop();
+    const guest = await join(await mint({ messages: 'off', tools: 'scoop:helper' }));
+    await send(guest, 'Make a file.');
+    await until(async () => (await stale(false)) > 0 && true, 'the review to start');
+    const item = globalThis.r.local.approvals.value.find((entry) => entry.kind === 'guest-tool');
+    const edited = await edit({ id: item.id, arguments: '"Arguments unavailable"' });
+    release('review');
+    await until(() => said().includes('After.'), 'the run');
+    const out = { edited, items: await settled(1), results: results() };
+    await guest.close();
+    return out;
+  });
+  assert.equal(seen.edited, true);
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-tool', 'rejected', 'host', 'unreadable']]
+  );
+  assert.deepEqual(seen.results, [
+    refused("A guest started this run, and the scoop helper can't read it whole."),
   ]);
 });

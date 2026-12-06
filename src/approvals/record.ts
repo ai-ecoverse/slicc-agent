@@ -2,6 +2,7 @@ import { defineDoc } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
 import { clears, fits, JUDGE_ALLOW, JUDGE_LOW, reaches } from './aligned.ts';
 import { personal } from './people.ts';
+import { longReason, readWhole, unreadOf } from './readable.ts';
 import { REASONS } from './reasons.ts';
 import { stoppable } from './stoppable.ts';
 
@@ -334,9 +335,19 @@ export function ruled(
   if (known === 'always' && scoopTier(by)) return { error: 'A scoop answers once or deny.' };
   if (known === 'always' && !personal(by))
     return { error: 'Always can only be answered by a person.' };
-  if (known === 'always' && !item.always)
+  if (known === 'always' && !(item.always && readWhole(item)))
     return { error: "Always isn't offered for this request." };
   if (!known) return { settle: { state: 'rejected', by, reason: REASONS.unknownAnswer } };
+  const unread = known === 'once' && scoopTier(by) ? unreadOf(item) : undefined;
+  if (unread)
+    return {
+      error: "This request can't be read whole, so it was denied.",
+      settle: {
+        state: 'rejected',
+        by: 'host',
+        reason: longReason(unread) ? REASONS.tooLong : REASONS.unreadable,
+      },
+    };
   if (known === 'stop') return stopped(item, by);
   const given = why(cleanReason(reason));
   if (known === 'deny') return { settle: { state: 'rejected', by, ...given } };

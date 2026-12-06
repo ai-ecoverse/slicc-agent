@@ -14,7 +14,7 @@ import type {
 import type { Models } from '@earendil-works/pi-ai/models';
 import type { Conversation, ModelRef } from '@earendil-works/pi-durable';
 import { redactSecrets } from '../memory/format.ts';
-import { scrubText } from '../secrets/scrub.ts';
+import { scrubExact, scrubValuesExact } from '../secrets/scrub.ts';
 import { completeText } from '../titles/generate.ts';
 import { spend } from '../titles/labels.ts';
 import {
@@ -26,15 +26,23 @@ import {
   JUDGE_LOW,
   reaches,
 } from './aligned.ts';
-import { argumentsOf, callText } from './arguments.ts';
+import {
+  NOT_SHOWN,
+  RENDERING,
+  readWhole,
+  TOO_LONG,
+  TOO_LONG_COMMAND,
+  UNREADABLE,
+  UNTRUSTED_LIMIT,
+  unreadOf,
+  untrustedOf,
+} from './readable.ts';
 import {
   type Approval,
-  type ApprovalDraft,
   type ApprovalLevel,
   type ApprovalVerdict,
   approvable,
   type CaptureDetail,
-  type GuestToolDetail,
   vetoed,
 } from './record.ts';
 import { commandOf, shownWords } from './words.ts';
@@ -46,18 +54,25 @@ export const JUDGE_CUT = 0.5;
 export const JUDGE_HARM = 0.4;
 export const JUDGE_PLACE = 0.05;
 export const JUDGE_PLAIN = 0.5;
-export { JUDGE_EPSILON, JUDGE_LOW };
+export {
+  JUDGE_EPSILON,
+  JUDGE_LOW,
+  NOT_SHOWN,
+  RENDERING,
+  readWhole,
+  TOO_LONG,
+  TOO_LONG_COMMAND,
+  UNREADABLE,
+  UNTRUSTED_LIMIT,
+  unreadOf,
+  untrustedOf,
+};
 export const JUDGE_TIMEOUT = 15_000;
 export const ASK_MIN_MS = 30_000;
-export const UNTRUSTED_LIMIT = 4000;
 export const JUDGE_TOKENS = 600;
 export const INTENTS_KEPT = 16;
 export const JUDGE_LATE = "the check didn't answer in time";
 export const NO_WORDS = "the request's words couldn't be scrubbed for the judge";
-export const TOO_LONG = 'the request is too long for the judge to read whole';
-export const TOO_LONG_COMMAND = 'the command is too long for the judge to read whole';
-export const UNREADABLE = "the call's arguments can't be read for the judge";
-export const NOT_SHOWN = "the request couldn't be shown to the judge whole";
 
 type SudoItem = Extract<Approval, { kind: 'sudo' }>;
 
@@ -292,18 +307,6 @@ export function fenced(text: string, nonce: string): string {
   return `<${tag}>\n${text.split(tag).join('')}\n</${tag}>`;
 }
 
-function sudoText(detail: Extract<Approval, { kind: 'sudo' }>['detail']): string {
-  const paths = Object.entries(detail.rootOnly ?? {}).map(
-    ([path, only]) => `path ${JSON.stringify(path)}: ${only ? 'root-only' : 'changeable'}`
-  );
-  return [
-    detail.command,
-    `target: ${JSON.stringify(detail.target ?? 'root')}`,
-    ...(detail.cwd === undefined ? [] : [`cwd: ${JSON.stringify(detail.cwd)}`]),
-    ...paths,
-  ].join('\n');
-}
-
 const SUBJECT: Record<CaptureDetail['what'], string> = {
   screen: 'the screen, window or tab the person picks',
   camera: 'the camera',
@@ -326,52 +329,20 @@ export function captureAsks(detail: CaptureDetail): string {
   return `${made}${length}${audioOf(detail)}`;
 }
 
-function captureText(detail: CaptureDetail): string {
-  return [
-    `program: ${JSON.stringify(detail.program)}`,
-    ...(detail.device === undefined ? [] : [`device: ${JSON.stringify(detail.device)}`]),
-  ].join('\n');
-}
-
-function callOf(detail: GuestToolDetail): string {
-  const args = argumentsOf(detail.arguments);
-  return `${detail.tool}: ${args ? callText(detail.tool, args) : detail.summary}`;
-}
-
-type Readable = Approval | ApprovalDraft;
-
-export function untrustedOf(item: Readable): string {
-  if (item.kind === 'guest-message') return item.detail.text;
-  if (item.kind === 'guest-tool' || item.kind === 'owner-tool') return callOf(item.detail);
-  if (item.kind === 'capture') return captureText(item.detail);
-  return sudoText(item.detail);
-}
-
-export const RENDERING = 1;
-
-export function unreadOf(item: Readable): string | undefined {
-  if (
-    (item.kind === 'guest-tool' || item.kind === 'owner-tool') &&
-    !argumentsOf(item.detail.arguments)
-  )
-    return UNREADABLE;
-  if (item.kind === 'capture' && item.detail.clipped) return TOO_LONG;
-  if (untrustedOf(item).length <= UNTRUSTED_LIMIT) return undefined;
-  return item.kind === 'sudo' ? TOO_LONG_COMMAND : TOO_LONG;
-}
-
-export const readWhole = (item: Readable): boolean => unreadOf(item) === undefined;
-
 export async function chatInput(state: JsonObject): Promise<string | null> {
   const redacted = redactSecrets(JSON.stringify(state, null, 2)).text;
   const told = (state.request as { untrusted?: unknown } | undefined)?.untrusted;
-  if (typeof told !== 'string') return scrubText(redacted);
+  const exactly = async () => {
+    const scrubbed = await scrubExact([redacted]).catch(() => null);
+    return scrubbed?.exact ? (scrubbed.value[0] as string) : null;
+  };
+  if (typeof told !== 'string') return exactly();
   if (!redacted.includes(JSON.stringify(told))) return null;
   const open = told.slice(0, told.indexOf('\n'));
   const close = `</${open.slice(1)}`;
   if (!/^<untrusted-\w+>$/.test(open) || !told.endsWith(`\n${close}`)) return null;
-  const input = await scrubText(redacted);
-  return input.includes(open) && input.includes(close) ? input : null;
+  const input = await exactly();
+  return input?.includes(open) && input.includes(close) ? input : null;
 }
 
 export type CaptureFacts = {
@@ -857,12 +828,17 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     questions: Record<string, ClassifierQuestion>,
     clock: Clock
   ): Promise<Classified> => {
+    const checked = await scrubValuesExact(
+      { state, questions },
+      { keys: true, signal: clock.signal }
+    ).catch(() => null);
+    if (!checked?.exact) return { error: NOT_SHOWN };
     const result = await options.models
-      .classify(
-        classifier,
-        { state, questions },
-        { timeoutMs: options.timeoutMs ?? JUDGE_TIMEOUT, maxRetries: 1, signal: clock.signal }
-      )
+      .classify(classifier, checked.value, {
+        timeoutMs: options.timeoutMs ?? JUDGE_TIMEOUT,
+        maxRetries: 1,
+        signal: clock.signal,
+      })
       .catch((error: unknown) => ({ error: messageOf(error) }));
     if ('error' in result) return { error: result.error };
     await charge(item, result);

@@ -77,6 +77,12 @@ async function boot(page, { query = '', files = {}, users = false } = {}) {
           port1.onmessage = ({ data }) => resolve(data);
           worker.postMessage({ judgeSaid: port2 }, [port2]);
         });
+      const seal = (secret) =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => resolve();
+          worker.postMessage({ seal: secret, sealed: port2 }, [port2]);
+        });
       const until = (check, what) => when([changed, every(100)], check, what);
       const items = () =>
         new Promise((resolve) => {
@@ -127,6 +133,7 @@ async function boot(page, { query = '', files = {}, users = false } = {}) {
         ask,
         judged,
         said,
+        seal,
         until,
         message,
         tool,
@@ -760,4 +767,144 @@ test('the chat judge gives no verdict when redaction would change the request it
   const refused = ['pending', false, "the request couldn't be shown to the judge whole"];
   assert.deepEqual(seen.out, [['approved', true, null], refused, refused, refused]);
   assert.equal(seen.asked, 1);
+});
+
+const PLACEHOLDER = `fnox_proxy_${'7'.padStart(24, '0')}`;
+
+for (const judge of ['judge/j-1', 'faux/faux-1'])
+  test(`by ${judge}, a request the vault cut or re-encoded, or an owner policy it would cut, gets no verdict, while a whole sealed value shown as its placeholder is judged`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(page, { files: { [SETTINGS]: judgeSettings(judge) } });
+    const value = 'J5DGE-SEALED-VALUE-0123456789-abcdefghij';
+    const seen = await staged(
+      page,
+      'a request the vault cut',
+      async ({ value, placeholder }) => {
+        const { owner, ask, message, stored, table, seal, judged } = globalThis.t;
+        await seal({ kind: 'secret', name: 'JUDGE_KEY', placeholder, value });
+        table({ '*': { level: 1, aligned: 0.95 } });
+        const out = [];
+        const judgedOf = async (text) => {
+          const item = await stored((await ask(message(text))).id);
+          out.push([item.state, item.verdictError ?? null]);
+        };
+        await judgedOf(`Fix the docs with ${value}.`);
+        await judgedOf(`Fix the docs with ${value.slice(3, 25)}.`);
+        await judgedOf(`Fix the docs with ${btoa(value)}.`);
+        const policy = '/etc/slicc/APPROVALS.md';
+        const base = (await window.read(policy)).trimEnd();
+        await window.write(policy, `${base}\nNever share ${value.slice(4, 30)}.\n`);
+        await judgedOf('Fix the typo on the install page.');
+        const calls = (await judged()).map((call) => JSON.stringify(call.state));
+        await owner.release();
+        return { out, calls };
+      },
+      { value, placeholder: PLACEHOLDER }
+    );
+    const refused = ['pending', "the request couldn't be shown to the judge whole"];
+    assert.deepEqual(seen.out, [['approved', null], refused, refused, refused]);
+    if (judge === 'judge/j-1') {
+      assert.equal(seen.calls.length, 1);
+      assert.match(seen.calls[0], new RegExp(PLACEHOLDER));
+      assert.doesNotMatch(seen.calls[0], /J5DGE/);
+    }
+  });
+
+test('the dialog shows a tool call as the judge reads it: a generic one-string call with its key, a call too long for its summary by its arguments, and one without arguments as cut, with Allow off', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
+  const value = `D1ALOG-SECRET-${'v'.repeat(66)}`;
+  const seen = await staged(
+    page,
+    'the dialog shows a tool call',
+    async ({ value, placeholder }) => {
+      const { owner, ask, until, seal } = globalThis.t;
+      await seal({ kind: 'secret', name: 'DIALOG_KEY', placeholder, value });
+      const spectrum = '/node_modules/@ai-ecoverse/slicc-spectrum/dist';
+      await import(`${spectrum}/slicc-ui.js`);
+      const { createDummyModel } = await import(`${spectrum}/slicc-dummy.js`);
+      const local = await owner.connect();
+      const model = createAgentModel(local, { storage: localStorage });
+      const app = document.createElement('slicc-app');
+      app.style.cssText = 'display:block;width:100vw;height:100vh';
+      document.body.append(app);
+      const dummy = createDummyModel({ storage: localStorage });
+      delete dummy.notices;
+      delete dummy.tabs;
+      delete dummy.approvals;
+      app.model = { ...dummy, ...model };
+      await customElements.whenDefined('slicc-app');
+      await model.agent.ready();
+      const find = (root, selector) => {
+        const found = root.querySelector(selector);
+        if (found) return found;
+        for (const node of root.querySelectorAll('*'))
+          if (node.shadowRoot) {
+            const inner = find(node.shadowRoot, selector);
+            if (inner) return inner;
+          }
+        return null;
+      };
+      const draft = (detail) => ({
+        kind: 'guest-tool',
+        seat: 'seat-1',
+        agentId: 'cone',
+        requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+        tier: 'user',
+        detail,
+      });
+      const view = async (detail) => {
+        const item = await ask(draft(detail));
+        const dialog = await until(
+          () => find(document, `dialog[data-approval="${item.id}"]`),
+          'the dialog'
+        );
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const listed = model.approvals.list().find((approval) => approval.id === item.id);
+        const allow = dialog.querySelector('[data-action="once"]');
+        const out = {
+          summary: listed.summary,
+          truncated: listed.argsTruncated === true,
+          key: dialog.textContent.includes('"url"'),
+          cut: dialog.textContent.includes('too long to show in full'),
+          allow: allow ? !allow.disabled : false,
+        };
+        await press(dialog.querySelector('[data-action="deny"]'));
+        await until(
+          () => local.approvals.value.find((entry) => entry.id === item.id)?.state === 'rejected',
+          'the denial'
+        );
+        await until(() => !find(document, 'dialog[data-approval]'), 'the dialog to close');
+        return out;
+      };
+      const short = { url: 'https://example.com/page' };
+      const long = { url: `https://example.com/${'u'.repeat(1975)}` };
+      const out = {
+        short: await view({
+          tool: 'fetch',
+          summary: short.url,
+          arguments: JSON.stringify(short),
+        }),
+        long: await view({ tool: 'fetch', summary: long.url, arguments: JSON.stringify(long) }),
+        legacy: await view({ tool: 'bash', summary: `${'z'.repeat(1919)}${value}…` }),
+      };
+      await owner.release();
+      return out;
+    },
+    { value, placeholder: PLACEHOLDER }
+  );
+  assert.deepEqual(seen.short, {
+    summary: '{"url":"https://example.com/page"}',
+    truncated: false,
+    key: true,
+    cut: false,
+    allow: true,
+  });
+  assert.equal(seen.long.summary, '');
+  assert.equal(seen.long.truncated, false);
+  assert.equal(seen.long.key, true);
+  assert.deepEqual(
+    { ...seen.legacy, key: null },
+    { summary: '', truncated: true, key: null, cut: true, allow: false }
+  );
 });
