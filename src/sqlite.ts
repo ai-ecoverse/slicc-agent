@@ -7,6 +7,7 @@ import {
   type SqliteValue,
 } from '@earendil-works/pi-durable/storage/sqlite';
 import init, { type Database, type PreparedStatement } from '@sqlite.org/sqlite-wasm';
+import { repairStoredIdentities } from './identities.ts';
 import { holdLock, type PoolAccess, settlePool, vfsName, writeProfile } from './opfs-pool.ts';
 import { agentVersion } from './system.ts';
 
@@ -198,7 +199,9 @@ export async function openOpfsSqliteStorage(options: OpfsSqliteOptions = {}): Pr
     const pool = await sqlite3.installOpfsSAHPoolVfs({ name: vfsName(directory), directory });
     const db = new pool.OpfsSAHPoolDb(options.file ?? '/agent.sqlite');
     db.exec('PRAGMA journal_mode = TRUNCATE');
-    return await SqliteStorage.open(new WasmSqliteDatabase(db, release));
+    const database = new WasmSqliteDatabase(db, release);
+    await repairStoredIdentities(database);
+    return await SqliteStorage.open(database);
   } catch (error) {
     release();
     throw error;

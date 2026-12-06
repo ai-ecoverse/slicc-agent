@@ -1,5 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
+import { idRefusal } from '../identities.ts';
 import type { CronRun } from '../licks/crontab.ts';
 import type { Answer } from './service.ts';
 
@@ -158,6 +159,11 @@ export function controlPlane(
       const bytes = await env.readBinaryFile(`${requests}/${id}`, context);
       if (!bytes.ok) return;
       await env.writeFile(`${responses}/${id}.ack`, '', context);
+      const refused = idRefusal("agent: this request's id", id);
+      if (refused) {
+        await answer(id, { code: 2, out: `${refused}\n` }, context);
+        return;
+      }
       const parsed = parseRequest(id, bytes.value);
       const request = parsed && options.user ? { ...parsed, user: options.user } : parsed;
       if (!request) {

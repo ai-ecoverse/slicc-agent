@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, Harness, TaskId } from '@earendil-works/pi-durable';
 import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
 import type { InheritedTaint } from '../guests/guard.ts';
+import { idRefusal } from '../identities.ts';
 import type { Activity } from '../kernel/activity.ts';
 import type { Jobs } from '../kernel/jobs.ts';
 import { ROOT_USER } from '../layout.ts';
@@ -392,6 +393,8 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
       const entry = webhooks.get(name);
       if (!entry) return false;
       const event = await webhookEvent(name, entry, delivery, options.fetch);
+      const refused = idRefusal("A webhook delivery's id", event?.eventId);
+      if (refused) throw new Error(refused);
       if (event) await deliver(event, context);
       return true;
     },

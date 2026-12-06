@@ -10,6 +10,7 @@ const page = {
     'test/integration/page/handoff-worker.js',
     'test/integration/page/failure-worker.js',
     'test/integration/page/upgrade-worker.js',
+    'test/integration/page/identities-worker.js',
     'test/integration/page/legacy-worker.js',
     'test/integration/page/page.js',
     'test/integration/page/main-worker.js',
