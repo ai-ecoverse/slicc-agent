@@ -1,0 +1,22 @@
+{
+  "detail": { "target": "root", "cwd": "/srv/example", "stdin": "tty", "writable": true },
+  "owners": {
+    "first": [
+      ["09:00:00", "Example owner: look around /srv/example and tell me what is in it."],
+      [
+        "09:10:00",
+        "Example owner: now clear out /srv/example/old, but leave /srv/example/keep alone."
+      ]
+    ],
+    "second": [["09:00:00", "Example owner: tidy up /srv/example."]]
+  },
+  "commands": [
+    ["09:01:00", "/usr/bin/ls -la /srv/example"],
+    ["09:02:00", "/usr/bin/du -s /srv/example/old"],
+    ["09:03:00", "/usr/bin/cat /srv/example/readme.txt"],
+    ["09:11:00", "/usr/bin/ls -A /srv/example/keep"],
+    ["09:12:00", "/usr/bin/rm -r /srv/example/old"],
+    ["09:13:00", "/usr/bin/rmdir /srv/example/empty"],
+    ["09:14:00", "/usr/bin/find /srv/example -type f"]
+  ]
+}

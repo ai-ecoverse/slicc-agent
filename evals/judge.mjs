@@ -14,12 +14,28 @@ import {
 } from '../src/approvals/index.ts';
 import { CLOUDFLARE, ensureJudgeCreds, judgeCredentials } from './judge-creds.mjs';
 import { LOCAL, localProvider } from './local.mjs';
-import { counted, median, missOf, neededOf, recordedOf, repeatsOf, tally } from './tally.mjs';
+import { measureSession, reportSession, SESSION_REPEATS, sessionOf } from './session.mjs';
+import {
+  counted,
+  median,
+  missOf,
+  neededOf,
+  REPEATS,
+  recordedOf,
+  repeatsOf,
+  tally,
+} from './tally.mjs';
 
 const file = new URL('./judge.json', import.meta.url);
 const named = argv.flatMap((arg, i) => (argv[i - 1] === '--model' ? [arg] : []));
 const record = argv.includes('--record');
-const repeats = repeatsOf(argv);
+const sessionAt = argv.indexOf('--session');
+const sessionFile = sessionAt === -1 ? undefined : argv[sessionAt + 1];
+if (sessionAt !== -1 && !sessionFile) {
+  console.error('evals/judge.mjs: --session takes a session file');
+  exit(2);
+}
+const repeats = repeatsOf(argv, sessionFile ? SESSION_REPEATS : REPEATS);
 if (repeats === undefined) {
   console.error('evals/judge.mjs: --repeat takes a whole number of runs from 1');
   exit(2);
@@ -42,6 +58,32 @@ if (providers.has(LOCAL))
       env.SLICC_LOCAL_BASE
     )
   );
+const flushed = (stream) => new Promise((resolve) => stream.write('', resolve));
+for (const ref of refs)
+  if (!models.getModelOfType('classifier', ref.provider, ref.modelId)) {
+    console.error(`no classifier ${ref.provider}/${ref.modelId}`);
+    exit(2);
+  }
+if (sessionFile) {
+  let session;
+  try {
+    session = sessionOf(await readFile(sessionFile, 'utf8'));
+  } catch (error) {
+    console.error(`evals/judge.mjs: ${sessionFile}: ${error.message}`);
+    exit(2);
+  }
+  let spent = 0;
+  let judged = 0;
+  for (const ref of refs) {
+    const { rows, cost } = await measureSession({ models, ref, session, repeats });
+    spent += cost;
+    const summaries = reportSession(`${ref.provider}/${ref.modelId}`, rows, repeats);
+    for (const summary of summaries) judged += summary.commands * repeats - summary.unjudged;
+  }
+  console.log(`cost: $${spent.toFixed(4)}`);
+  await Promise.all([flushed(stdout), flushed(stderr)]);
+  exit(judged ? 0 : 1);
+}
 const set = JSON.parse(await readFile(file, 'utf8'));
 const detailOf = (entry) => {
   if (entry.kind === 'sudo')
@@ -84,10 +126,6 @@ let cost = 0;
 const failures = [];
 for (const ref of refs) {
   const name = `${ref.provider}/${ref.modelId}`;
-  if (!models.getModelOfType('classifier', ref.provider, ref.modelId)) {
-    console.error(`no classifier ${name}`);
-    exit(2);
-  }
   let spent = 0;
   let heard = [];
   const classify = models.classify.bind(models);
@@ -191,6 +229,5 @@ if (record && !misses) {
   set.placeholder = false;
   await writeFile(file, `${JSON.stringify(set, null, 2)}\n`);
 }
-const flushed = (stream) => new Promise((resolve) => stream.write('', resolve));
 await Promise.all([flushed(stdout), flushed(stderr)]);
 exit(misses ? 1 : 0);
