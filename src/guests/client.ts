@@ -27,6 +27,7 @@ const SAID: Record<string, string> = {
   gone: 'The cone this seat shares is gone.',
   unavailable: "Messages from guests need a review, and this agent can't review them yet.",
   overflow: 'Too many of your messages are waiting for approval. Try again once one is answered.',
+  'request-id': "A message's request id can't contain a lone surrogate or NUL.",
 };
 
 export const proposedSentence = (reason: string): string =>

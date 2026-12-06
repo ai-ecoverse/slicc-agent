@@ -5,6 +5,7 @@ import type { Agents } from '../agents.ts';
 import { OMITTED, shownRules } from '../approvals/arguments.ts';
 import type { Approvals } from '../approvals/index.ts';
 import type { ApprovalPolicies } from '../approvals/policy.ts';
+import { wellFormedId } from '../identities.ts';
 import { UNSCRUBBED } from '../secrets/device-text.ts';
 import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
@@ -174,13 +175,11 @@ export async function prepare(
     request.requestId.length <= MAX_REQUEST
       ? request.requestId
       : crypto.randomUUID();
+  const requestId = `${GUEST_REQUEST}${record.id}:${asked}`;
+  if (!wellFormedId(requestId)) return unanswered('request-id');
   await scrubHold().ready(signal);
   const { value, exact } = await scrubExact([text], { signal });
-  return {
-    text: value[0] as string,
-    requestId: `${GUEST_REQUEST}${record.id}:${asked}`,
-    cut: !exact,
-  };
+  return { text: value[0] as string, requestId, cut: !exact };
 }
 
 export async function place(

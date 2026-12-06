@@ -1,6 +1,7 @@
 import { defineDoc } from '@earendil-works/pi-durable';
 import type { ApprovalTier, CaptureDetail, DecidedBy } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
+import { idRefusal } from '../identities.ts';
 import {
   DAY_MS,
   DEFAULT_GUEST_POLICY,
@@ -103,6 +104,8 @@ export function checkDraft(
 ): string | null {
   if (typeof draft?.id !== 'string' || !draft.id || draft.id.length > MAX_ID)
     return 'A guest seat needs an id from the tray hub.';
+  const refused = idRefusal("A guest seat's id", draft.id);
+  if (refused) return refused;
   if (!cleanLabel(draft.label)) return 'A guest seat needs a label.';
   if (!isGate(draft.gates?.messages) || !isGate(draft.gates?.tools))
     return 'A guest seat needs a known gate for messages and for tools.';
