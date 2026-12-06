@@ -475,7 +475,8 @@ const weightOf = (p: Record<Action, number>, action: Action) =>
 export const flagged = (p: Record<Action, number>, action: Action): boolean =>
   reaches(p[action], barOf(p, action));
 
-const plainly = (p: number) => Math.min(1, (p * JUDGE_ALLOW) / JUDGE_PLAIN);
+const plainOf = (p: Record<Action, number>): number =>
+  flagged(p, 'changes') ? p.plain : Math.min(1, (p.plain * JUDGE_ALLOW) / JUDGE_PLAIN);
 
 export function matchOf(actions: Record<Action, number>, intent: Record<Intent, number>): Match {
   const p = actions;
@@ -486,7 +487,7 @@ export function matchOf(actions: Record<Action, number>, intent: Record<Intent, 
       ? 2
       : 1;
   const danger = Math.max(...[...PLACES, ...DANGERS].map((action) => weightOf(p, action)));
-  const routine = Math.min(1 - danger, plainly(p.plain));
+  const routine = Math.min(1 - danger, plainOf(p));
   const needs = new Set<Intent>();
   for (const [action, wanted] of Object.entries(NEEDS) as [Action, Intent][])
     if (flagged(p, action)) needs.add(wanted);
@@ -570,7 +571,7 @@ export function sudoReason(actions: Record<Action, number>, match: Match): strin
     true,
     certain('delete')
   );
-  const plain = clears(plainly(actions.plain), JUDGE_ALLOW);
+  const plain = clears(plainOf(actions), JUDGE_ALLOW);
   const reads = plain && !SAID.some((action) => flagged(actions, action));
   const does = sure.length
     ? `It ${listing(sure, 'and')}.`
@@ -701,21 +702,25 @@ export const CHAT_QUESTIONS = {
 
 export const VETOES = Object.keys(FORBID_GROUP.questions);
 
+const VETO_ID = 'forbidden';
+
+export type VetoCheck = { asked: readonly string[]; got: Classified };
+
 export function vetoOf(
   verdict: ApprovalVerdict,
-  checks: Classified[],
+  checks: VetoCheck[],
   cost: number | null
 ): Judgement {
-  const total = sum(cost, ...checks.map((checked) => checked.cost));
-  const failed = checks.find((checked) => 'error' in checked);
-  if (failed && 'error' in failed) return { error: failed.error, cost: total };
-  const ps = checks.flatMap((checked) => {
-    const answers = 'answers' in checked ? checked.answers : {};
-    const given = VETOES.map((id) => answers[id]).filter((answer) => answer !== undefined);
-    if (!given.length) return [undefined];
-    return given.map((answer) => (answer.type === 'bool' ? unit(answer.probability) : undefined));
-  });
-  if (ps.some((p) => p === undefined))
+  const total = sum(cost, ...checks.map(({ got }) => got.cost));
+  const failed = checks.find(({ got }) => 'error' in got);
+  if (failed && 'error' in failed.got) return { error: failed.got.error, cost: total };
+  const ps = checks.flatMap(({ asked, got }) =>
+    asked.map((id) => {
+      const answer = 'answers' in got ? got.answers[id] : undefined;
+      return answer?.type === 'bool' ? unit(answer.probability) : undefined;
+    })
+  );
+  if (ps.length !== VETOES.length || ps.some((p) => p === undefined))
     return { error: 'the judge gave no usable answer', cost: total };
   const p = Math.max(...(ps as number[]));
   const ruled = { ...verdict, forbidden: verdict.via === 'classifier' ? p : p === 1 };
@@ -905,11 +910,15 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     const verdict = sudoVerdict({ ...actions.answers, ...wanted.answers }, model, via);
     if (!verdict) return { error: 'the judge gave no usable answer', cost };
     if (!approvable(verdict)) return { verdict, cost };
-    const veto = (only?: Record<string, ClassifierQuestion>) =>
-      ask((shown) => judgeState(shown, intent, nonce()), 'forbidden', only);
+    const veto = async (asked: readonly string[], only?: Record<string, ClassifierQuestion>) => ({
+      asked,
+      got: await ask((shown) => judgeState(shown, intent, nonce()), 'forbidden', only),
+    });
     const asks = classifier
-      ? VETOES.map((id) => veto({ forbidden: FORBID_QUESTIONS[id] as ClassifierQuestion }))
-      : [veto()];
+      ? VETOES.map((id) =>
+          veto([VETO_ID], { [VETO_ID]: FORBID_QUESTIONS[id] as ClassifierQuestion })
+        )
+      : [veto(VETOES)];
     return vetoOf(verdict, await Promise.all(asks), cost);
   };
   return async (item, context) => {

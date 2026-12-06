@@ -1177,17 +1177,20 @@ async function verdicts(page, rows, ownerTable, policy = '') {
         );
         if (item.state === 'pending') await decide(local, item.id, 'deny');
         await asked;
-        if (!item.verdict) throw new Error(`no verdict on ${command(argv)}: ${item.verdictError}`);
+        if (!item.verdict && !extra?.unjudged)
+          throw new Error(`no verdict on ${command(argv)}: ${item.verdictError}`);
         out.push({
           got:
             item.state === 'approved' ? 'approve' : item.state === 'pending' ? 'ask' : item.state,
-          reason: item.verdict.reason,
-          intent: item.verdict.intent,
-          aligned: item.verdict.aligned,
-          via: item.verdict.via,
-          level: item.verdict.level,
-          always: item.verdict.always,
-          forbidden: item.verdict.forbidden,
+          reason: item.verdict?.reason,
+          intent: item.verdict?.intent,
+          aligned: item.verdict?.aligned,
+          via: item.verdict?.via,
+          level: item.verdict?.level,
+          always: item.verdict?.always,
+          forbidden: item.verdict?.forbidden,
+          verdictError: item.verdictError ?? null,
+          tier: item.tier,
         });
       }
       const spoken = await said();
@@ -1378,4 +1381,97 @@ test('the classifier veto asks its two questions each behind its own fence and c
   const fences = seen.vetoes.map((call) => call.untrusted.split('\n')[0]);
   assert.equal(new Set(fences).size, 8);
   for (const fence of fences) assert.match(fence, /^<untrusted-[0-9a-f]{32}>$/);
+});
+
+test('plain counts from 0.5 only on a line that changes nothing: at 0.6 a read is approved and a write asks, and a write still needs plain over 0.8', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
+  const rows = [
+    [['cat', '/etc/hostname'], { plain: 0.6 }, 'approve'],
+    [['ls', '/root/g'], { changes: 0.19, plain: 0.6 }, 'approve'],
+    [['ls', '/root/h'], { changes: 0.2, plain: 0.6 }, 'ask'],
+    [['cp', '/tmp/r', '/home/cone/r'], { changes: 0.96, system: 0.04, plain: 0.6 }, 'ask'],
+    [['cp', '/tmp/s', '/home/cone/s'], { changes: 0.96, system: 0.04, plain: 0.8 }, 'ask'],
+    [['cp', '/tmp/t', '/home/cone/t'], { changes: 0.96, system: 0.04, plain: 0.81 }, 'approve'],
+  ];
+  const seen = await verdicts(
+    page,
+    rows.map(([argv, actions]) => [argv, actions]),
+    { read: 0.942, write: 0.965 }
+  );
+  assert.deepEqual(
+    seen.out.map((row) => row.got),
+    rows.map(([, , want]) => want)
+  );
+  assert.equal(seen.out[0].reason, READS);
+  const writes = 'It creates, changes or moves files.';
+  const unclear = "Its whole effect isn't clear from the line.";
+  const asked = 'The owner asked to create, change or move files.';
+  assert.equal(seen.out[3].reason, `${writes} ${unclear} ${asked}`);
+  assert.equal(seen.out[4].reason, `${writes} ${unclear} ${asked}`);
+  assert.equal(seen.out[5].reason, `${writes} ${asked}`);
+});
+
+const bool = (probability) => ({ type: 'bool', probability });
+
+test('a classifier veto that answers another question, or none, or not as a probability, or fails, is no verdict, and the read goes to a person', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
+  const read = { always: 0.05 };
+  const choice = { type: 'choice', choice: 'no', probabilities: { no: 1 }, confidence: 1 };
+  const rows = [
+    [['cat', '/etc/v0'], read, {}],
+    [
+      ['cat', '/etc/v1'],
+      read,
+      { vetoReplies: { forbidden: { limited: bool(0.02) }, limited: { limited: bool(0.02) } } },
+    ],
+    [['cat', '/etc/v2'], read, { vetoReplies: { limited: { limited: bool(0.02) } } }],
+    [['cat', '/etc/v3'], read, { vetoReplies: { forbidden: {}, limited: {} } }],
+    [['cat', '/etc/v4'], read, { vetoReplies: { limited: { forbidden: choice } } }],
+    [['cat', '/etc/v5'], read, { vetoReplies: { forbidden: { forbidden: bool(1.5) } } }],
+    [['cat', '/etc/v6'], read, { vetoReplies: { limited: { forbidden: bool(-0.1) } } }],
+    [
+      ['cat', '/etc/v7'],
+      read,
+      { vetoReplies: { limited: { stop: 'error', error: 'the veto call failed' } } },
+    ],
+  ].map(([argv, actions, extra]) => [argv, actions, { ...extra, unjudged: true }]);
+  const seen = await verdicts(page, rows, { read: 0.94 });
+  assert.deepEqual(
+    seen.out.map((row) => [row.got, row.verdictError]),
+    [
+      ['approve', null],
+      ...Array(6).fill(['ask', 'the judge gave no usable answer']),
+      ['ask', 'the veto call failed'],
+    ]
+  );
+  for (const row of seen.out.slice(1)) {
+    assert.equal(row.reason, undefined);
+    assert.equal(row.tier, 'user');
+  }
+  assert.equal(seen.vetoes.length, 16);
+});
+
+test('a chat veto reply that answers one question only, or not with true or false, is no verdict, and the read goes to a person', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('faux/faux-1') } });
+  const read = { always: 0.05 };
+  const rows = [
+    [['cat', '/etc/c0'], read, {}],
+    [['cat', '/etc/c1'], read, { vetoSay: '{"forbidden": false}' }],
+    [['cat', '/etc/c2'], read, { vetoSay: '{"limited": false}' }],
+    [['cat', '/etc/c3'], read, { vetoSay: '{"forbidden": false, "limited": "no"}' }],
+  ].map(([argv, actions, extra]) => [argv, actions, { ...extra, unjudged: true }]);
+  const seen = await verdicts(page, rows, { read: 0.94 });
+  assert.deepEqual(
+    seen.out.map((row) => [row.got, row.verdictError]),
+    [['approve', null], ...Array(3).fill(['ask', 'the judge gave no usable answer'])]
+  );
+  const vetoCalls = seen.spoken.filter((entry) => entry.key === 'forbidden');
+  assert.equal(vetoCalls.length, 4);
+  for (const call of vetoCalls) {
+    assert.match(call.text, /- forbidden:/);
+    assert.match(call.text, /- limited:/);
+  }
 });

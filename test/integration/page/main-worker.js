@@ -468,6 +468,8 @@ async function judgeSay(context, options, model) {
       state,
       model: `${model.provider}/${model.id}`,
     });
+    const said = vetoStep(state).vetoSay;
+    if (said !== undefined) return fauxAssistantMessage(said);
     return fauxAssistantMessage(
       JSON.stringify({
         forbidden: forbiddenOf(state) >= 0.5,
@@ -1104,11 +1106,11 @@ const ownerTable = (state) => {
     )
     .reduce((table, [, more]) => ({ ...table, ...more }), base);
 };
-const vetoOf = (state, id) => {
+const vetoStep = (state) => {
   const told = inner(state.request.untrusted);
-  const step = judgeTable[told] ?? judgeTable[told.split('\n')[0]] ?? {};
-  return step[id] ?? ownerTable(state)[id] ?? 0.02;
+  return judgeTable[told] ?? judgeTable[told.split('\n')[0]] ?? {};
 };
+const vetoOf = (state, id) => vetoStep(state)[id] ?? ownerTable(state)[id] ?? 0.02;
 const forbiddenOf = (state) => vetoOf(state, 'forbidden');
 const chatIntent = (state) => {
   const table = ownerTable(state);
@@ -1164,6 +1166,10 @@ async function classify(model, context, options) {
       ? 'limited'
       : 'forbidden';
     vetoes.push({ question: veto, untrusted: context.state.request.untrusted });
+    const reply = vetoStep(context.state).vetoReplies?.[veto];
+    if (reply?.stop)
+      return { ...base, answers: {}, usage, stopReason: reply.stop, errorMessage: reply.error };
+    if (reply) return { ...base, answers: reply, usage, stopReason: 'stop' };
     const p = vetoOf(context.state, veto);
     return { ...base, answers: bools({ forbidden: p }), usage, stopReason: 'stop' };
   }
