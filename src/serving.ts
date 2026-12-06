@@ -80,7 +80,14 @@ export interface Admitted {
   readonly granted: ReadonlySet<string>;
 }
 
+export interface Declared {
+  readonly state: readonly string[];
+  readonly methods: readonly string[];
+  readonly ticks: Readonly<Record<string, Tick>>;
+}
+
 interface Step {
+  readonly declared: Declared;
   readonly variants: Variants;
   readonly methods: readonly string[];
   readonly members: ReadonlySet<string>;
@@ -180,7 +187,19 @@ function stepOf(
       return [variant, { state: state.filter(has), methods: methods.filter(has) }];
     })
   );
-  return { variants, methods, members, plain, ticks: new Set(Object.keys(ticks)), grants, seats };
+  const giving = Object.fromEntries(
+    Object.entries(ticks).map(([tick, { gives }]) => [tick, { gives: gives.filter(present) }])
+  );
+  return {
+    declared: { state, methods, ticks: giving },
+    variants,
+    methods,
+    members,
+    plain,
+    ticks: new Set(Object.keys(ticks)),
+    grants,
+    seats,
+  };
 }
 
 function addedOf(name: string, declared: Declaration, since: number, history: History) {
@@ -244,6 +263,8 @@ export function contract(name: string, declared: Declaration, history: History =
 }
 
 export const variantsOf = (made: Contract): Variants | undefined => steps.get(made)?.variants;
+
+export const declaredOf = (made: Contract): Declared | undefined => steps.get(made)?.declared;
 
 const seatFor = (principal: AgentPrincipal): Seat =>
   principal.kind === 'host' ? 'control' : principal.kind;
