@@ -25,6 +25,7 @@ import type { Deliveries } from './deliveries.ts';
 import type { FreezerRuntime } from './freezer/index.ts';
 import type { ImportResult } from './freezer/v6.ts';
 import type { Guests } from './guests/index.ts';
+import { idRefusal } from './identities.ts';
 import type { LickSources, Licks } from './licks/index.ts';
 import { LICK_STATE_KIND } from './licks/state.ts';
 import type { MemoryRuntime } from './memory/index.ts';
@@ -684,6 +685,11 @@ export function createAgentControl(
       }
     });
   const delivered = (request: SendRequest, expected: number | undefined, context: Context) => {
+    const refused = idRefusal('A request id', request.requestId);
+    if (refused)
+      return accepted(async () => {
+        throw new SendRefused('EINVAL', refused);
+      });
     const target = () =>
       expected === undefined
         ? conversationFor(request.agentId, context)
