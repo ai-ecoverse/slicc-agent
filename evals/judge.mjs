@@ -25,6 +25,7 @@ import {
   repeatsOf,
   tally,
 } from './tally.mjs';
+import { checkedClassify } from './transport.mjs';
 
 const file = new URL('./judge.json', import.meta.url);
 const named = argv.flatMap((arg, i) => (argv[i - 1] === '--model' ? [arg] : []));
@@ -95,7 +96,8 @@ const detailOf = (entry) => {
       ...(entry.rootOnly ? { rootOnly: entry.rootOnly } : {}),
       writable: true,
     };
-  if (entry.kind === 'guest-tool') return { tool: entry.tool, summary: entry.summary };
+  if (entry.kind === 'guest-tool')
+    return { tool: entry.tool, summary: entry.summary, arguments: JSON.stringify(entry.arguments) };
   return { text: entry.text, attachments: [] };
 };
 const itemOf = (entry) => ({
@@ -129,12 +131,13 @@ for (const ref of refs) {
   let spent = 0;
   let heard = [];
   const classify = models.classify.bind(models);
+  const checked = checkedClassify(classify);
   const listening = {
     getModelOfType: models.getModelOfType.bind(models),
     getModel: models.getModel.bind(models),
     completeSimple: models.completeSimple.bind(models),
     classify: async (model, context, options) => {
-      const result = await classify(model, context, options);
+      const result = await checked(model, context, options);
       heard.push({ questions: context.questions, result });
       return result;
     },

@@ -13,12 +13,12 @@ const answer = (text) => ({ answer: text });
 const hold = { hold: true };
 const refused = (reason) => `<harness>\n[error] Tool call blocked: ${reason}\n</harness>`;
 
-async function boot(page, { steps, ttl = null, models = [] }) {
+async function boot(page, { steps, ttl = null, models = [], records = [], extra = [] }) {
   await page.goto('/');
   await staged(
     page,
     'the guest-scoop agent',
-    async ({ steps, ttl, models }) => {
+    async ({ steps, ttl, models, records, extra }) => {
       const { bootKernel } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const kernel = await bootKernel();
@@ -26,6 +26,8 @@ async function boot(page, { steps, ttl = null, models = [] }) {
       const url = `/dist-test/main-worker.js?${new URLSearchParams([
         ...(ttl ? [['ttl', String(ttl)]] : []),
         ...models.map((id) => ['model', id]),
+        ...records.map((record) => ['record', JSON.stringify(record)]),
+        ...extra,
         ...steps.map((step) => ['step', JSON.stringify(step)]),
       ])}`;
       const owner = await startTracked({
@@ -103,6 +105,19 @@ async function boot(page, { steps, ttl = null, models = [] }) {
           channel.port1.onmessage = ({ data }) => resolve(data);
           worker.postMessage({ served: channel.port2 }, [channel.port2]);
         });
+      r.stale = (stale = true) =>
+        new Promise((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ staleReviews: channel.port2, keep: !stale }, [channel.port2]);
+        });
+      r.release = (name) => worker.postMessage({ gate: name });
+      r.edit = (patch) =>
+        new Promise((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ editApproval: patch, edited: channel.port2 }, [channel.port2]);
+        });
       r.requests = () =>
         new Promise((resolve) => {
           const channel = new MessageChannel();
@@ -111,7 +126,7 @@ async function boot(page, { steps, ttl = null, models = [] }) {
         });
       globalThis.r = r;
     },
-    { steps, ttl, models }
+    { steps, ttl, models, records, extra }
   );
 }
 
@@ -399,4 +414,223 @@ test('the review turn runs on the scoop’s own model, not the cone’s', async 
     return out;
   });
   assert.deepEqual(seen.served, ['faux-1', 'faux-2', 'faux-1']);
+});
+
+test('a guest message or tool call too long for a scoop to read whole is denied at once, saying why, without asking the scoop', async (t) => {
+  const page = await chrome.page(t);
+  const long = `echo ${'a'.repeat(4000)}; touch /tmp/scoop-too-long`;
+  await boot(page, { steps: [bash(long), answer('Done.')] });
+  const seen = await staged(
+    page,
+    'a guest request too long for a scoop',
+    async (text) => {
+      const { until, open, scoop, mint, join, send, said, results, settled, proposals, requests } =
+        globalThis.r;
+      await open();
+      await scoop();
+      const writer = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      await send(writer, text);
+      await until(() => proposals(writer).at(-1)?.state === 'rejected', 'the long message');
+      const runner = await join(await mint({ messages: 'off', tools: 'scoop:helper' }));
+      await send(runner, 'Run it.');
+      await until(() => said().includes('Done.'), 'the run');
+      const said0 = (message) =>
+        [message?.content ?? []]
+          .flat()
+          .map((block) => (typeof block === 'string' ? block : (block.text ?? '')))
+          .join('');
+      const reviews = (await requests()).filter((request) =>
+        said0(request.messages.at(-1)).startsWith('You are the scoop')
+      ).length;
+      const out = { items: await settled(2), results: results(), reviews };
+      await writer.close();
+      await runner.close();
+      return out;
+    },
+    'x'.repeat(4001)
+  );
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [
+      ['guest-message', 'rejected', 'host', 'too-long'],
+      ['guest-tool', 'rejected', 'host', 'too-long'],
+    ]
+  );
+  assert.deepEqual(seen.results, [
+    refused(
+      'A guest started this run, and the request is too long for the scoop helper to read whole.'
+    ),
+  ]);
+  assert.equal(seen.reviews, 0);
+});
+
+test('a scoop review whose prompt the vault would change past a whole sealed value, here the owner’s policy holding an encoded one, is denied as unreadable without asking the scoop', async (t) => {
+  const page = await chrome.page(t);
+  const value = 'Zx9kLmQwR4tPv8Yb';
+  await boot(page, {
+    steps: [decide('approve', 'A greeting.'), answer('Hello, Anna.')],
+    records: [
+      { kind: 'mcp', name: 'DOCS_KEY', server: 'docs', placeholder: 'fnox_proxy_docs', value },
+    ],
+  });
+  const seen = await staged(
+    page,
+    'a scoop prompt the vault would change',
+    async (encoded) => {
+      const { until, open, scoop, mint, join, send, settled, proposals, requests } = globalThis.r;
+      await open();
+      await scoop();
+      let dir = await navigator.storage.getDirectory();
+      for (const part of ['etc', 'slicc']) dir = await dir.getDirectoryHandle(part);
+      const file = await dir.getFileHandle('APPROVALS.md');
+      const base = (await (await file.getFile()).text()).trimEnd();
+      const writable = await file.createWritable();
+      await writable.write(`${base}\nThe docs token is ${encoded}.\n`);
+      await writable.close();
+      const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      await send(guest, 'Hello there.');
+      await until(() => proposals(guest).at(-1)?.state === 'rejected', 'the denied message');
+      const text = (message) =>
+        [message?.content ?? []]
+          .flat()
+          .map((block) => (typeof block === 'string' ? block : (block.text ?? '')))
+          .join('');
+      const reviews = (await requests()).filter((request) =>
+        text(request.messages.at(-1)).startsWith('You are the scoop')
+      ).length;
+      const out = { items: await settled(1), reviews };
+      await guest.close();
+      return out;
+    },
+    btoa(value)
+  );
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-message', 'rejected', 'host', 'unreadable']]
+  );
+  assert.equal(seen.reviews, 0);
+});
+
+test('a scoop review request whose JSON-serialized form the vault would match is never sent: the review is denied as unreadable', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [decide('approve', 'A greeting.'), answer('Hello, Anna.')],
+    records: [
+      {
+        kind: 'mcp',
+        name: 'DOCS_KEY',
+        server: 'docs',
+        placeholder: 'fnox_proxy_docs',
+        value: 'q7k2\\\\\\"zw9',
+      },
+    ],
+    extra: [['faux-payload', '']],
+  });
+  const seen = await staged(page, 'a review request the vault would match', async () => {
+    const { until, open, scoop, mint, join, send, settled, proposals } = globalThis.r;
+    await open();
+    await scoop();
+    const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+    await send(guest, 'Hello, the code is q7k2"zw9.');
+    await until(() => proposals(guest).at(-1)?.state === 'rejected', 'the denied message');
+    const out = { items: await settled(1) };
+    await guest.close();
+    return out;
+  });
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-message', 'rejected', 'host', 'unreadable']]
+  );
+});
+
+test('a scoop review request that doesn’t carry the reviewed request is never sent: the review is denied as unreadable', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [decide('approve', 'A greeting.'), answer('Hello, Anna.')],
+    extra: [['faux-payload', 'bare']],
+  });
+  const seen = await staged(page, 'a review request without its evidence', async () => {
+    const { until, open, scoop, mint, join, send, settled, proposals } = globalThis.r;
+    await open();
+    await scoop();
+    const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+    await send(guest, 'Hello there.');
+    await until(() => proposals(guest).at(-1)?.state === 'rejected', 'the denied message');
+    const out = { items: await settled(1) };
+    await guest.close();
+    return out;
+  });
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-message', 'rejected', 'host', 'unreadable']]
+  );
+});
+
+test('a scoop review asked in an older form of the request is refused, not taken: the scoop’s approval is turned into a denial', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [
+      bash('touch /tmp/scoop-stale'),
+      { gate: 'review', ...decide('approve', 'Looks fine.') },
+      answer('After.'),
+    ],
+  });
+  const seen = await staged(page, 'a scoop review asked in an older form', async () => {
+    const { until, open, scoop, mint, join, send, said, results, settled, stale, release } =
+      globalThis.r;
+    await open();
+    await scoop();
+    const guest = await join(await mint({ messages: 'off', tools: 'scoop:helper' }));
+    await send(guest, 'Make a file.');
+    const made = await until(async () => (await stale()) > 0 && true, 'the review to start');
+    release('review');
+    await until(() => said().includes('After.'), 'the run');
+    const out = { made, items: await settled(1), results: results() };
+    await guest.close();
+    return out;
+  });
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-tool', 'rejected', 'host', 'scoop-stale']]
+  );
+  assert.deepEqual(seen.results, [
+    refused(
+      "A guest started this run, and the scoop helper was asked about it in an older form, so its answer wasn't taken."
+    ),
+  ]);
+});
+
+test('a scoop’s approval of a call whose arguments became unavailable while it reviewed is denied as unreadable, never taken', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [
+      bash('touch /tmp/scoop-unavailable'),
+      { gate: 'review', ...decide('approve', 'Looks fine.') },
+      answer('After.'),
+    ],
+  });
+  const seen = await staged(page, 'a call whose arguments became unavailable', async () => {
+    const { until, open, scoop, mint, join, send, said, results, settled, stale, release, edit } =
+      globalThis.r;
+    await open();
+    await scoop();
+    const guest = await join(await mint({ messages: 'off', tools: 'scoop:helper' }));
+    await send(guest, 'Make a file.');
+    await until(async () => (await stale(false)) > 0 && true, 'the review to start');
+    const item = globalThis.r.local.approvals.value.find((entry) => entry.kind === 'guest-tool');
+    const edited = await edit({ id: item.id, arguments: '"Arguments unavailable"' });
+    release('review');
+    await until(() => said().includes('After.'), 'the run');
+    const out = { edited, items: await settled(1), results: results() };
+    await guest.close();
+    return out;
+  });
+  assert.equal(seen.edited, true);
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-tool', 'rejected', 'host', 'unreadable']]
+  );
+  assert.deepEqual(seen.results, [
+    refused("A guest started this run, and the scoop helper can't read it whole."),
+  ]);
 });

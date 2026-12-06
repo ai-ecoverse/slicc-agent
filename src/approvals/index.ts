@@ -3,12 +3,21 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { WatchHandle } from '@earendil-works/chord/watch';
 import type { Conversation, ConversationView, Harness } from '@earendil-works/pi-durable';
 import type { Clock } from '../clock.ts';
-import { retryWhenReady, scrubHold } from '../secrets/scrub.ts';
+import { type Exact, retryWhenReady, scrubHold } from '../secrets/scrub.ts';
 import { createState, type State } from '../state.ts';
-import { type ApprovalJudge, ASK_MIN_MS, JUDGE_RESTARTED, type Judgement } from './judge.ts';
+import {
+  type ApprovalJudge,
+  ASK_MIN_MS,
+  JUDGE_RESTARTED,
+  type Judgement,
+  NOT_SHOWN,
+  readWhole,
+  unreadOf,
+  untrustedOf,
+} from './judge.ts';
 import { type ApprovalPolicies, alwaysFor } from './policy.ts';
 import { type Attendance, ownerPresent } from './present.ts';
-import { shownDetail } from './published.ts';
+import { shownDetailExact } from './published.ts';
 import {
   APPROVAL_MS,
   type Approval,
@@ -159,6 +168,7 @@ function fresh(
   options: ApprovalsAttach
 ): Approval {
   const tier = tierOf(draft, sudoApprover(options.sudoApprover?.()));
+  const judges = Boolean(options.judge && judgedKind(draft, tier));
   const item = {
     ...draft,
     detail: detailOf(draft),
@@ -166,8 +176,8 @@ function fresh(
     id: draft.id ?? `apr-${crypto.randomUUID()}`,
     state: 'pending',
     decidedBy: null,
-    always: offered(options, draft),
-    ...(options.judge && judgedKind(draft, tier) ? { judging: true } : {}),
+    always: !judges && offered(options, draft) && readWhole(draft),
+    ...(judges ? { judging: true } : {}),
     createdAt: at,
     expiresAt: draft.expiresAt ?? at + ttl,
   } as Approval;
@@ -188,6 +198,9 @@ const withdrawIn =
   };
 
 export const NO_STOP = "This agent can't stop a turn.";
+
+const EVIDENCE = 1;
+const LEGACY_CUT = '[redacted:';
 
 type Halts = ReturnType<typeof haltsOf>;
 
@@ -315,28 +328,49 @@ type Judged = { judgement: Judgement; present: boolean; offer?: boolean };
 const routeOf = (item: Approval, { judgement, present }: Judged): Routed =>
   route(judgement.verdict, item.requester, gateOf(item.tier), present);
 
-const judgedIn = (id: string, judged: Judged, now: () => number) => (doc: ApprovalsState) => {
-  const { judgement } = judged;
+const alwaysAsked = (kind: ApprovalKind, guestAlways: ApprovalsAttach['guestAlways']): boolean =>
+  kind === 'owner-tool' || guestAlways?.(kind) === true;
+
+function unjudged(item: Approval, guestAlways: ApprovalsAttach['guestAlways']): void {
+  delete item.judging;
+  item.verdictError = JUDGE_RESTARTED;
+  item.always = askedAlways(item, alwaysAsked(item.kind, guestAlways));
+}
+
+function askedAlways(item: Approval, offer: boolean): boolean {
+  if (item.kind === 'sudo') return alwaysOffered(item);
+  if (item.kind === 'capture') return alwaysOffered(item) && offer;
+  return offer && readWhole(item);
+}
+
+const judgedIn = (id: string, found: Judged, now: () => number) => (doc: ApprovalsState) => {
   const item = doc.items.find((entry) => entry.id === id);
   if (!item) return undefined;
+  const unread = unreadOf(item);
+  const kept = unread ? { error: unread, cost: found.judgement.cost ?? null } : found.judgement;
+  const judged = { ...found, judgement: kept };
   const late = item.state === 'unanswered' && item.reason === REASONS.timeout && !item.verdict;
-  if (item.state !== 'pending' && !(late && judgement.verdict)) return undefined;
+  if (item.state !== 'pending' && !(late && kept.verdict)) return undefined;
   delete item.judging;
-  if (judgement.verdict) item.verdict = judgement.verdict;
-  else item.verdictError = judgement.error ?? 'the judge gave no verdict';
-  if (late) return copy([item])[0] as Approval;
+  if (kept.verdict) item.verdict = kept.verdict;
+  else item.verdictError = kept.error ?? 'the judge gave no verdict';
+  if (kept.error === NOT_SHOWN) {
+    item.cut = true;
+    item.always = false;
+  }
+  const done = () => ({ item: copy([item])[0] as Approval, judgement: kept });
+  if (late) return done();
   const routed = routeOf(item, judged);
   if (routed === 'ask') {
     item.tier = 'user';
-    if (item.kind === 'sudo') item.always = alwaysOffered(item);
-    if (item.kind === 'capture') item.always = alwaysOffered(item) && judged.offer === true;
-    return copy([item])[0] as Approval;
+    item.always = askedAlways(item, judged.offer === true);
+    return done();
   }
   const at = now();
   const ruling = ruled(item, routed === 'approve' ? 'once' : 'deny', null, 'judge', at);
   if (ruling.answer) item.answer = ruling.answer;
   if (ruling.settle) mark(item, ruling.settle, at);
-  return copy([item])[0] as Approval;
+  return done();
 };
 
 async function judgedBy(
@@ -380,19 +414,20 @@ function judgeRunner(run: {
     const found = await judgedBy(judge, run.present, item, using, now);
     signal?.removeEventListener('abort', abort);
     if (gone || run.closed()) return;
-    const judged = { ...found, offer: run.guestAlways?.(item.kind) === true };
+    const judged = { ...found, offer: alwaysAsked(item.kind, run.guestAlways) };
     const after = await serial(judgedIn(item.id, judged, now), BACKGROUND_CONTEXT).catch(
       () => undefined
     );
     if (!after) return;
-    await judge.record?.(after, judged.judgement, BACKGROUND_CONTEXT).catch(() => undefined);
+    await judge.record?.(after.item, after.judgement, BACKGROUND_CONTEXT).catch(() => undefined);
   };
 }
 
 async function forFiling<T extends ApprovalDraft>(draft: T, using: Context): Promise<T> {
   if (draft.kind === 'sudo' && draft.replay) return draft;
   await scrubHold().ready(using.abortSignal);
-  return { ...draft, detail: await shownDetail(draft, { signal: using.abortSignal }) };
+  const { value: detail, exact } = await shownDetailExact(draft, { signal: using.abortSignal });
+  return { ...draft, detail, ...(exact ? {} : { cut: true }) };
 }
 
 async function migrate(
@@ -404,13 +439,14 @@ async function migrate(
 ): Promise<void> {
   if (!initial.length) return;
   await retryWhenReady(async () => {
-    const details = await Promise.all(initial.map((item) => shownDetail(item, { signal })));
+    const details = await Promise.all(initial.map((item) => shownDetailExact(item, { signal })));
     signal.throwIfAborted();
     const replacements = new Map(
       initial.flatMap((item, i) => {
         const before = JSON.stringify(item.detail);
-        const detail = details[i] as Approval['detail'];
-        return JSON.stringify(detail) === before ? [] : [[item.id, { before, detail }] as const];
+        const { value: detail, exact } = details[i] as Exact<Approval['detail']>;
+        const same = JSON.stringify(detail) === before;
+        return same && exact ? [] : [[item.id, { before, detail, exact }] as const];
       })
     );
     if (replacements.size)
@@ -418,7 +454,10 @@ async function migrate(
         signal.throwIfAborted();
         for (const item of doc.items) {
           const match = replacements.get(item.id);
-          if (match && JSON.stringify(item.detail) === match.before) item.detail = match.detail;
+          if (!match || JSON.stringify(item.detail) !== match.before) continue;
+          item.detail = match.detail;
+          if (!match.exact) item.cut = true;
+          if (item.always && !readWhole(item)) item.always = false;
         }
       }, BACKGROUND_CONTEXT);
   }, signal);
@@ -471,6 +510,13 @@ const systemTimer: Clock['setTimer'] = (callback, delayMs) => {
   return () => clearTimeout(timer);
 };
 
+function legacyCuts(doc: ApprovalsState): void {
+  if (doc.evidence === EVIDENCE) return;
+  doc.evidence = EVIDENCE;
+  for (const item of doc.items)
+    if (item.state === 'pending' && untrustedOf(item).includes(LEGACY_CUT)) item.cut = true;
+}
+
 export async function attachApprovals(
   options: ApprovalsAttach,
   context: Context = BACKGROUND_CONTEXT
@@ -495,6 +541,7 @@ export async function attachApprovals(
       return { result, items: copy(doc.items) };
     }, using);
   const startup = await write((doc) => {
+    legacyCuts(doc);
     for (const item of doc.items) {
       if (item.state !== 'pending') continue;
       if (heldKind(item.kind))
@@ -502,10 +549,8 @@ export async function attachApprovals(
       else if (item.expiresAt <= now())
         settle(item, { state: 'unanswered', by: 'host', reason: REASONS.timeout });
       else if (options.judge && item.tier === 'agent') item.tier = 'user';
-      if (item.state === 'pending' && item.judging) {
-        delete item.judging;
-        item.verdictError = JUDGE_RESTARTED;
-      }
+      if (item.state === 'pending' && item.judging) unjudged(item, options.guestAlways);
+      if (item.always && !readWhole(item)) item.always = false;
     }
   }, context);
   const state = createState<Approval[]>(startup.items);

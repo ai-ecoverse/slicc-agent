@@ -1,7 +1,13 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
-import { type Collect, type ScrubOptions, scrubBatch } from '../secrets/scrub.ts';
+import {
+  type Collect,
+  type Exact,
+  type ScrubOptions,
+  scrubBatch,
+  scrubBatchExact,
+} from '../secrets/scrub.ts';
 import { WAITING } from '../secrets/vault.ts';
 import { createState, type State } from '../state.ts';
 import { argumentReader, OMITTED, summaryOf } from './arguments.ts';
@@ -35,15 +41,18 @@ function detailReader(collect: Collect, item: Filed): () => Approval['detail'] {
     return () => {
       const display = argumentsOf();
       const summary =
-        display === OMITTED ? 'Arguments unavailable' : summaryOf(JSON.parse(display));
+        display === OMITTED ? 'Arguments unavailable' : summaryOf(JSON.parse(display), rest.tool);
       return { ...read(), summary, arguments: display };
     };
   }
   return collect(item.detail);
 }
 
-export function shownDetail(item: Filed, options: ScrubOptions): Promise<Approval['detail']> {
-  return scrubBatch((collect) => detailReader(collect, item), options);
+export function shownDetailExact(
+  item: Filed,
+  options: ScrubOptions
+): Promise<Exact<Approval['detail']>> {
+  return scrubBatchExact((collect) => detailReader(collect, item), options);
 }
 
 function itemReader(collect: Collect, item: Approval): () => Approval {

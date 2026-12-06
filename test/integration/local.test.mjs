@@ -72,6 +72,7 @@ const helpers = () => {
       owner,
       ...model,
       put: (record) => post({ seal: record }, 'sealed'),
+      blind: (match) => post({ vaultBlind: match }, 'blinded'),
       unput: (name) => post({ unseal: name }, 'sealed'),
       register: (entry) => post({ register: entry }, 'sealed'),
       log: () => post({}, 'upstream'),
@@ -338,6 +339,71 @@ test('a local endpoint on https takes a key from the vault, which fills it only 
   assert.ok(sent.some((entry) => new URL(entry.url).pathname === '/v1/models'));
   assert.ok(sent.some((entry) => new URL(entry.url).pathname === '/v1/chat/completions'));
   for (const entry of sent) assert.equal(entry.authorization, 'Bearer hosted-key-0001');
+});
+
+test('a judge request to a keyed local endpoint stays strict through the vault’s preparation: a value only the vault finds refuses it, and the judge gives no verdict', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  await staged(page, 'the kernel', (files) => window.boot(files), {
+    '/node_modules/local-llm/package.json': manifest,
+    '/node_modules/local-llm/server.mjs': program,
+    '/home/.pi/agent/settings.json': JSON.stringify({
+      approvals: { judgeModel: 'local/hosted-1' },
+    }),
+  });
+  const seen = await staged(
+    page,
+    'a keyed local judge request',
+    async (query) => {
+      const { owner, settings, agent, put, register, approve, items, blind } =
+        await window.start(query);
+      await window.until(() => settings.providers().length > 0);
+      const option = settings.providers().find((entry) => entry.id === 'local');
+      await put({
+        kind: 'model',
+        name: option.vaultName,
+        provider: 'local',
+        placeholder: 'fnox_proxy_local',
+        value: 'hosted-key-0001',
+      });
+      await register({ provider: 'local', url: 'https://llm.test/v1' });
+      await settings.connect('local', undefined, { endpoint: 'https://llm.test' });
+      await window.until(() => settings.models().some((m) => m.id === 'local/hosted-1'));
+      agent.setModel(agent.active(), 'local/hosted-1');
+      await window.until(
+        () => agent.list().find((row) => row.id === agent.active())?.model === 'local/hosted-1'
+      );
+      const value = 'Zx9kLmQwR4tPv8Yb';
+      await put({ kind: 'secret', name: 'BLIND_KEY', placeholder: 'fnox_proxy_blind', value });
+      await blind(value);
+      const asked = await approve({
+        kind: 'guest-message',
+        seat: 'seat-1',
+        agentId: 'cone',
+        requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+        tier: 'agent',
+        detail: { text: `Fix the docs with ${value}.`, attachments: [] },
+      });
+      let item;
+      await window.until(async () => {
+        item = (await items()).find((entry) => entry.id === asked.item?.id);
+        return item && !item.judging && (item.verdict || item.verdictError);
+      });
+      await owner.release();
+      return {
+        verdict: item.verdict !== undefined,
+        error: item.verdictError ?? null,
+        cut: item.cut === true,
+      };
+    },
+    'registry&vault'
+  );
+  assert.deepEqual(seen, {
+    verdict: false,
+    error: "the request couldn't be shown to the judge whole",
+    cut: true,
+  });
 });
 
 for (const release of ['1.28.2', '1.28.1']) {

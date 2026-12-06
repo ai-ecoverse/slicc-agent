@@ -86,6 +86,12 @@ async function boot(page, options = {}) {
         async revoke() {},
       };
       const r = { owner, until, pause, hub, gate: (name) => worker.postMessage({ gate: name }) };
+      r.edit = (patch) =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ editApproval: patch, edited: port2 }, [port2]);
+        });
       r.stored = () =>
         new Promise((resolve) => {
           const { port1, port2 } = new MessageChannel();
@@ -249,7 +255,7 @@ test('a guest run waits for the owner: an approved bash runs, a denied one never
   assert.deepEqual(seen.states, ['approved:owner', 'rejected:owner']);
 });
 
-test('a guest tool call shows its arguments in full as pretty JSON, and arguments over 64 KiB as a prefix marked truncated', async (t) => {
+test('a guest tool call shows its arguments in full as pretty JSON, and arguments over 64 KiB as a prefix marked truncated, with the cut summary left empty', async (t) => {
   const page = await chrome.page(t);
   const script = [
     'try {',
@@ -294,7 +300,7 @@ test('a guest tool call shows its arguments in full as pretty JSON, and argument
   const whole = JSON.stringify({ command: 'x'.repeat(70_000) }, null, 2);
   assert.equal(seen.long.args, whole.slice(0, 65_536));
   assert.equal(seen.long.argsTruncated, true);
-  assert.equal(seen.long.summary.length, 2000);
+  assert.equal(seen.long.summary, '');
 });
 
 test("a guest run's codemode script hits the same gate for each nested bash: one approved runs, one denied comes back blocked", async (t) => {
@@ -828,6 +834,10 @@ test('Always on a guest tool call, once the policy offers it, lets only that exa
     await until(() => said().includes('One.'), 'the first run');
     await send(guest, 'Second.');
     const always = await first('the always call');
+    await until(
+      () => model.approvals.list().find((item) => item.id === always.id)?.always,
+      'the Always offer once the judge is done'
+    );
     out.always = (await local.control.decide(always.id, 'always', null, ctx)).state;
     const other = await until(
       () => asked().find((item) => item.id !== always.id),
@@ -938,6 +948,10 @@ test('the guest tool call dialog offers Always allow only while the policy does,
     model.approvals.on('approvals', sample);
     local.approvals.subscribe(sample);
     const shown = async () => {
+      await until(
+        () => (local.approvals.value ?? []).every((item) => !item.judging),
+        'the judge to be done'
+      );
       await until(() => dialog()?.querySelector('[data-action="once"]'), 'the whole request seen');
       return {
         always: Boolean(dialog().querySelector('[data-action="always"]')),
@@ -1415,4 +1429,179 @@ test('a click on a dip in a reply a guest shaped carries the guest taint to the 
     seen.result,
     refused('The owner declined this tool call in a run a guest started. Not now.')
   );
+});
+
+test('a guest tool call or message too long for the judge to read whole is never offered Always, even with the policy offering it', async (t) => {
+  const page = await chrome.page(t);
+  const long = `echo ${'g'.repeat(4100)}`;
+  await boot(page, {
+    steps: [bash(long), answer('Long.'), bash('echo short'), answer('Short.')],
+  });
+  const seen = await staged(page, 'a guest request too long for Always', async () => {
+    const { open, mint, join, send, said, until } = globalThis.r;
+    await open();
+    await globalThis.r.local.control.approvalPolicySet(
+      { guests: { always: { messages: true, tools: true } } },
+      BACKGROUND_CONTEXT
+    );
+    const guest = await join(await mint('user', 'user'));
+    const pending = (kind) =>
+      until(
+        () =>
+          (globalThis.r.local.approvals.value ?? []).find(
+            (entry) => entry.kind === kind && entry.state === 'pending' && !entry.judging
+          ),
+        `a pending ${kind}`
+      );
+    const look = async (kind) => {
+      const item = await pending(kind);
+      const shown = await until(
+        () => globalThis.r.model.approvals.list().find((entry) => entry.id === item.id),
+        'the listing'
+      );
+      const refused = item.always
+        ? 'offered'
+        : await globalThis.r.model.approvals.decide(item.id, 'always').then(
+            () => 'decided',
+            (error) => error.message
+          );
+      return { id: item.id, always: item.always, shown: shown.always, refused };
+    };
+    await send(guest, 'm'.repeat(4001));
+    const longMessage = await look('guest-message');
+    await globalThis.r.model.approvals.decide(longMessage.id, 'once');
+    const longCall = await look('guest-tool');
+    await globalThis.r.model.approvals.decide(longCall.id, 'deny');
+    await until(() => said().includes('Long.'), 'the long run');
+    await send(guest, 'Run the short one.');
+    const shortMessage = await look('guest-message');
+    await globalThis.r.model.approvals.decide(shortMessage.id, 'once');
+    const shortCall = await look('guest-tool');
+    await globalThis.r.model.approvals.decide(shortCall.id, 'deny');
+    await until(() => said().includes('Short.'), 'the short run');
+    await guest.close();
+    return { longMessage, longCall, shortMessage, shortCall };
+  });
+  const refused = "Always isn't offered for this request.";
+  for (const row of [seen.longMessage, seen.longCall])
+    assert.deepEqual({ ...row, id: null }, { id: null, always: false, shown: false, refused });
+  for (const row of [seen.shortMessage, seen.shortCall])
+    assert.deepEqual(
+      { ...row, id: null },
+      { id: null, always: true, shown: true, refused: 'offered' }
+    );
+});
+
+const SEALED = {
+  kind: 'mcp',
+  name: 'DOCS_KEY',
+  server: 'docs',
+  placeholder: 'fnox_proxy_docs',
+  value: 'Zx9kLmQwR4tPv8Yb',
+};
+
+test('a guest message and a guest tool call whose first scrub replaced an encoded value are filed cut, by the guest send and the guard: no Always, whatever the policy', async (t) => {
+  const page = await chrome.page(t);
+  const encoded = Buffer.from(SEALED.value).toString('base64');
+  await boot(page, {
+    steps: [bash(`echo ${encoded}`), answer('Done.')],
+    extra: [['record', JSON.stringify(SEALED)]],
+  });
+  const seen = await staged(
+    page,
+    'a first scrub that replaced an encoded value',
+    async (encoded) => {
+      const { open, mint, join, send, said, until } = globalThis.r;
+      const { local } = await open();
+      const ctx = BACKGROUND_CONTEXT;
+      await local.control.approvalPolicySet(
+        { guests: { always: { messages: true, tools: true } } },
+        ctx
+      );
+      const guest = await join(await mint('user', 'user'));
+      const filed = (kind) =>
+        until(
+          () =>
+            (local.approvals.value ?? []).find(
+              (entry) => entry.kind === kind && entry.state === 'pending' && !entry.judging
+            ),
+          `a pending ${kind}`
+        );
+      const row = async (item, answer) => {
+        const refused = (await local.control.decide(item.id, 'always', null, ctx)).error ?? null;
+        await local.control.decide(item.id, answer, null, ctx);
+        return { cut: item.cut === true, always: item.always, refused };
+      };
+      await send(guest, `Use ${encoded} for the docs.`);
+      const message = await row(await filed('guest-message'), 'once');
+      const call = await row(await filed('guest-tool'), 'deny');
+      await until(() => said().includes('Done.'), 'the run');
+      await guest.close();
+      return { message, call };
+    },
+    encoded
+  );
+  const cut = { cut: true, always: false, refused: "Always isn't offered for this request." };
+  assert.deepEqual(seen, { message: cut, call: cut });
+});
+
+test('an item too long to read whole that a worker from before this offered Always keeps no Always: the decision refuses it, and a restart clears the offer', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { persist: `/.slicc/guest-always-${Date.now()}`, steps: [] });
+  const seen = await staged(page, 'an old Always offer', async () => {
+    const r = globalThis.r;
+    const { owner, open, mint, join, send, until } = r;
+    await open();
+    await r.local.control.approvalPolicySet(
+      { guests: { always: { messages: true } } },
+      BACKGROUND_CONTEXT
+    );
+    const guest = await join(await mint('user', 'user'));
+    await send(guest, 'm'.repeat(4001));
+    const pending = () =>
+      (r.local.approvals.value ?? []).find(
+        (entry) => entry.kind === 'guest-message' && entry.state === 'pending'
+      );
+    const filed = await until(pending, 'the long message');
+    const out = { filed: filed.always };
+    out.edited = await r.edit({ id: filed.id, always: true });
+    await until(() => pending()?.always === true, 'the old offer');
+    out.refused = await r.model.approvals.decide(filed.id, 'always').then(
+      () => 'decided',
+      (error) => error.message
+    );
+    out.still = pending()?.id === filed.id;
+    await r.edit({ id: filed.id, always: true });
+    await until(() => pending()?.always === true, 'the old offer again');
+    await guest.close();
+    await r.local.close();
+    await owner.restart();
+    await open();
+    const restored = await until(
+      () => pending()?.id === filed.id && pending(),
+      'the item after the restart'
+    );
+    const listed = await until(
+      () => r.model.approvals.list().find((entry) => entry.id === filed.id),
+      'the listing after the restart'
+    );
+    out.restored = restored.always;
+    out.listed = listed.always;
+    out.again = await r.model.approvals.decide(filed.id, 'always').then(
+      () => 'decided',
+      (error) => error.message
+    );
+    await r.model.approvals.decide(filed.id, 'deny');
+    return out;
+  });
+  const refused = "Always isn't offered for this request.";
+  assert.deepEqual(seen, {
+    filed: false,
+    edited: true,
+    refused,
+    still: true,
+    restored: false,
+    listed: false,
+    again: refused,
+  });
 });

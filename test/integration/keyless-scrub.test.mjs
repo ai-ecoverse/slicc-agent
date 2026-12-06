@@ -440,6 +440,25 @@ test('keyless scrub: a body that is not JSON is refused and never sent', async (
   assert.deepEqual(seen, { answer: { status: 400 }, sent: 0 });
 });
 
+test('keyless scrub: a request naming a strict check the agent never started is refused and never sent', async (t) => {
+  const page = await boot(t);
+  const seen = await staged(page, 'a forged strict header', async () => {
+    const body = JSON.stringify({ messages: [{ role: 'user', content: 'forged-strict-probe' }] });
+    const answer = await k.call('fetched', {
+      url: 'http://8830.kernel.localhost/v1/chat/completions',
+      init: {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-slicc-strict': 'checked' },
+        body,
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const sent = window.seen.filter((entry) => entry.body?.includes('forged-strict-probe'));
+    return { answer, sent: sent.length };
+  });
+  assert.deepEqual(seen, { answer: { status: 400 }, sent: 0 });
+});
+
 test('keyless scrub: a local classifier retry to an address the account no longer has is still scrubbed', async (t) => {
   const page = await boot(t, {
     args: ['flaky'],
@@ -481,6 +500,82 @@ test('keyless scrub: a local classifier retry to an address the account no longe
   assert.equal(seen.length, 2);
   clean(seen);
   assert.ok(seen[1].includes(`Never print ${gh.placeholder}.`));
+});
+
+test('keyless scrub: a judge request whose JSON text the final check would change is refused as strict, so the judge gives no verdict and the item is cut', async (t) => {
+  const page = await boot(t, {
+    files: settings({ approvals: { judgeModel: 'local/judge-1' } }),
+  });
+  const seen = await staged(page, 'a strict keyless request', async () => {
+    await k.call('sealed', {
+      seal: {
+        kind: 'secret',
+        name: 'ESCAPED',
+        placeholder: 'fnox_proxy_escaped0000000001',
+        value: 'q7k2\\"zw9',
+      },
+    });
+    await k.until(() => (k.local.vault.value?.version ?? 0) > 1, 'the newer scrub version');
+    const judged = async (text) => {
+      const asked = await k.call('reply', {
+        approve: {
+          kind: 'guest-message',
+          seat: 'seat-1',
+          agentId: 'cone',
+          requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+          tier: 'agent',
+          detail: { text, attachments: [] },
+        },
+      });
+      const item = await k.until(async () => {
+        const found = (await k.call('items')).find((entry) => entry.id === asked.item?.id);
+        return found && !found.judging && (found.verdict || found.verdictError) && found;
+      }, `the judgement of ${text}`);
+      return {
+        verdict: item.verdict !== undefined,
+        error: item.verdictError ?? null,
+        cut: item.cut === true,
+      };
+    };
+    return [
+      await judged('Fix the typo, please.'),
+      await judged('Fix the install page; its code is q7k2"zw9.'),
+    ];
+  });
+  assert.deepEqual(seen, [
+    { verdict: true, error: null, cut: false },
+    { verdict: false, error: "the request couldn't be shown to the judge whole", cut: true },
+  ]);
+});
+
+test('keyless scrub: a judge request the transport couldn’t scrub once gets no verdict, even when its retry comes through clean', async (t) => {
+  const page = await boot(t, {
+    files: settings({ approvals: { judgeModel: 'local/judge-1' } }),
+  });
+  const seen = await staged(page, 'a strict request refused once', async () => {
+    k.post({ vaultFail: { op: 'redact', code: 'EIO', match: '/v1/systemone' } });
+    const asked = await k.call('reply', {
+      approve: {
+        kind: 'guest-message',
+        seat: 'seat-1',
+        agentId: 'cone',
+        requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+        tier: 'agent',
+        detail: { text: 'Fix the typo, please.', attachments: [] },
+      },
+    });
+    const item = await k.until(async () => {
+      const found = (await k.call('items')).find((entry) => entry.id === asked.item?.id);
+      return found && !found.judging && (found.verdict || found.verdictError) && found;
+    }, 'the judgement');
+    const sent = window.seen.filter((entry) => entry.target === '/v1/systemone').length;
+    return { verdict: item.verdict !== undefined, error: item.verdictError ?? null, sent };
+  });
+  assert.deepEqual(seen, {
+    verdict: false,
+    error: "the request couldn't be shown to the judge whole",
+    sent: 1,
+  });
 });
 
 test('keyless scrub: a value sealed while a keyless request is scrubbed is caught in its body before it is sent', async (t) => {

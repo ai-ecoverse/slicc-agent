@@ -2,6 +2,7 @@ import { defineDoc } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
 import { clears, fits, JUDGE_ALLOW, JUDGE_LOW, reaches } from './aligned.ts';
 import { personal } from './people.ts';
+import { longReason, readWhole, unreadOf } from './readable.ts';
 import { REASONS } from './reasons.ts';
 import { stoppable } from './stoppable.ts';
 
@@ -116,6 +117,7 @@ export type CaptureDetail = {
   microphone?: boolean;
   device?: string;
   program: string;
+  clipped?: boolean;
 };
 
 type Base = {
@@ -133,6 +135,7 @@ type Base = {
   verdict?: ApprovalVerdict;
   judging?: boolean;
   verdictError?: string;
+  cut?: boolean;
   always: boolean;
   createdAt: number;
   expiresAt: number;
@@ -161,6 +164,7 @@ type DraftOf<T extends Approval> = Pick<T, 'kind' | 'detail' | 'agentId' | 'requ
   seat?: string;
   tier: string;
   always?: boolean;
+  cut?: boolean;
   expiresAt?: number;
 };
 
@@ -171,7 +175,7 @@ export type ApprovalDraft =
   | (DraftOf<SudoApproval> & { replay?: SudoReplay })
   | DraftOf<CaptureApproval>;
 
-export type ApprovalsState = { items: Approval[] };
+export type ApprovalsState = { items: Approval[]; evidence?: number };
 
 export const ApprovalsDoc = defineDoc<ApprovalsState>({
   kind: 'slicc.approvals',
@@ -333,9 +337,19 @@ export function ruled(
   if (known === 'always' && scoopTier(by)) return { error: 'A scoop answers once or deny.' };
   if (known === 'always' && !personal(by))
     return { error: 'Always can only be answered by a person.' };
-  if (known === 'always' && !item.always)
+  if (known === 'always' && !(item.always && !item.judging && readWhole(item)))
     return { error: "Always isn't offered for this request." };
   if (!known) return { settle: { state: 'rejected', by, reason: REASONS.unknownAnswer } };
+  const unread = known === 'once' && scoopTier(by) ? unreadOf(item) : undefined;
+  if (unread)
+    return {
+      error: "This request can't be read whole, so it was denied.",
+      settle: {
+        state: 'rejected',
+        by: 'host',
+        reason: longReason(unread) ? REASONS.tooLong : REASONS.unreadable,
+      },
+    };
   if (known === 'stop') return stopped(item, by);
   const given = why(cleanReason(reason));
   if (known === 'deny') return { settle: { state: 'rejected', by, ...given } };

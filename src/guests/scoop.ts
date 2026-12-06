@@ -8,7 +8,9 @@ import {
   defineTask,
   defineTool,
   type Extension,
+  GenerationTask,
   type Harness,
+  hook,
   LiveDoc,
   type NextTaskState,
   type TaskRuntime,
@@ -16,9 +18,17 @@ import {
 import { lit, obj, str, union } from '@earendil-works/pi-schema';
 import { type AgentsState, live, type ScoopRecord } from '../agents.ts';
 import type { Approval, Approvals, ApprovalsState } from '../approvals/index.ts';
-import { judgeState, type OwnerIntent } from '../approvals/judge.ts';
+import {
+  judgeState,
+  type OwnerIntent,
+  RENDERING,
+  unreadOf,
+  wholeInput,
+} from '../approvals/judge.ts';
+import { longReason } from '../approvals/readable.ts';
 import { ApprovalsDoc, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
+import { type ScrubOptions, scrubExact, scrubValuesExact } from '../secrets/scrub.ts';
 import { taintsOf } from './guard.ts';
 import { GuestsDoc, seatIn } from './seats.ts';
 
@@ -26,8 +36,43 @@ export const SCOOP_DECIDE = 'approval_decide';
 export const SCOOP_APPROVALS = 'slicc-scoop-approvals';
 export const SCOOP_REVIEW_TASK = 'slicc.scoop-approval';
 export const SCOOP_REQUEST = 'scoop-approval:';
+const UNSHOWN = "The review request couldn't be shown to the scoop whole, so it wasn't sent.";
 
-export type ScoopReview = { approval: string; scoop: string; name: string };
+export type ScoopReview = {
+  approval: string;
+  scoop: string;
+  name: string;
+  rendering?: number;
+  nonces?: string[];
+};
+
+function evidenceOf(value: unknown, tags: readonly string[], found: string[]): string[] {
+  if (typeof value === 'string') {
+    if (tags.some((tag) => value.includes(tag))) found.push(value);
+  } else if (Array.isArray(value)) for (const item of value) evidenceOf(item, tags, found);
+  else if (value && typeof value === 'object')
+    for (const item of Object.values(value)) evidenceOf(item, tags, found);
+  return found;
+}
+
+export async function reviewPayload(
+  payload: unknown,
+  nonces: readonly string[],
+  options: ScrubOptions
+): Promise<unknown | null> {
+  const tags = nonces.map((nonce) => `<untrusted-${nonce}>`);
+  const latest = tags.at(-1);
+  const evidence = evidenceOf(payload, tags, []);
+  if (!latest || !evidence.some((text) => text.includes(latest))) return null;
+  const checked = await scrubValuesExact(payload, { ...options, keys: true }).catch(() => null);
+  if (!checked?.exact) return null;
+  const returned = evidenceOf(checked.value, tags, []);
+  const same = returned.length === evidence.length;
+  if (!same || returned.some((text, at) => text !== evidence[at])) return null;
+  const sent = JSON.stringify(checked.value);
+  const seen = await scrubExact([sent], options).catch(() => null);
+  return seen?.exact && seen.value[0] === sent ? checked.value : null;
+}
 
 export const ScoopReviewDoc = defineDoc<ScoopReview>({
   kind: 'slicc.scoop-review',
@@ -117,16 +162,17 @@ const INSTRUCTIONS = (name: string) =>
 
 const NO_OWNER: OwnerIntent = { policy: '', messages: [], memory: [] };
 
-export function reviewPrompt(
+export async function reviewPrompt(
   item: Approval,
   name: string,
   seat: { id: string; label: string; gates: object } | null,
   intent: OwnerIntent | null,
   nonce: string
-): string {
+): Promise<string | null> {
   const state = judgeState(item, intent ?? NO_OWNER, nonce);
   const shown = { ...state, seat, ...(intent ? {} : { owner: null }) };
-  return `${INSTRUCTIONS(name)}\n\n${JSON.stringify(shown, null, 2)}`;
+  const parts = [INSTRUCTIONS(name), JSON.stringify(shown, null, 2)];
+  return (await wholeInput(parts, state.request.untrusted))?.join('\n\n') ?? null;
 }
 
 type Input = ScoopReview;
@@ -135,6 +181,15 @@ type Runtime = TaskRuntime<Input, Phase, null, object>;
 type Next = NextTaskState<Phase, null>;
 
 const DONE: Next = { status: 'terminal', outcome: { status: 'completed', result: null } };
+
+const unreadReason = (item: Approval): string | undefined => {
+  const unread = unreadOf(item);
+  if (!unread) return undefined;
+  return longReason(unread) ? REASONS.tooLong : REASONS.unreadable;
+};
+
+const refusalOf = (item: Approval, input: Input): string | undefined =>
+  input.rendering === RENDERING ? unreadReason(item) : REASONS.scoopStale;
 
 const itemIn = (doc: Readonly<ApprovalsState> | null | undefined, id: string) =>
   doc?.items.find((item) => item.id === id);
@@ -190,14 +245,9 @@ async function promptOf(item: Approval, input: Input, runtime: Runtime, host: Sc
     ? seatIn((await runtime.snapshot(GuestsDoc, BACKGROUND_CONTEXT))?.seats, item.seat)
     : undefined;
   const intent = (await host.intent?.(item, BACKGROUND_CONTEXT).catch(() => null)) ?? null;
-  const nonce = host.nonce ?? (() => crypto.randomUUID().replaceAll('-', ''));
-  return reviewPrompt(
-    item,
-    input.name,
-    seat ? { id: seat.id, label: seat.label, gates: { ...seat.gates } } : null,
-    intent,
-    nonce()
-  );
+  const nonce = (host.nonce ?? (() => crypto.randomUUID().replaceAll('-', '')))();
+  const shownSeat = seat ? { id: seat.id, label: seat.label, gates: { ...seat.gates } } : null;
+  return { content: await reviewPrompt(item, input.name, shownSeat, intent, nonce), nonce };
 }
 
 async function wait(
@@ -208,14 +258,33 @@ async function wait(
   context: Context
 ) {
   const item = await pending(runtime, input.approval, context);
-  const handle = item && (await runtime.conversation(child as ConversationId, context));
-  if (item && handle) {
+  const refusal = item && refusalOf(item, input);
+  if (refusal) {
+    await host.approvals.decide(input.approval, 'deny', refusal, 'host', BACKGROUND_CONTEXT);
+    return unroute(runtime, input.approval, context);
+  }
+  const prompted = item ? await promptOf(item, input, runtime, host) : undefined;
+  const content = prompted?.content;
+  if (prompted && content === null) {
+    await host.approvals.decide(
+      input.approval,
+      'deny',
+      REASONS.unreadable,
+      'host',
+      BACKGROUND_CONTEXT
+    );
+    return unroute(runtime, input.approval, context);
+  }
+  if (prompted && content)
+    await runtime.commit(async (tx) => {
+      const review = await tx.doc(ScoopReviewDoc, child as ConversationId);
+      review.nonces = [...(review.nonces ?? []), prompted.nonce];
+      return undefined;
+    }, context);
+  const handle = content && (await runtime.conversation(child as ConversationId, context));
+  if (content && handle) {
     const submission = await handle.submit(
-      {
-        type: 'input',
-        content: await promptOf(item, input, runtime, host),
-        requestId: `${SCOOP_REQUEST}${input.approval}`,
-      },
+      { type: 'input', content, requestId: `${SCOOP_REQUEST}${input.approval}` },
       context
     );
     const { context: using, cancel } = withCancel(context);
@@ -245,6 +314,19 @@ async function answer(
   review: ScoopReview,
   args: { decision: 'approve' | 'deny'; reason: string }
 ) {
+  if (review.rendering !== RENDERING) {
+    await host.approvals.decide(
+      review.approval,
+      'deny',
+      REASONS.scoopStale,
+      'host',
+      BACKGROUND_CONTEXT
+    );
+    return {
+      done: false,
+      error: 'This review was asked in an older form, so it can’t be answered.',
+    };
+  }
   const record = host.agents.state().scoops[review.scoop];
   if (record && live(record))
     return host.approvals.decide(
@@ -326,18 +408,43 @@ export function scoopReviews(): ScoopReviews {
       });
     },
   });
-  const deny = (host: ScoopReviewHost, item: Approval, reason: string) =>
-    host.approvals
-      .decide(item.id, 'deny', reason, 'host', BACKGROUND_CONTEXT)
-      .then(() => undefined);
+  const deny = (host: ScoopReviewHost, id: string, reason: string) =>
+    host.approvals.decide(id, 'deny', reason, 'host', BACKGROUND_CONTEXT).then(() => undefined);
   return {
-    extension: defineExtension({ name: SCOOP_APPROVALS, tools: [tool], tasks: [task] }),
+    extension: defineExtension({
+      name: SCOOP_APPROVALS,
+      tools: [tool],
+      tasks: [task],
+      hooks: [
+        hook(GenerationTask, {
+          async beforeProviderRequest(request, api, context) {
+            const review = await api.snapshot(ScoopReviewDoc, api.conversationId, context);
+            if (!review?.approval) return undefined;
+            const signal = context.abortSignal;
+            const payload = await reviewPayload(
+              request.payload,
+              review.nonces ?? [],
+              signal ? { signal } : {}
+            );
+            if (payload === null) {
+              await deny(await lookup(), review.approval, REASONS.unreadable).catch(
+                () => undefined
+              );
+              throw new Error(UNSHOWN);
+            }
+            return { payload };
+          },
+        }),
+      ],
+    }),
     async route(item) {
       const host = await lookup();
       const reviewer = reviewerOf(host.agents.state(), item.agentId, item.tier);
-      if (!reviewer) return deny(host, item, REASONS.noScoop);
-      if (!live(reviewer.record)) return deny(host, item, REASONS.scoopStopped);
-      if (askedOf(item, reviewer)) return deny(host, item, REASONS.scoopAsked);
+      if (!reviewer) return deny(host, item.id, REASONS.noScoop);
+      if (!live(reviewer.record)) return deny(host, item.id, REASONS.scoopStopped);
+      if (askedOf(item, reviewer)) return deny(host, item.id, REASONS.scoopAsked);
+      const unread = unreadReason(item);
+      if (unread) return deny(host, item.id, unread);
       const assigned = await host.approvals.assign(item.id, reviewer.id, BACKGROUND_CONTEXT);
       if (assigned?.reviewer !== reviewer.id) return;
       await host.harness.commit(async (tx) => {
@@ -345,7 +452,12 @@ export function scoopReviews(): ScoopReviews {
         if (routes.routes[item.id] !== undefined) return;
         const id = await tx.createTask(
           task,
-          { approval: item.id, scoop: reviewer.id, name: reviewer.record.name },
+          {
+            approval: item.id,
+            scoop: reviewer.id,
+            name: reviewer.record.name,
+            rendering: RENDERING,
+          },
           {
             ownership: { kind: 'conversation' },
             conversationId: reviewer.record.conversation as ConversationId,

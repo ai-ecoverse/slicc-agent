@@ -8,7 +8,7 @@ import type { ApprovalPolicies } from '../approvals/policy.ts';
 import { UNSCRUBBED } from '../secrets/device-text.ts';
 import { displayCache } from '../secrets/display-cache.ts';
 import { type Floor, Projection } from '../secrets/projection.ts';
-import { scrubbing, scrubHold, scrubText, scrubValues } from '../secrets/scrub.ts';
+import { scrubbing, scrubExact, scrubHold, scrubValues } from '../secrets/scrub.ts';
 import { WAITING } from '../secrets/vault.ts';
 import type { GuestPrincipal } from '../serving.ts';
 import { createState, type State } from '../state.ts';
@@ -158,9 +158,9 @@ async function deliver(
   return { state: 'submitted', submissionId: id, reason: null };
 }
 
-type Prepared = { text: string; requestId: string };
+type Prepared = { text: string; requestId: string; cut: boolean };
 
-async function prepare(
+export async function prepare(
   record: SeatRecord,
   request: ProposeRequest,
   signal?: AbortSignal
@@ -175,13 +175,15 @@ async function prepare(
       ? request.requestId
       : crypto.randomUUID();
   await scrubHold().ready(signal);
+  const { value, exact } = await scrubExact([text], { signal });
   return {
-    text: await scrubText(text, { signal }),
+    text: value[0] as string,
     requestId: `${GUEST_REQUEST}${record.id}:${asked}`,
+    cut: !exact,
   };
 }
 
-async function place(
+export async function place(
   record: SeatRecord,
   prepared: Prepared,
   options: GuestsOptions,
@@ -213,6 +215,7 @@ async function place(
       agentId: record.agentId,
       label: record.label,
       text: prepared.text,
+      cut: prepared.cut,
       request: prepared.requestId,
       tier: gate,
       tools: record.gates.tools,

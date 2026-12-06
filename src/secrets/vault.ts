@@ -12,6 +12,7 @@ import type {
 import { vaultHold } from './view.ts';
 
 export type ScrubPair = { needed: boolean; version: number; ready?: boolean };
+export type Prepared = { request: OutgoingRequest; hits?: Hit[] };
 export type Locked = 'no' | 'scrubbing' | 'passkey';
 
 export interface VaultState {
@@ -184,18 +185,29 @@ export class Vault implements Scrub {
   }
 
   async texts<T extends Scrubbable>(texts: readonly T[], options?: ScrubOptions): Promise<T[]> {
-    if (!this.needed) return [...texts];
+    return (await this.report(texts, options)).texts;
+  }
+
+  async report<T extends Scrubbable>(
+    texts: readonly T[],
+    options?: ScrubOptions
+  ): Promise<{ texts: T[]; hits?: Hit[] }> {
+    if (!this.needed) return { texts: [...texts], hits: [] };
     const answer = (await this.#call('redact', { texts: [...texts] }, options?.signal)) as {
       texts: T[];
       hits: Hit[];
       version: number;
     };
-    return answer.texts;
+    return { texts: answer.texts, ...(Array.isArray(answer.hits) ? { hits: answer.hits } : {}) };
   }
 
-  async model(provider: string | undefined, request: OutgoingRequest): Promise<OutgoingRequest> {
+  async model(provider: string | undefined, request: OutgoingRequest): Promise<Prepared> {
     const fields = provider === undefined ? { request } : { provider, request };
-    return ((await this.#call('model', fields)) as { request: OutgoingRequest }).request;
+    const reply = (await this.#call('model', fields)) as {
+      request: OutgoingRequest;
+      hits?: unknown;
+    };
+    return { request: reply.request, ...(Array.isArray(reply.hits) ? { hits: reply.hits } : {}) };
   }
 
   async mcp(server: string, request: OutgoingRequest): Promise<OutgoingRequest> {

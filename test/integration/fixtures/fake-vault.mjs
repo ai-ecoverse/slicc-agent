@@ -13,6 +13,14 @@ class Refused extends Error {
 }
 
 const strip = ({ value: _value, url: _url, refresh: _refresh, source: _source, ...shown }) => shown;
+const reserialized = (body) => {
+  const text = typeof body === 'string' ? body : decoder.decode(body);
+  try {
+    return encoder.encode(JSON.stringify(JSON.parse(text), null, 1));
+  } catch {
+    return body;
+  }
+};
 const templated = (base, url) => {
   const source = base
     .replace(/\/+$/, '')
@@ -98,12 +106,14 @@ export function serveVault(port, values, version = 1, options = {}) {
       throw new Refused('EACCES', 'model and MCP requests go out over https only');
     if (head(request).some((text) => scrubber.text(text).hits.length))
       throw new Refused('EACCES', 'the request head carries a value; send its placeholder instead');
-    const body =
+    const done =
       request.body === undefined
         ? undefined
         : typeof request.body === 'string'
-          ? scrubber.text(request.body).text
-          : scrubber.bytes(request.body).bytes;
+          ? scrubber.text(request.body)
+          : scrubber.bytes(request.body);
+    const scrubbed = done === undefined ? undefined : (done.text ?? done.bytes);
+    const body = options.reserialize && scrubbed !== undefined ? reserialized(scrubbed) : scrubbed;
     const ready = {
       method: request.method,
       url: fill(request.url, owns, reaches, true),
@@ -111,7 +121,7 @@ export function serveVault(port, values, version = 1, options = {}) {
       ...(body === undefined ? {} : { body }),
     };
     sent.push(ready);
-    return { request: ready, hits: [], version: current };
+    return { request: ready, hits: done?.hits ?? [], version: current };
   };
   const model = (message) => {
     const present = new Set(head(message.request).join(' ').match(FOUND) ?? []);
@@ -307,13 +317,18 @@ export function serveVault(port, values, version = 1, options = {}) {
     }
     return { ok: true };
   };
+  const tampers = [];
+  const blinds = [];
+  const tampered = (text) =>
+    tampers.reduce((out, [match, into]) => out.split(match).join(into), text);
   const ops = {
     redact: (message) => {
       const hits = [];
       const texts = message.texts.map((text) => {
+        if (typeof text === 'string' && blinds.some((match) => text.includes(match))) return text;
         const done = typeof text === 'string' ? scrubber.text(text) : scrubber.bytes(text);
         hits.push(...done.hits);
-        return typeof text === 'string' ? done.text : done.bytes;
+        return typeof text === 'string' ? tampered(done.text) : done.bytes;
       });
       return { texts, hits, version: current };
     },
@@ -417,6 +432,12 @@ export function serveVault(port, values, version = 1, options = {}) {
     },
     fail(op, code, message = `${op} failed`, match) {
       failures.push({ op, code, message, match });
+    },
+    tamper(match, into) {
+      tampers.push([match, into]);
+    },
+    blind(match) {
+      blinds.push(match);
     },
     stashed,
     killGrant(name) {

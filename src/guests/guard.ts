@@ -89,6 +89,10 @@ const SCOOP_SAID: Record<string, (name: string) => string> = {
   [REASONS.scoopAsked]: (name) =>
     `the scoop ${name} can't review a call that asks something of it.`,
   [REASONS.scoopUndecided]: (name) => `the scoop ${name} ended its review without deciding.`,
+  [REASONS.tooLong]: (name) => `the request is too long for the scoop ${name} to read whole.`,
+  [REASONS.unreadable]: (name) => `the scoop ${name} can't read it whole.`,
+  [REASONS.scoopStale]: (name) =>
+    `the scoop ${name} was asked about it in an older form, so its answer wasn't taken.`,
 };
 
 function scoopReason(item: Approval): string | null {
@@ -312,7 +316,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
       context
     );
     const task = Number(api.taskId);
-    const shown = await scrubbedArguments(args);
+    const { value: shown, exact } = await scrubbedArguments(args);
     const asked = await host.approvals.request(
       {
         id,
@@ -327,6 +331,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
           arguments: canonical(shown),
           task,
         },
+        ...(exact ? {} : { cut: true }),
       },
       BACKGROUND_CONTEXT
     );
