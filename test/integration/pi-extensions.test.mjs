@@ -206,11 +206,14 @@ test('a pnpm-global pi extension loads only once the owner approves it, and agai
     'package.json',
   ]);
   assert.match(seen.first.detail.registers, /tools hello/);
-  assert.equal(seen.listed.always, false);
-  assert.equal(seen.listed.tool, 'pi:pi-hello');
-  assert.deepEqual(JSON.parse(seen.listed.summary), {
+  assert.deepEqual(seen.listed, {
+    id: seen.first.id,
+    kind: 'extension',
+    requester: { ...seen.first.requester, name: 'you' },
+    createdAt: seen.first.createdAt,
+    expiresAt: 8.64e15,
     ...seen.first.detail,
-    warning: "Its code runs inside the agent, with the agent's access.",
+    always: false,
   });
   const [warning] = seen.waiting;
   assert.equal(warning.severity, 'warn');
