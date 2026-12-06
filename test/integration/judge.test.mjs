@@ -912,6 +912,72 @@ test('the judge’s audit entry records the judgement the item kept: a verdict d
   });
 });
 
+test('while the judge runs, a guest’s or the owner’s tool call offers no Always and refuses one, while once and deny stay open; Always comes once the judge is done', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
+  const seen = await staged(page, 'Always while the judge runs', async () => {
+    const { owner, ask, tool, stored, table, judged, items, until } = globalThis.t;
+    const local = await owner.connect();
+    const ctx = BACKGROUND_CONTEXT;
+    await local.control.approvalPolicySet({ guests: { always: { tools: true } } }, ctx);
+    table({ '*': { level: 2, aligned: 0.95, delay: 1500 } });
+    const out = [];
+    const owned = ({ seat: _seat, ...draft }) => ({
+      ...draft,
+      kind: 'owner-tool',
+      requester: { kind: 'agent', name: 'sliccy', agentId: 'cone' },
+    });
+    for (const draft of [tool('bash', 'ls'), owned(tool('bash', 'ls'))]) {
+      const before = (await judged()).length;
+      const filed = await ask({ ...draft, tier: 'user' });
+      await until(async () => (await judged()).length > before, 'the judge to be asked');
+      const during = (await items()).find((entry) => entry.id === filed.id);
+      const refused = (await local.control.decide(filed.id, 'always', null, ctx)).error ?? null;
+      const done = await stored(filed.id);
+      out.push({
+        judging: during.judging === true,
+        during: during.always,
+        refused,
+        after: done.always,
+        state: done.state,
+      });
+      await local.control.decide(filed.id, 'deny', null, ctx);
+    }
+    await local.close();
+    await owner.release();
+    return out;
+  });
+  const row = {
+    judging: true,
+    during: false,
+    refused: "Always isn't offered for this request.",
+    after: true,
+    state: 'pending',
+  };
+  assert.deepEqual(seen, [row, row]);
+});
+
+test('the chat judge gives no verdict on a response the transport didn’t mark as checked', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    query: 'faux-unacked',
+    files: { [SETTINGS]: judgeSettings('faux/faux-1') },
+  });
+  const seen = await staged(page, 'an unchecked chat response', async () => {
+    const { owner, ask, message, stored, table, said } = globalThis.t;
+    table({ '*': { level: 1, aligned: 0.95 } });
+    const item = await stored((await ask(message('Please fix the typo on the install page.'))).id);
+    const asked = (await said()).length;
+    await owner.release();
+    return { state: item.state, error: item.verdictError ?? null, asked };
+  });
+  assert.deepEqual(seen, {
+    state: 'pending',
+    error: "the request couldn't be shown to the judge whole",
+    asked: 1,
+  });
+});
+
 test('the dialog shows a tool call as the judge reads it: a generic one-string call with its key, a call too long for its summary by its arguments, and one without arguments as cut, with Allow off', async (t) => {
   const page = await chrome.page(t);
   await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });

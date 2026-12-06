@@ -297,7 +297,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
       context
     );
     const task = Number(api.taskId);
-    const shown = await scrubbedArguments(args);
+    const { value: shown, exact } = await scrubbedArguments(args);
     const asked = await host.approvals.request(
       {
         id,
@@ -312,6 +312,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
           arguments: canonical(shown),
           task,
         },
+        ...(exact ? {} : { cut: true }),
       },
       BACKGROUND_CONTEXT
     );

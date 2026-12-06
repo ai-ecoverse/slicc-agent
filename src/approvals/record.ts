@@ -337,7 +337,7 @@ export function ruled(
   if (known === 'always' && scoopTier(by)) return { error: 'A scoop answers once or deny.' };
   if (known === 'always' && !personal(by))
     return { error: 'Always can only be answered by a person.' };
-  if (known === 'always' && !(item.always && readWhole(item)))
+  if (known === 'always' && !(item.always && !item.judging && readWhole(item)))
     return { error: "Always isn't offered for this request." };
   if (!known) return { settle: { state: 'rejected', by, reason: REASONS.unknownAnswer } };
   const unread = known === 'once' && scoopTier(by) ? unreadOf(item) : undefined;

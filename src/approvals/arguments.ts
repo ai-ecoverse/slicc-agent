@@ -1,10 +1,11 @@
 import type { ShownAlwaysTool } from '../guests/seats.ts';
 import {
   type Collect,
+  type Exact,
   KEY_COLLISION,
   type ScrubOptions,
   scrubBatch,
-  scrubValues,
+  scrubValuesExact,
 } from '../secrets/scrub.ts';
 
 export function canonical(value: unknown): string {
@@ -20,8 +21,8 @@ export function canonical(value: unknown): string {
 export function scrubbedArguments(
   args: Record<string, unknown>,
   options?: ScrubOptions
-): Promise<Record<string, unknown>> {
-  return scrubValues(args, { ...options, keys: true });
+): Promise<Exact<Record<string, unknown>>> {
+  return scrubValuesExact(args, { ...options, keys: true });
 }
 
 export const OMITTED = '"Arguments unavailable"';

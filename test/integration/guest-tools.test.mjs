@@ -834,6 +834,10 @@ test('Always on a guest tool call, once the policy offers it, lets only that exa
     await until(() => said().includes('One.'), 'the first run');
     await send(guest, 'Second.');
     const always = await first('the always call');
+    await until(
+      () => model.approvals.list().find((item) => item.id === always.id)?.always,
+      'the Always offer once the judge is done'
+    );
     out.always = (await local.control.decide(always.id, 'always', null, ctx)).state;
     const other = await until(
       () => asked().find((item) => item.id !== always.id),
@@ -944,6 +948,10 @@ test('the guest tool call dialog offers Always allow only while the policy does,
     model.approvals.on('approvals', sample);
     local.approvals.subscribe(sample);
     const shown = async () => {
+      await until(
+        () => (local.approvals.value ?? []).every((item) => !item.judging),
+        'the judge to be done'
+      );
       await until(() => dialog()?.querySelector('[data-action="once"]'), 'the whole request seen');
       return {
         always: Boolean(dialog().querySelector('[data-action="always"]')),
@@ -1407,7 +1415,7 @@ test('a guest tool call or message too long for the judge to read whole is never
       until(
         () =>
           (globalThis.r.local.approvals.value ?? []).find(
-            (entry) => entry.kind === kind && entry.state === 'pending'
+            (entry) => entry.kind === kind && entry.state === 'pending' && !entry.judging
           ),
         `a pending ${kind}`
       );
@@ -1448,6 +1456,59 @@ test('a guest tool call or message too long for the judge to read whole is never
       { ...row, id: null },
       { id: null, always: true, shown: true, refused: 'offered' }
     );
+});
+
+const SEALED = {
+  kind: 'mcp',
+  name: 'DOCS_KEY',
+  server: 'docs',
+  placeholder: 'fnox_proxy_docs',
+  value: 'Zx9kLmQwR4tPv8Yb',
+};
+
+test('a guest message and a guest tool call whose first scrub replaced an encoded value are filed cut, by the guest send and the guard: no Always, whatever the policy', async (t) => {
+  const page = await chrome.page(t);
+  const encoded = Buffer.from(SEALED.value).toString('base64');
+  await boot(page, {
+    steps: [bash(`echo ${encoded}`), answer('Done.')],
+    extra: [['record', JSON.stringify(SEALED)]],
+  });
+  const seen = await staged(
+    page,
+    'a first scrub that replaced an encoded value',
+    async (encoded) => {
+      const { open, mint, join, send, said, until } = globalThis.r;
+      const { local } = await open();
+      const ctx = BACKGROUND_CONTEXT;
+      await local.control.approvalPolicySet(
+        { guests: { always: { messages: true, tools: true } } },
+        ctx
+      );
+      const guest = await join(await mint('user', 'user'));
+      const filed = (kind) =>
+        until(
+          () =>
+            (local.approvals.value ?? []).find(
+              (entry) => entry.kind === kind && entry.state === 'pending' && !entry.judging
+            ),
+          `a pending ${kind}`
+        );
+      const row = async (item, answer) => {
+        const refused = (await local.control.decide(item.id, 'always', null, ctx)).error ?? null;
+        await local.control.decide(item.id, answer, null, ctx);
+        return { cut: item.cut === true, always: item.always, refused };
+      };
+      await send(guest, `Use ${encoded} for the docs.`);
+      const message = await row(await filed('guest-message'), 'once');
+      const call = await row(await filed('guest-tool'), 'deny');
+      await until(() => said().includes('Done.'), 'the run');
+      await guest.close();
+      return { message, call };
+    },
+    encoded
+  );
+  const cut = { cut: true, always: false, refused: "Always isn't offered for this request." };
+  assert.deepEqual(seen, { message: cut, call: cut });
 });
 
 test('an item too long to read whole that a worker from before this offered Always keeps no Always: the decision refuses it, and a restart clears the offer', async (t) => {

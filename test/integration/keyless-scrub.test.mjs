@@ -483,6 +483,52 @@ test('keyless scrub: a local classifier retry to an address the account no longe
   assert.ok(seen[1].includes(`Never print ${gh.placeholder}.`));
 });
 
+test('keyless scrub: a judge request whose JSON text the final check would change is refused as strict, so the judge gives no verdict and the item is cut', async (t) => {
+  const page = await boot(t, {
+    files: settings({ approvals: { judgeModel: 'local/judge-1' } }),
+  });
+  const seen = await staged(page, 'a strict keyless request', async () => {
+    await k.call('sealed', {
+      seal: {
+        kind: 'secret',
+        name: 'ESCAPED',
+        placeholder: 'fnox_proxy_escaped0000000001',
+        value: 'q7k2\\"zw9',
+      },
+    });
+    await k.until(() => (k.local.vault.value?.version ?? 0) > 1, 'the newer scrub version');
+    const judged = async (text) => {
+      const asked = await k.call('reply', {
+        approve: {
+          kind: 'guest-message',
+          seat: 'seat-1',
+          agentId: 'cone',
+          requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+          tier: 'agent',
+          detail: { text, attachments: [] },
+        },
+      });
+      const item = await k.until(async () => {
+        const found = (await k.call('items')).find((entry) => entry.id === asked.item?.id);
+        return found && !found.judging && (found.verdict || found.verdictError) && found;
+      }, `the judgement of ${text}`);
+      return {
+        verdict: item.verdict !== undefined,
+        error: item.verdictError ?? null,
+        cut: item.cut === true,
+      };
+    };
+    return [
+      await judged('Fix the typo, please.'),
+      await judged('Fix the install page; its code is q7k2"zw9.'),
+    ];
+  });
+  assert.deepEqual(seen, [
+    { verdict: true, error: null, cut: false },
+    { verdict: false, error: "the request couldn't be shown to the judge whole", cut: true },
+  ]);
+});
+
 test('keyless scrub: a value sealed while a keyless request is scrubbed is caught in its body before it is sent', async (t) => {
   const fresh = 'zq-fresh-secret-7f3a91c2';
   const placeholder = 'fnox_proxy_fresh000000000001';

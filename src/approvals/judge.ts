@@ -15,7 +15,7 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import type { Conversation, ModelRef } from '@earendil-works/pi-durable';
 import { redactSecrets } from '../memory/format.ts';
 import { scrubExact, scrubValuesExact } from '../secrets/scrub.ts';
-import { strictAsk } from '../secrets/strict.ts';
+import { strictCall } from '../secrets/strict.ts';
 import { completeText } from '../titles/generate.ts';
 import { spend } from '../titles/labels.ts';
 import {
@@ -127,6 +127,7 @@ export interface JudgeOptions {
   intent(item: Approval, context: Context): Promise<OwnerIntent | null>;
   nonce?: () => string;
   timeoutMs?: number;
+  checked?: boolean;
   spend?(item: Approval, result: Spent, context: Context): Promise<void>;
 }
 
@@ -848,16 +849,17 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     const told = toldOf(state);
     if (told !== undefined && !fenceKept(told, toldOf(checked.value.state)))
       return { error: NOT_SHOWN };
-    const strictly = strictAsk();
+    const strictly = strictCall(options.checked !== false);
     const result = await options.models
       .classify(classifier, checked.value, {
         timeoutMs: options.timeoutMs ?? JUDGE_TIMEOUT,
         maxRetries: 1,
         signal: clock.signal,
-        onPayload: strictly.onPayload,
+        headers: strictly.headers,
+        onResponse: strictly.onResponse,
       })
       .catch((error: unknown) => ({ error: messageOf(error) }));
-    if (strictly.refused()) return { error: NOT_SHOWN };
+    if (strictly.failed()) return { error: NOT_SHOWN };
     if ('error' in result) return { error: result.error };
     await charge(item, result);
     const cost = result.usage?.cost.total ?? null;
@@ -875,12 +877,13 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
   ): Promise<Classified> => {
     const input = await chatInput(state);
     if (input === null) return { error: NOT_SHOWN };
-    const strictly = strictAsk();
+    const strictly = strictCall(options.checked !== false);
     const asked = await completeText(options.models, chat, `${prompt}\n\n${input}`, JUDGE_TOKENS, {
       signal: clock.signal,
-      onPayload: strictly.onPayload,
+      headers: strictly.headers,
+      onResponse: strictly.onResponse,
     }).catch(() => undefined);
-    if (strictly.refused()) return { error: NOT_SHOWN };
+    if (strictly.failed()) return { error: NOT_SHOWN };
     if (asked) await charge(item, asked.answer);
     if (!asked || clock.signal.aborted) return { error: "the judge didn't answer" };
     const cost = asked.answer.usage?.cost.total ?? null;

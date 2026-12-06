@@ -261,3 +261,91 @@ test('a vault that re-serializes a Clef request without a hit sends it, so the j
   assert.deepEqual(seen.out, [judgedClean]);
   assert.equal(seen.runs, 1);
 });
+
+test('an ordinary turn whose text quotes a reviewed request’s fence is not held to the judge’s rule: the vault scrubs it as any turn and it is answered', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const sealed = {
+    kind: 'mcp',
+    name: 'DEPLOY_KEY',
+    server: 'deploy',
+    placeholder: 'fnox_proxy_deploy',
+    value: 'Zx9kLmQwR4tPv8Yb',
+  };
+  const query = [
+    'presto',
+    'e2e',
+    'vault',
+    `record=${encodeURIComponent(JSON.stringify(adobeRecord))}`,
+    `record=${encodeURIComponent(JSON.stringify(sealed))}`,
+  ].join('&');
+  const seen = await staged(
+    page,
+    'a turn quoting a reviewed fence',
+    async ({ query, value }) => {
+      let dir = await navigator.storage.getDirectory();
+      dir = await dir.getDirectoryHandle('home', { create: true });
+      const file = await dir.getFileHandle('AGENTS.md', { create: true });
+      const writable = await file.createWritable();
+      await writable.write(`Deploy with ${value}.\n`);
+      await writable.close();
+      await import('/dist-test/page.js');
+      const { bootKernel } = await import('/kernel.js');
+      const kernel = await bootKernel();
+      let worker;
+      const owner = await startAgent({
+        worker: () =>
+          (worker = new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' })),
+        kernel: { connect: () => kernel.connect() },
+      });
+      const post = (message, reply) => {
+        const channel = new MessageChannel();
+        const done = new Promise((resolve) => {
+          channel.port1.onmessage = ({ data }) => resolve(data);
+        });
+        worker.postMessage({ ...message, [reply]: channel.port2 }, [channel.port2]);
+        return done;
+      };
+      const connection = await owner.connect();
+      const model = createAgentModel(connection, { storage: localStorage });
+      const until = (check, what) =>
+        when([...agentSources(connection, model), every(100)], check, what);
+      const { agent, settings } = model;
+      await agent.ready();
+      await until(
+        () => settings.models().some((entry) => entry.id === 'adobe/e2e-1'),
+        'the Adobe models'
+      );
+      agent.setModel(agent.active(), 'adobe/e2e-1');
+      await until(
+        () => agent.list().find((row) => row.id === agent.active())?.model === 'adobe/e2e-1',
+        'the cone on adobe/e2e-1'
+      );
+      const asked = await post(
+        {
+          approve: {
+            kind: 'guest-message',
+            seat: 'seat-1',
+            agentId: 'cone',
+            requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+            tier: 'agent',
+            detail: { text: 'Fix the typo on the install page, please.', attachments: [] },
+          },
+        },
+        'reply'
+      );
+      await until(async () => {
+        const item = (await post({}, 'items')).find((entry) => entry.id === asked.item?.id);
+        return item && !item.judging && item.verdict;
+      }, 'the Clef verdict');
+      const bodies = await post({}, 'vaultBodies');
+      const fence = bodies.join('\n').match(/<untrusted-[0-9a-f]{32}>/)?.[0] ?? null;
+      const answer = await connection.prompt(`Quote this back: ${fence}`);
+      const sent = (await post({}, 'vaultBodies')).filter((body) => body.includes(fence));
+      await owner.release();
+      return { fence: fence !== null, answer, quoted: sent.length >= 2 };
+    },
+    { query, value: sealed.value }
+  );
+  assert.deepEqual(seen, { fence: true, answer: 'From the model.', quoted: true });
+});

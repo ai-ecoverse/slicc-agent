@@ -28,8 +28,7 @@ import {
 import { longReason } from '../approvals/readable.ts';
 import { ApprovalsDoc, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
-import { scrubValuesExact } from '../secrets/scrub.ts';
-import { markStrict } from '../secrets/strict.ts';
+import { type ScrubOptions, scrubExact, scrubValuesExact } from '../secrets/scrub.ts';
 import { taintsOf } from './guard.ts';
 import { GuestsDoc, seatIn } from './seats.ts';
 
@@ -39,7 +38,38 @@ export const SCOOP_REVIEW_TASK = 'slicc.scoop-approval';
 export const SCOOP_REQUEST = 'scoop-approval:';
 const UNSHOWN = "The review request couldn't be shown to the scoop whole, so it wasn't sent.";
 
-export type ScoopReview = { approval: string; scoop: string; name: string; rendering?: number };
+export type ScoopReview = {
+  approval: string;
+  scoop: string;
+  name: string;
+  rendering?: number;
+  nonces?: string[];
+};
+
+function evidenceOf(value: unknown, tags: readonly string[], found: string[]): string[] {
+  if (typeof value === 'string') {
+    if (tags.some((tag) => value.includes(tag))) found.push(value);
+  } else if (Array.isArray(value)) for (const item of value) evidenceOf(item, tags, found);
+  else if (value && typeof value === 'object')
+    for (const item of Object.values(value)) evidenceOf(item, tags, found);
+  return found;
+}
+
+export async function reviewPayload(
+  payload: unknown,
+  nonces: readonly string[],
+  options: ScrubOptions
+): Promise<unknown | null> {
+  const tags = nonces.map((nonce) => `<untrusted-${nonce}>`);
+  const evidence = evidenceOf(payload, tags, []);
+  const kept = await scrubExact(evidence, options).catch(() => null);
+  if (!kept?.exact || kept.value.some((text, at) => text !== evidence[at])) return null;
+  const checked = await scrubValuesExact(payload, { ...options, keys: true }).catch(() => null);
+  if (!checked?.exact) return null;
+  const sent = JSON.stringify(checked.value);
+  const seen = await scrubExact([sent], options).catch(() => null);
+  return seen?.exact && seen.value[0] === sent ? checked.value : null;
+}
 
 export const ScoopReviewDoc = defineDoc<ScoopReview>({
   kind: 'slicc.scoop-review',
@@ -212,14 +242,9 @@ async function promptOf(item: Approval, input: Input, runtime: Runtime, host: Sc
     ? seatIn((await runtime.snapshot(GuestsDoc, BACKGROUND_CONTEXT))?.seats, item.seat)
     : undefined;
   const intent = (await host.intent?.(item, BACKGROUND_CONTEXT).catch(() => null)) ?? null;
-  const nonce = host.nonce ?? (() => crypto.randomUUID().replaceAll('-', ''));
-  return reviewPrompt(
-    item,
-    input.name,
-    seat ? { id: seat.id, label: seat.label, gates: { ...seat.gates } } : null,
-    intent,
-    nonce()
-  );
+  const nonce = (host.nonce ?? (() => crypto.randomUUID().replaceAll('-', '')))();
+  const shownSeat = seat ? { id: seat.id, label: seat.label, gates: { ...seat.gates } } : null;
+  return { content: await reviewPrompt(item, input.name, shownSeat, intent, nonce), nonce };
 }
 
 async function wait(
@@ -235,8 +260,9 @@ async function wait(
     await host.approvals.decide(input.approval, 'deny', refusal, 'host', BACKGROUND_CONTEXT);
     return unroute(runtime, input.approval, context);
   }
-  const content = item && (await promptOf(item, input, runtime, host));
-  if (item && content === null) {
+  const prompted = item ? await promptOf(item, input, runtime, host) : undefined;
+  const content = prompted?.content;
+  if (prompted && content === null) {
     await host.approvals.decide(
       input.approval,
       'deny',
@@ -246,6 +272,12 @@ async function wait(
     );
     return unroute(runtime, input.approval, context);
   }
+  if (prompted && content)
+    await runtime.commit(async (tx) => {
+      const review = await tx.doc(ScoopReviewDoc, child as ConversationId);
+      review.nonces = [...(review.nonces ?? []), prompted.nonce];
+      return undefined;
+    }, context);
   const handle = content && (await runtime.conversation(child as ConversationId, context));
   if (content && handle) {
     const submission = await handle.submit(
@@ -386,18 +418,18 @@ export function scoopReviews(): ScoopReviews {
             const review = await api.snapshot(ScoopReviewDoc, api.conversationId, context);
             if (!review?.approval) return undefined;
             const signal = context.abortSignal;
-            const checked = await scrubValuesExact(request.payload, {
-              keys: true,
-              ...(signal ? { signal } : {}),
-            }).catch(() => null);
-            if (!checked?.exact) {
+            const payload = await reviewPayload(
+              request.payload,
+              review.nonces ?? [],
+              signal ? { signal } : {}
+            );
+            if (payload === null) {
               await deny(await lookup(), review.approval, REASONS.unreadable).catch(
                 () => undefined
               );
               throw new Error(UNSHOWN);
             }
-            await markStrict(checked.value);
-            return { payload: checked.value };
+            return { payload };
           },
         }),
       ],

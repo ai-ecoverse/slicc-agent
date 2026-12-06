@@ -5,7 +5,7 @@ import {
 } from '@earendil-works/chord/context';
 import { type HeaderList, headerList } from '../net.ts';
 import { KEY_COLLISION, scrubHold, scrubTexts, scrubValues } from './scrub.ts';
-import { anyStrict, refuseStrict, strictKeys } from './strict.ts';
+import { STRICT_CHECKED, STRICT_HEADER, STRICT_REFUSED } from './strict.ts';
 import { type RefreshTarget, type Vault, VaultRefusal } from './vault.ts';
 import type { ErrorCode, OAuthConfig, OutgoingRequest } from './vault-types.ts';
 
@@ -51,9 +51,11 @@ export function refusal(error: unknown): Response {
   const code = error instanceof VaultRefusal ? error.code : undefined;
   const status = code === 'EACCES' ? 403 : code === 'EINVAL' ? 400 : 503;
   const text = error instanceof Error ? error.message : String(error);
+  const strict: Record<string, string> =
+    error instanceof StrictRefusal ? { [STRICT_HEADER]: STRICT_REFUSED } : {};
   return new Response(text, {
     status,
-    headers: { 'content-type': 'text/plain; charset=utf-8' },
+    headers: { 'content-type': 'text/plain; charset=utf-8', ...strict },
   });
 }
 
@@ -212,9 +214,30 @@ export const REDIRECTED = "A keyless model request was redirected, so it wasn't 
 export const STRICT_HIT =
   "The scrub found a value in a request the judge read, on its way out, so it wasn't sent";
 
-async function strictRequest(request: Request): Promise<string[]> {
-  if (!anyStrict() || BODYLESS.has(request.method) || !request.body) return [];
-  return strictKeys(await request.clone().text());
+class StrictRefusal extends VaultRefusal {
+  constructor() {
+    super('EINVAL', STRICT_HIT);
+  }
+}
+
+type Marked = { input: RequestInfo | URL; init: RequestInit | undefined; strict: boolean };
+
+function unmarked(input: RequestInfo | URL, init: RequestInit | undefined): Marked {
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : []));
+  if (!headers.has(STRICT_HEADER)) return { input, init, strict: false };
+  headers.delete(STRICT_HEADER);
+  return { input, init: { ...init, headers: [...headers] }, strict: true };
+}
+
+const NO_BODY = new Set([101, 204, 205, 304]);
+
+function acked(response: Response): Response {
+  if (response.status < 200 || response.headers.has(STRICT_HEADER)) return response;
+  const headers = new Headers(response.headers);
+  headers.set(STRICT_HEADER, STRICT_CHECKED);
+  const body = NO_BODY.has(response.status) ? null : response.body;
+  const { status, statusText } = response;
+  return new Response(body, { status, statusText, headers });
 }
 
 export const KEYLESS_KEY = 'local';
@@ -232,7 +255,14 @@ const until = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> =>
   awaitWithContext(work, withAbortSignal(signal, BACKGROUND_CONTEXT));
 
 function refused(code: ErrorCode | undefined, text: string): Response {
-  const response = refusal(new VaultRefusal(code, text));
+  return keptRefusal(refusal(new VaultRefusal(code, text)));
+}
+
+function strictRefused(): Response {
+  return keptRefusal(refusal(new StrictRefusal()));
+}
+
+function keptRefusal(response: Response): Response {
   REFUSALS.add(response);
   return response;
 }
@@ -308,7 +338,8 @@ async function parsedBody(request: Request): Promise<Parsed | null> {
 async function scrubbed(
   request: Request,
   head: readonly string[],
-  parsed: Parsed
+  parsed: Parsed,
+  strict: boolean
 ): Promise<{ body?: string } | Response> {
   const { signal } = request;
   try {
@@ -318,17 +349,14 @@ async function scrubbed(
       signal
     );
     if (shown.some((text, index) => text !== head[index])) return refused('EACCES', HEAD_HIT);
-    const strict = parsed.raw === undefined ? [] : await strictKeys(parsed.raw);
-    if (strict.length && JSON.stringify(values) !== JSON.stringify(parsed.body)) {
-      refuseStrict(strict);
-      return refused('EINVAL', STRICT_HIT);
-    }
+    if (strict && JSON.stringify(values) !== JSON.stringify(parsed.body)) return strictRefused();
     const body = parsed.raw === undefined ? undefined : JSON.stringify(values);
     const sent = body === undefined ? [...head] : [...head, body];
     const left = await until(scrubTexts(sent, { signal }), signal);
     if (head.some((text, index) => text !== left[index])) return refused('EACCES', HEAD_HIT);
     if (body === undefined) return {};
-    return left[head.length] === body ? { body } : refused('EINVAL', BODY_HIT);
+    if (left[head.length] === body) return { body };
+    return strict ? strictRefused() : refused('EINVAL', BODY_HIT);
   } catch (error) {
     if (signal.aborted) throw error;
     if (error instanceof Error && error.message === KEY_COLLISION)
@@ -346,14 +374,15 @@ async function kept(response: Response): Promise<Response> {
 async function keylessSend(
   request: Request,
   head: readonly string[] | null,
-  send: Send
+  send: Send,
+  strict: boolean
 ): Promise<Response> {
   if (!head) return refused('EINVAL', UNDECODABLE);
   if ([...request.headers].some(([, value]) => /[\u0080-\uffff]/.test(value)))
     return refused('EINVAL', WIDE);
   const parsed = await parsedBody(request);
   if (!parsed) return refused('EINVAL', NOT_JSON);
-  const done = await scrubbed(request, head, parsed);
+  const done = await scrubbed(request, head, parsed, strict);
   if (done instanceof Response) return done;
   request.signal.throwIfAborted();
   const body = done.body === undefined ? {} : { body: new TextEncoder().encode(done.body) };
@@ -361,11 +390,13 @@ async function keylessSend(
 }
 
 export function keylessFetch(given?: Fetch): Fetch {
-  return (input, init) => {
+  return async (raw, options) => {
+    const { input, init, strict } = unmarked(raw, options);
     const request = new Request(input, init);
     const head = headOf(request, rawOf(input), namesOf(init?.headers));
     const send: Send = given ?? dispatch ?? ((ready) => globalThis.fetch(ready));
-    return keylessSend(request, head, send);
+    const response = await keylessSend(request, head, send, strict);
+    return strict ? acked(response) : response;
   };
 }
 
@@ -380,19 +411,16 @@ export function vaultFetch(
     request: Request,
     headers: HeaderList,
     provider: string | null,
-    loose: boolean
+    loose: boolean,
+    strict = false
   ) => {
     const target: RefreshTarget | undefined = provider === null ? undefined : { provider };
     const rejected = provider === null ? undefined : rejecting(provider);
-    const strict = await strictRequest(request);
     const response = await through(
       {
         prepare: async (outgoing) => {
           const { request: ready, hits } = await vault.model(provider ?? undefined, outgoing);
-          if (strict.length && hits?.length !== 0) {
-            refuseStrict(strict);
-            throw new VaultRefusal('EINVAL', STRICT_HIT);
-          }
+          if (strict && hits?.length !== 0) throw new StrictRefusal();
           return ready;
         },
         ...(target ? { refresh: () => vault.refresh(target) } : {}),
@@ -412,7 +440,7 @@ export function vaultFetch(
     if (provider === undefined) return inner(request, { headers });
     return prepared(request, headers, provider, false);
   };
-  return async (input, init) => {
+  const sent = async ({ input, init, strict }: Marked): Promise<Response> => {
     const request = new Request(input, init);
     const headers = headerList(request, input, init);
     if (carriesKey(headers)) return refused('EACCES', UNSCRUBBED);
@@ -420,11 +448,16 @@ export function vaultFetch(
     const loose = keyless(request);
     if (provider !== undefined)
       return loose
-        ? kept(await prepared(request, headers, provider, true))
-        : prepared(request, headers, provider, false);
+        ? kept(await prepared(request, headers, provider, true, strict))
+        : prepared(request, headers, provider, false, strict);
     if (!loose) return inner(request, { headers });
     const head = headOf(request, rawOf(input), namesOf(init?.headers));
-    return keylessSend(request, head, (ready) => inner(ready));
+    return keylessSend(request, head, (ready) => inner(ready), strict);
+  };
+  return async (input, init) => {
+    const marked = unmarked(input, init);
+    const response = await sent(marked);
+    return marked.strict ? acked(response) : response;
   };
 }
 

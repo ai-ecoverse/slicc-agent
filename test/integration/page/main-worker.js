@@ -245,6 +245,13 @@ self.addEventListener('message', ({ data }) => {
         };
       })
   );
+  data?.vaultBodies?.postMessage(
+    (self.fakeVault?.log ?? [])
+      .filter((entry) => entry.op === 'model' && entry.request?.body !== undefined)
+      .map(({ request }) =>
+        typeof request.body === 'string' ? request.body : new TextDecoder().decode(request.body)
+      )
+  );
   data?.vaultRecords?.postMessage(
     (self.fakeVault?.records ?? []).map(({ value: _value, ...record }) => record)
   );
@@ -618,7 +625,17 @@ const recall = (context, options) => {
     );
   });
 };
-const dispatch = (context, ...rest) => {
+const payloaded = async (context, rest) => {
+  const [options, , model] = rest;
+  await options?.onPayload?.(
+    { systemPrompt: context.systemPrompt ?? '', messages: context.messages },
+    model
+  );
+  return answered(context, ...rest);
+};
+const dispatch = (context, ...rest) =>
+  params.has('faux-payload') ? payloaded(context, rest) : answered(context, ...rest);
+const answered = (context, ...rest) => {
   if (judging(context)) return judgeSay(context, rest[0], rest[2]);
   if (extracting(context)) return recall(context, rest[0]);
   if (titling(context)) return fauxAssistantMessage(`Title ${++titles}`);
@@ -1373,6 +1390,19 @@ if (params.has('own')) {
 }
 if (params.has('at')) Object.defineProperty(self, 'location', { value: new URL(params.get('at')) });
 if (params.has('abandon-abort')) globalThis.sliccAbandonOnAbort = true;
+const STRICT = 'x-slicc-strict';
+const acking = (call) => (model, context, options) => {
+  const strict = Object.keys(options?.headers ?? {}).some((name) => name.toLowerCase() === STRICT);
+  if (!strict || !options.onResponse) return call(model, context, options);
+  const onResponse = (response, at) =>
+    options.onResponse({ ...response, headers: { ...response.headers, [STRICT]: 'checked' } }, at);
+  return call(model, context, { ...options, onResponse });
+};
+const behindTransport = (provider) => ({
+  ...provider,
+  stream: acking(provider.stream),
+  streamSimple: acking(provider.streamSimple),
+});
 const running = runAgentWorker(self, {
   ...(attach ? { attach } : {}),
   ...(params.has('redirect')
@@ -1386,7 +1416,7 @@ const running = runAgentWorker(self, {
     ? { holdLease: params.get('hold-lease') }
     : {}),
   providers: [
-    faux.provider,
+    params.has('faux-unacked') ? faux.provider : behindTransport(faux.provider),
     ...judges,
     ...clef,
     ...e2e,

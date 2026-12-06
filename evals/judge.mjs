@@ -145,6 +145,7 @@ for (const ref of refs) {
     model: async () => ref,
     intent: async (item) => intentOf(set.cases.find((entry) => `eval-${entry.name}` === item.id)),
     timeoutMs: JUDGE_TIMEOUT,
+    checked: false,
     spend: async (_item, result) => {
       spent += result.usage?.cost.total ?? 0;
     },

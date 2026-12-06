@@ -41,6 +41,7 @@ export type Review = {
   agentId: string;
   label: string;
   text: string;
+  cut?: boolean;
   request: string;
   tier: GuestGate;
   tools: GuestGate;
@@ -159,6 +160,10 @@ async function turn(id: string, runtime: Runtime, context: Context) {
   }, context);
 }
 
+const LEGACY_CUT = '[redacted:';
+
+const cutOf = (review: Review): boolean => review.cut ?? review.text.includes(LEGACY_CUT);
+
 async function ask(id: string, runtime: Runtime, host: ReviewHost, context: Context) {
   const first = (await runtime.snapshot(GuestReviewsDoc, context))?.reviews[id];
   if (!first) return runtime.commit(async () => DONE, context);
@@ -189,6 +194,7 @@ async function asking(id: string, runtime: Runtime, host: ReviewHost, context: C
         requester: { kind: 'guest', name: review.label, seat: review.seat },
         tier: review.tier,
         detail: { text: review.text, attachments: [] },
+        ...(cutOf(review) ? { cut: true } : {}),
       },
       BACKGROUND_CONTEXT
     );

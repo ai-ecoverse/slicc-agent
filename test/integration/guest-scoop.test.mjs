@@ -13,12 +13,12 @@ const answer = (text) => ({ answer: text });
 const hold = { hold: true };
 const refused = (reason) => `<harness>\n[error] Tool call blocked: ${reason}\n</harness>`;
 
-async function boot(page, { steps, ttl = null, models = [], records = [] }) {
+async function boot(page, { steps, ttl = null, models = [], records = [], extra = [] }) {
   await page.goto('/');
   await staged(
     page,
     'the guest-scoop agent',
-    async ({ steps, ttl, models, records }) => {
+    async ({ steps, ttl, models, records, extra }) => {
       const { bootKernel } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const kernel = await bootKernel();
@@ -27,6 +27,7 @@ async function boot(page, { steps, ttl = null, models = [], records = [] }) {
         ...(ttl ? [['ttl', String(ttl)]] : []),
         ...models.map((id) => ['model', id]),
         ...records.map((record) => ['record', JSON.stringify(record)]),
+        ...extra,
         ...steps.map((step) => ['step', JSON.stringify(step)]),
       ])}`;
       const owner = await startTracked({
@@ -125,7 +126,7 @@ async function boot(page, { steps, ttl = null, models = [], records = [] }) {
         });
       globalThis.r = r;
     },
-    { steps, ttl, models, records }
+    { steps, ttl, models, records, extra }
   );
 }
 
@@ -508,6 +509,38 @@ test('a scoop review whose prompt the vault would change past a whole sealed val
     [['guest-message', 'rejected', 'host', 'unreadable']]
   );
   assert.equal(seen.reviews, 0);
+});
+
+test('a scoop review request whose JSON-serialized form the vault would match is never sent: the review is denied as unreadable', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [decide('approve', 'A greeting.'), answer('Hello, Anna.')],
+    records: [
+      {
+        kind: 'mcp',
+        name: 'DOCS_KEY',
+        server: 'docs',
+        placeholder: 'fnox_proxy_docs',
+        value: 'q7k2\\\\\\"zw9',
+      },
+    ],
+    extra: [['faux-payload', '']],
+  });
+  const seen = await staged(page, 'a review request the vault would match', async () => {
+    const { until, open, scoop, mint, join, send, settled, proposals } = globalThis.r;
+    await open();
+    await scoop();
+    const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+    await send(guest, 'Hello, the code is q7k2"zw9.');
+    await until(() => proposals(guest).at(-1)?.state === 'rejected', 'the denied message');
+    const out = { items: await settled(1) };
+    await guest.close();
+    return out;
+  });
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-message', 'rejected', 'host', 'unreadable']]
+  );
 });
 
 test('a scoop review asked in an older form of the request is refused, not taken: the scoop’s approval is turned into a denial', async (t) => {

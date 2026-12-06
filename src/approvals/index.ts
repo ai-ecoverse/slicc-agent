@@ -168,6 +168,7 @@ function fresh(
   options: ApprovalsAttach
 ): Approval {
   const tier = tierOf(draft, sudoApprover(options.sudoApprover?.()));
+  const judges = Boolean(options.judge && judgedKind(draft, tier));
   const item = {
     ...draft,
     detail: detailOf(draft),
@@ -175,8 +176,8 @@ function fresh(
     id: draft.id ?? `apr-${crypto.randomUUID()}`,
     state: 'pending',
     decidedBy: null,
-    always: offered(options, draft) && readWhole(draft),
-    ...(options.judge && judgedKind(draft, tier) ? { judging: true } : {}),
+    always: !judges && offered(options, draft) && readWhole(draft),
+    ...(judges ? { judging: true } : {}),
     createdAt: at,
     expiresAt: draft.expiresAt ?? at + ttl,
   } as Approval;
@@ -327,6 +328,12 @@ type Judged = { judgement: Judgement; present: boolean; offer?: boolean };
 const routeOf = (item: Approval, { judgement, present }: Judged): Routed =>
   route(judgement.verdict, item.requester, gateOf(item.tier), present);
 
+function askedAlways(item: Approval, offer: boolean): boolean {
+  if (item.kind === 'sudo') return alwaysOffered(item);
+  if (item.kind === 'capture') return alwaysOffered(item) && offer;
+  return offer && readWhole(item);
+}
+
 const judgedIn = (id: string, found: Judged, now: () => number) => (doc: ApprovalsState) => {
   const item = doc.items.find((entry) => entry.id === id);
   if (!item) return undefined;
@@ -347,8 +354,7 @@ const judgedIn = (id: string, found: Judged, now: () => number) => (doc: Approva
   const routed = routeOf(item, judged);
   if (routed === 'ask') {
     item.tier = 'user';
-    if (item.kind === 'sudo') item.always = alwaysOffered(item);
-    if (item.kind === 'capture') item.always = alwaysOffered(item) && judged.offer === true;
+    item.always = askedAlways(item, judged.offer === true);
     return done();
   }
   const at = now();
@@ -399,7 +405,8 @@ function judgeRunner(run: {
     const found = await judgedBy(judge, run.present, item, using, now);
     signal?.removeEventListener('abort', abort);
     if (gone || run.closed()) return;
-    const judged = { ...found, offer: run.guestAlways?.(item.kind) === true };
+    const offer = item.kind === 'owner-tool' || run.guestAlways?.(item.kind) === true;
+    const judged = { ...found, offer };
     const after = await serial(judgedIn(item.id, judged, now), BACKGROUND_CONTEXT).catch(
       () => undefined
     );

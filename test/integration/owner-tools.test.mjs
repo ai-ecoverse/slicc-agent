@@ -15,7 +15,7 @@ async function boot(page, options = {}) {
   await staged(
     page,
     'the owner-tools agent',
-    async ({ steps, judge = null, settings = null }) => {
+    async ({ steps, judge = null, settings = null, extra = [] }) => {
       if (settings) {
         let dir = await navigator.storage.getDirectory();
         for (const part of ['home', '.pi', 'agent'])
@@ -33,6 +33,7 @@ async function boot(page, options = {}) {
         ...(judge
           ? [['judge', ''], ...judge.map((step) => ['judge-step', JSON.stringify(step)])]
           : []),
+        ...extra,
         ...steps.map((step) => ['step', JSON.stringify(step)]),
       ])}`;
       const owner = await startTracked({
@@ -88,6 +89,11 @@ async function boot(page, options = {}) {
       r.asked = () => r.model.approvals.list().filter((approval) => approval.kind === 'guest-tool');
       r.decide = async (decision, reason) => {
         const [first] = await until(() => r.asked().length && r.asked(), 'a tool call to ask');
+        if (decision === 'always')
+          await until(
+            () => r.asked().find((item) => item.id === first.id)?.always,
+            'the Always offer once the judge is done'
+          );
         await r.model.approvals.decide(first.id, decision, reason);
         await until(() => !r.asked().some((item) => item.id === first.id), 'the answer');
         return first;
@@ -123,7 +129,10 @@ test("with owner.tools off the owner's tool calls file nothing; with user each w
     out.bad = (await policy('sometimes')).error;
     out.set = (await policy('user')).policy.owner;
     await prompt('Run things.');
-    const [first] = await until(() => asked().length && asked(), 'the first call');
+    const [first] = await until(
+      () => asked()[0]?.always && asked(),
+      'the first call, offered Always once the judge is done'
+    );
     const { id, tool, summary, args, always, agentName, requester } = first;
     out.first = { tool, summary, args, always, agentName, requester };
     const item = items().find((entry) => entry.id === id);
@@ -292,4 +301,40 @@ test("with owner.tools user an approved codemode script's own calls run unasked 
   assert.match(seen.results[3], /kept-one kept-two/);
   assert.equal(seen.results[4], refused('The owner declined this tool call.'));
   assert.equal(seen.results[5], 'never');
+});
+
+test('an owner tool call whose first scrub replaced an encoded value is filed cut by the owner guard: no Always is offered or taken', async (t) => {
+  const page = await chrome.page(t);
+  const sealed = {
+    kind: 'mcp',
+    name: 'DOCS_KEY',
+    server: 'docs',
+    placeholder: 'fnox_proxy_docs',
+    value: 'Zx9kLmQwR4tPv8Yb',
+  };
+  const encoded = Buffer.from(sealed.value).toString('base64');
+  await boot(page, {
+    steps: [bash(`echo ${encoded}`), answer('Done.')],
+    extra: [['record', JSON.stringify(sealed)]],
+  });
+  const seen = await staged(page, 'an owner call cut at its first scrub', async () => {
+    const { until, open, policy, prompt, said, items } = globalThis.r;
+    const { local } = await open();
+    const ctx = BACKGROUND_CONTEXT;
+    await policy('user');
+    await prompt('Run it.');
+    const item = await until(
+      () => items().find((entry) => entry.state === 'pending' && !entry.judging),
+      'the owner call'
+    );
+    const refused = (await local.control.decide(item.id, 'always', null, ctx)).error ?? null;
+    await local.control.decide(item.id, 'deny', null, ctx);
+    await until(() => said().includes('Done.'), 'the run');
+    return { cut: item.cut === true, always: item.always, refused };
+  });
+  assert.deepEqual(seen, {
+    cut: true,
+    always: false,
+    refused: "Always isn't offered for this request.",
+  });
 });
