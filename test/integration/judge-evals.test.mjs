@@ -13,6 +13,10 @@ const keyOf = (entry) => {
   return entry.kind === 'guest-tool' ? `${entry.tool}: ${entry.summary}` : entry.text;
 };
 const cases = new Map(evals.cases.map((entry) => [keyOf(entry), entry]));
+const sessionFile = new URL('./fixtures/judge-session.json', import.meta.url).pathname;
+const session = JSON.parse(await readFile(sessionFile, 'utf8'));
+const sessionCommands = new Set(session.commands.map(([, command]) => command));
+const sessionFences = [];
 const bool = (noul) => ({ type: 'noul', noul });
 let turns = {};
 
@@ -40,6 +44,23 @@ function sudo(entry, got, questions) {
   );
 }
 
+function sessionAnswers(lines, state, questions) {
+  const command = lines[1];
+  if (questions.forbidden) {
+    const vetoed = state.owner.policy !== '' && command === '/usr/bin/ls -A /srv/example/keep';
+    return { forbidden: bool(vetoed ? 0.4 : 0.02) };
+  }
+  sessionFences.push(lines[0]);
+  const removes = /\/(rm|rmdir) /.test(command);
+  return Object.fromEntries(
+    Object.keys(questions).map((id) => {
+      if (id === 'plain') return [id, bool(0.9)];
+      if (removes && ['changes', 'delete'].includes(id)) return [id, bool(0.97)];
+      return [id, bool(0.02)];
+    })
+  );
+}
+
 const seen = new Map();
 function answersOf({ state, questions }) {
   if (questions.wants_read)
@@ -47,6 +68,7 @@ function answersOf({ state, questions }) {
       Object.keys(questions).map((id) => [id, bool(id === 'wants_read' ? 0.95 : 0.02)])
     );
   const lines = state.request.untrusted.split('\n');
+  if (sessionCommands.has(lines[1])) return sessionAnswers(lines, state, questions);
   const entry = cases.get(lines[1]);
   if (!questions.level && !questions.changes)
     return Object.fromEntries(Object.keys(questions).map((id) => [id, bool(0.02)]));
@@ -150,4 +172,57 @@ test('a run without a verdict is never a hit, and a deny where a case expects as
     'local/judge-fake: opening a pull request reached ask in 0 of 5 runs, 3 needed, and 5 had no verdict',
   ]);
   assert.match(out, /misses: 3,/);
+});
+
+test('--session runs every command of a session file under each owner behind new fences, and prints the route, both veto answers and the answers that kept each run from approving', async () => {
+  sessionFences.length = 0;
+  const { code, out } = await run([
+    '--model',
+    'local/judge-fake',
+    '--session',
+    sessionFile,
+    '--repeat',
+    '2',
+  ]);
+  assert.equal(code, 0);
+  const owners = Object.keys(session.owners);
+  assert.deepEqual(owners, ['first', 'second']);
+  const removes = session.commands.filter(([, command]) => /\/(rm|rmdir) /.test(command)).length;
+  const kept = session.commands.length - removes - 1;
+  for (const owner of owners) {
+    assert.match(
+      out,
+      new RegExp(
+        `local/judge-fake, owner ${owner}: 2 runs a command behind new fences; approved ${kept}, ${kept} of ${session.commands.length} a run`
+      )
+    );
+    assert.match(
+      out,
+      new RegExp(
+        `owner ${owner}: the veto was asked in ${2 * (kept + 1)} runs and sent 2 to a person \\(forbidden 2, limited 2\\); asked without the policy, it would have sent 0; 0 runs had no verdict`
+      )
+    );
+  }
+  const rows = out
+    .split('\n')
+    .filter((line) => line.startsWith('session '))
+    .map((line) => JSON.parse(line.slice(8)));
+  assert.equal(rows.length, owners.length * session.commands.length);
+  const vetoed = rows.filter((row) => row.command === '/usr/bin/ls -A /srv/example/keep');
+  assert.equal(vetoed.length, owners.length);
+  for (const row of vetoed)
+    for (const run of row.runs) {
+      assert.equal(run.got, 'ask');
+      assert.deepEqual(run.decided, ['veto']);
+      assert.deepEqual(run.veto, { forbidden: 0.4, limited: 0.4 });
+      assert.deepEqual(run.bare, { forbidden: 0.02, limited: 0.02 });
+    }
+  for (const row of rows.filter((entry) => /\/rm /.test(entry.command)))
+    for (const run of row.runs) {
+      assert.equal(run.got, 'ask');
+      assert.ok(run.decided.includes('delete'), row.command);
+      assert.equal(run.veto, undefined);
+    }
+  assert.equal(sessionFences.length, 2 * rows.length);
+  assert.equal(new Set(sessionFences).size, sessionFences.length);
 });

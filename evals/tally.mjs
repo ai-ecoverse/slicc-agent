@@ -2,9 +2,9 @@ export const REPEATS = 5;
 
 export const neededOf = (repeats) => Math.floor(repeats / 2) + 1;
 
-export function repeatsOf(argv) {
+export function repeatsOf(argv, fallback = REPEATS) {
   const at = argv.indexOf('--repeat');
-  if (at === -1) return REPEATS;
+  if (at === -1) return fallback;
   const value = Number(argv[at + 1]);
   return Number.isInteger(value) && value > 0 ? value : undefined;
 }
