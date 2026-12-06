@@ -7,6 +7,36 @@ after(() => chrome.close());
 const step = (fields) => ['step', JSON.stringify(fields)];
 const helpers = () => {
   window.pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  window.behindGap = async (finish) => {
+    const { remote, owner, until, within, post, pump, ask, send, ended, idle } = s;
+    await ask('One.');
+    const reference = pump((await remote.watch({ busy: true })).events);
+    await post({ hold: 'snapshots' });
+    const opening = remote.watch({ busy: true });
+    await until(async () => (await post({ held: 'snapshot' })) >= 1, 'the held busy snapshot');
+    await send('Two.');
+    await until(
+      () => reference.seen.some((e) => e.t === 'run' && e.state === 'start'),
+      'the run start'
+    );
+    await post({ bulk: 120 });
+    await until(() => ended(reference.seen) && idle(reference.seen), 'the reference idle');
+    await post({ hold: 'entries' });
+    await post({ release: 'snapshots' });
+    const opened = pump((await opening).events);
+    await until(async () => (await post({ held: 'entries' })) >= 1, 'the held gap read');
+    await post(finish);
+    const finished = await within(
+      3000,
+      opened.done.then(() => 'done')
+    );
+    const before = [...opened.seen];
+    await post({ release: 'entries' });
+    await window.pause(500);
+    const rejections = await post({ rejections: true });
+    await owner.release();
+    return { finished, before, after: opened.seen, rejections };
+  };
   window.startSetup = async (query) => {
     await import('/dist-test/page.js');
     const { fakeVault } = await import('/dist-test/scrub-receipts.js');
@@ -338,93 +368,111 @@ test('a busy change after a watch answers goes out while the watch still maps wh
   assert.deepEqual(shape(result.seen), ['busy:true:pending-lick', 'busy:false']);
 });
 
-test('a Session that closes while a watch reads a gap for what it buffered ends the stream once', async (t) => {
-  const answer = `Streamed ${'word '.repeat(30)}done.`;
-  const page = await open(t, [['tps', '25'], step({ answer: 'One.' }), step({ answer })]);
-  const result = await staged(page, 'a Session closing behind a slow gap read', async () => {
-    const { remote, owner, until, within, post, pump, ask, send, ended, idle } = s;
-    await ask('One.');
-    const reference = pump((await remote.watch({ busy: true })).events);
-    await post({ hold: 'snapshots' });
-    const opening = remote.watch({ busy: true });
-    await until(async () => (await post({ held: 'snapshot' })) >= 1, 'the held busy snapshot');
-    await send('Two.');
-    await until(
-      () => reference.seen.some((e) => e.t === 'run' && e.state === 'start'),
-      'the run start'
-    );
-    await post({ bulk: 120 });
-    await until(() => ended(reference.seen) && idle(reference.seen), 'the reference idle');
-    await post({ hold: 'entries' });
-    await post({ release: 'snapshots' });
-    const opened = pump((await opening).events);
-    await until(async () => (await post({ held: 'entries' })) >= 1, 'the held gap read');
-    const closed = await post({ closeHarness: true });
-    await post({ release: 'entries' });
-    const finished = await within(
-      5000,
-      opened.done.then(() => 'done')
-    );
-    await owner.release();
-    return { closed, finished, opened: opened.seen };
-  });
-  assert.equal(result.closed, true);
-  assert.equal(result.finished, 'done', JSON.stringify(result.opened));
-  const ends = result.opened.filter((e) => e.t === 'end');
-  assert.deepEqual(ends, [{ t: 'end', reason: 'error', message: 'Watch is stopped' }]);
-  assert.equal(result.opened.at(-1).t, 'end');
-  assert.deepEqual(shape(result.opened).slice(0, 3), ['busy:true:cone', 'run:start', 'user:Two.']);
+const endedAtOnce = (result) => {
+  assert.equal(result.finished, 'done', JSON.stringify(result.before));
+  assert.deepEqual(result.after, result.before, 'events came after the end');
+  const lines = shape(result.before);
+  assert.deepEqual(lines.slice(0, 3), ['busy:true:cone', 'run:start', 'user:Two.']);
+  assert.equal(lines.includes('run:end:stop'), false, JSON.stringify(lines));
+  assert.deepEqual(
+    result.before.filter((e) => e.t === 'end'),
+    [{ t: 'end', reason: 'error', message: 'Watch is stopped' }]
+  );
+  assert.equal(result.before.at(-1).t, 'end');
+};
+
+test('an idle interval that falls wholly inside a watch catching up may be left out, and the last line then matches the state', async (t) => {
+  const page = await open(t, [step({ answer: 'One.' })]);
+  const result = await staged(
+    page,
+    'a lick set, cleared and set behind a slow gap read',
+    async () => {
+      const { remote, owner, until, within, post, pump, ask } = s;
+      await ask('One.');
+      await post({ hold: 'snapshots' });
+      const opening = remote.watch({ busy: true });
+      await until(async () => (await post({ held: 'snapshot' })) >= 1, 'the held busy snapshot');
+      await post({ bulk: 120 });
+      await post({ hold: 'entries' });
+      await post({ release: 'snapshots' });
+      const watched = pump((await opening).events);
+      await until(async () => (await post({ held: 'entries' })) >= 1, 'the held gap read');
+      await post({ lick: 'set' });
+      await within(
+        3000,
+        until(() => watched.seen.some((e) => e.t === 'busy'), 'the busy line')
+      );
+      await window.pause(300);
+      await post({ lick: 'clear' });
+      await window.pause(300);
+      await post({ lick: 'set' });
+      await window.pause(300);
+      await post({ release: 'entries' });
+      await window.pause(300);
+      const seen = [...watched.seen];
+      await watched.stop();
+      await watched.done;
+      await owner.release();
+      return { seen };
+    }
+  );
+  assert.deepEqual(shape(result.seen), ['busy:true:pending-lick']);
 });
 
-test('a watch whose source ends while it still maps what it buffered gets those events, then an end', async (t) => {
+test('a Session that closes while a watch reads a gap for what it buffered ends the stream at once, without waiting for the read', async (t) => {
   const answer = `Streamed ${'word '.repeat(30)}done.`;
   const page = await open(t, [['tps', '25'], step({ answer: 'One.' }), step({ answer })]);
-  const result = await staged(page, 'a source ending behind a slow gap read', async () => {
-    const { remote, owner, until, within, post, pump, ask, send, ended, idle } = s;
-    await ask('One.');
-    const reference = pump((await remote.watch({ busy: true })).events);
-    await post({ hold: 'snapshots' });
-    const opening = remote.watch({ busy: true });
-    await until(async () => (await post({ held: 'snapshot' })) >= 1, 'the held busy snapshot');
-    await send('Two.');
-    await until(
-      () => reference.seen.some((e) => e.t === 'run' && e.state === 'start'),
-      'the run start'
-    );
-    await post({ bulk: 120 });
-    await until(() => ended(reference.seen) && idle(reference.seen), 'the reference idle');
-    await post({ hold: 'entries' });
-    await post({ release: 'snapshots' });
-    const opened = pump((await opening).events);
-    await until(async () => (await post({ held: 'entries' })) >= 1, 'the held gap read');
-    await post({ endWatch: true });
-    await window.pause(100);
-    await post({ release: 'entries' });
-    const finished = await within(
-      5000,
-      opened.done.then(() => 'done')
-    );
-    await reference.stop();
-    await reference.done;
-    const rejections = await post({ rejections: true });
-    await owner.release();
-    return { finished, opened: opened.seen, rejections };
-  });
-  assert.equal(result.finished, 'done', JSON.stringify(result.opened));
-  assert.deepEqual(shape(result.opened), [
-    'busy:true:cone',
-    'run:start',
-    'user:Two.',
-    `text:${answer}`,
-    'run:end:stop',
-    'end',
-  ]);
-  assert.deepEqual(result.opened.at(-1), {
-    t: 'end',
-    reason: 'error',
-    message: 'Watch is stopped',
-  });
+  const result = await staged(page, 'a Session closing behind a slow gap read', () =>
+    window.behindGap({ closeHarness: true })
+  );
+  endedAtOnce(result);
+});
+
+test('a watch whose source ends while it reads a gap for what it buffered ends at once, after the events it sent', async (t) => {
+  const answer = `Streamed ${'word '.repeat(30)}done.`;
+  const page = await open(t, [['tps', '25'], step({ answer: 'One.' }), step({ answer })]);
+  const result = await staged(page, 'a source ending behind a slow gap read', () =>
+    window.behindGap({ endWatch: true })
+  );
+  endedAtOnce(result);
   assert.deepEqual(result.rejections, []);
+});
+
+test('a Session that closes while a watch is still opening refuses it with the Session error or ends it at once, and leaves nothing attached', async (t) => {
+  const page = await open(t, [step({ answer: 'One.' })]);
+  const result = await staged(page, 'a Session closing during the setup', async () => {
+    const { remote, owner, until, within, post, pump, paged } = s;
+    const since = await paged('One.');
+    const before = await post({ attached: true });
+    await post({ hold: 'read' });
+    const opening = remote.watch({ since, busy: true }).then(
+      (opened) => ({ opened }),
+      (error) => ({ refused: error.message })
+    );
+    await until(async () => (await post({ held: 'read' })) >= 1, 'the held recall page');
+    const closed = await post({ closeHarness: true });
+    await post({ release: 'read' });
+    const outcome = await within(3000, opening);
+    let seen;
+    if (outcome.opened) {
+      const watched = pump(outcome.opened.events);
+      await within(3000, watched.done);
+      seen = watched.seen;
+    }
+    await window.pause(300);
+    const after = await post({ attached: true });
+    await owner.release();
+    return { closed, refused: outcome.refused, seen, before, after };
+  });
+  assert.equal(result.closed, true);
+  if (result.refused !== undefined) assert.match(result.refused, /Session is closed/);
+  else
+    assert.deepEqual(result.seen.at(-1), {
+      t: 'end',
+      reason: 'error',
+      message: 'Watch is stopped',
+    });
+  assert.deepEqual(result.after, result.before);
 });
 
 test('a watch cancelled while it reads the busy state releases its watch and its commit observer at once', async (t) => {

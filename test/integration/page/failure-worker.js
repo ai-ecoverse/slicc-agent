@@ -213,7 +213,12 @@ void hosted.then((host) => {
   const entries = proto.entries;
   proto.entries = async function (...args) {
     if (setup.entries) await hold('entries');
-    return entries.apply(this, args);
+    const page = await entries.apply(this, args);
+    if (setup.read) {
+      setup.read = false;
+      await hold('read');
+    }
+    return page;
   };
   const watch = proto.watch;
   proto.watch = async function (...args) {

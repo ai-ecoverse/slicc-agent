@@ -586,7 +586,6 @@ class Early {
   readonly #stop: () => void;
   #body: OnView | undefined;
   #stream: Stream | undefined;
-  #running: Promise<void> = Promise.resolve();
   ended = false;
   over = false;
 
@@ -596,10 +595,7 @@ class Early {
   }
 
   take(view: ConversationView, frame: Context): Promise<void> {
-    if (this.#body) {
-      this.#running = this.#body(view, frame);
-      return this.#running;
-    }
+    if (this.#body) return this.#body(view, frame);
     this.#calls.push({ view, frame });
     if (this.#calls.length > this.#limit) this.#overflow();
     return Promise.resolve();
@@ -617,11 +613,11 @@ class Early {
 
   async drain(stream: Stream, body: OnView, gate?: Pick<BusyGate, 'hold' | 'release'>) {
     this.#stream = stream;
+    if (this.ended) return stopped(stream);
     gate?.hold();
     for (let call = this.#calls.shift(); call && !stream.done; call = this.#calls.shift())
       await body(call.view, call.frame);
     if (stream.done) return;
-    if (this.ended) return stopped(stream);
     this.#body = body;
     gate?.release();
   }
@@ -629,8 +625,7 @@ class Early {
   end(): void {
     if (this.ended) return;
     this.ended = true;
-    const stream = this.#stream;
-    if (stream && this.#body) void this.#running.then(() => stopped(stream));
+    if (this.#stream) void stopped(this.#stream);
   }
 
   clear(): void {
@@ -724,7 +719,7 @@ async function attachWatch(
       try {
         await onView(next, frame);
       } catch (error) {
-        if (buffer?.ended) return stopped(stream);
+        if (stream.done) return;
         const message = error instanceof Error ? error.message : 'the stream failed';
         stream.push([
           { t: 'end', reason: 'error', message: say(message, (shown) => clip(shown, 1000)) },
@@ -797,6 +792,7 @@ async function watchFrom(
   const { id, stream } = watched.open(
     async (view, frame) => {
       const entries = await caughtUp(watched.transcript, view, frame);
+      if (stream.done) return;
       const mapped = mapper.apply(entries, liveOf(view));
       const events = arrange(mapped.entryEvents, mapped.liveEvents);
       stream.push(busy ? busy.gate.before(events) : events);
