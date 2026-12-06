@@ -153,27 +153,28 @@ test('the Adobe proxy is https://presto.aem.new: its config, a turn, its usage a
   }
 });
 
-test('a sealed value the transport would match in the JSON-escaped text of a Clef request fails that request, so the judge gives no verdict, while a clean request is judged', async (t) => {
-  const page = await chrome.page(t);
+const escaped = {
+  kind: 'mcp',
+  name: 'DOCS_KEY',
+  server: 'docs',
+  placeholder: 'fnox_proxy_docs',
+  value: 'q7k2\\"zw9',
+};
+
+async function clefJudged(page, extra, texts) {
   await page.goto('/');
-  const escaped = {
-    kind: 'mcp',
-    name: 'DOCS_KEY',
-    server: 'docs',
-    placeholder: 'fnox_proxy_docs',
-    value: 'q7k2\\"zw9',
-  };
   const query = [
     'presto',
     'e2e',
     'vault',
+    ...extra,
     `record=${encodeURIComponent(JSON.stringify(adobeRecord))}`,
     `record=${encodeURIComponent(JSON.stringify(escaped))}`,
   ].join('&');
-  const seen = await staged(
+  return staged(
     page,
-    'a Clef request the transport would change',
-    async (query) => {
+    'Clef requests through the vault',
+    async ({ query, texts }) => {
       await import('/dist-test/page.js');
       const { bootKernel } = await import('/kernel.js');
       const kernel = await bootKernel();
@@ -224,21 +225,39 @@ test('a sealed value the transport would match in the JSON-escaped text of a Cle
           cut: item.cut === true,
         };
       };
-      const out = [
-        await judged('Fix the typo on the install page, please.'),
-        await judged('Fix the install page; its code is q7k2"zw9.'),
-      ];
+      const out = [];
+      for (const text of texts) out.push(await judged(text));
       const runs = (await post({}, 'vaultHeads')).filter(
         (head) => new URL(head.url).pathname === '/v1/ai/run'
       ).length;
       await owner.release();
       return { out, runs };
     },
-    query
+    { query, texts }
+  );
+}
+
+const judgedClean = { verdict: 'classifier', error: null, cut: false };
+
+test('a sealed value the transport would match in the JSON-escaped text of a Clef request fails that request, so the judge gives no verdict, while a clean request is judged', async (t) => {
+  const seen = await clefJudged(
+    await chrome.page(t),
+    [],
+    ['Fix the typo on the install page, please.', 'Fix the install page; its code is q7k2"zw9.']
   );
   assert.deepEqual(seen.out, [
-    { verdict: 'classifier', error: null, cut: false },
+    judgedClean,
     { verdict: null, error: "the request couldn't be shown to the judge whole", cut: true },
   ]);
   assert.equal(seen.runs, 2);
+});
+
+test('a vault that re-serializes a Clef request without a hit sends it, so the judge still gives its verdict', async (t) => {
+  const seen = await clefJudged(
+    await chrome.page(t),
+    ['vault-reserialize'],
+    ['Fix the typo on the install page, please.']
+  );
+  assert.deepEqual(seen.out, [judgedClean]);
+  assert.equal(seen.runs, 1);
 });

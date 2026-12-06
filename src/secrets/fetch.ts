@@ -210,15 +210,13 @@ export const UNSCRUBBABLE = "A keyless model request couldn't be scrubbed, so it
 export const UNSCRUBBED = "A keyless model request didn't go through the scrub, so it wasn't sent";
 export const REDIRECTED = "A keyless model request was redirected, so it wasn't followed";
 export const STRICT_HIT =
-  "A request the judge read was changed by the scrub on its way out, so it wasn't sent";
+  "The scrub found a value in a request the judge read, on its way out, so it wasn't sent";
 
 async function strictRequest(request: Request): Promise<string[]> {
   if (!anyStrict() || BODYLESS.has(request.method) || !request.body) return [];
   return strictKeys(await request.clone().text());
 }
 
-const outgoingText = (body: OutgoingRequest['body']) =>
-  body === undefined ? '' : typeof body === 'string' ? body : new TextDecoder().decode(body);
 export const KEYLESS_KEY = 'local';
 
 type Send = (request: Request) => Promise<Response>;
@@ -390,8 +388,8 @@ export function vaultFetch(
     const response = await through(
       {
         prepare: async (outgoing) => {
-          const ready = await vault.model(provider ?? undefined, outgoing);
-          if (strict.length && outgoingText(ready.body) !== outgoingText(outgoing.body)) {
+          const { request: ready, hits } = await vault.model(provider ?? undefined, outgoing);
+          if (strict.length && hits?.length !== 0) {
             refuseStrict(strict);
             throw new VaultRefusal('EINVAL', STRICT_HIT);
           }

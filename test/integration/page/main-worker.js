@@ -1426,6 +1426,7 @@ if (!params.has('novault')) {
     models,
     ...(params.has('vault-mcp') ? { mcp: JSON.parse(params.get('vault-mcp')) } : {}),
     ...(params.has('vault-http') ? { httpModels: true } : {}),
+    ...(params.has('vault-reserialize') ? { reserialize: true } : {}),
     ...(params.has('vault') ? {} : { httpMcp: true }),
   });
   self.fakeVault = fake;
