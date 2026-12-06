@@ -146,6 +146,35 @@ globalThis.startTracked = async (options) => {
   owner.connect = async (...args) => track(await connect(...args));
   return owner;
 };
+const certified = async () => {
+  const certificate = await RTCPeerConnection.generateCertificate({
+    name: 'ECDSA',
+    namedCurve: 'P-256',
+  });
+  const peer = new RTCPeerConnection({ certificates: [certificate] });
+  await peer.getStats();
+  return peer;
+};
+const opened = (channel) =>
+  channel.readyState === 'open'
+    ? null
+    : new Promise((resolve) => channel.addEventListener('open', resolve, { once: true }));
+globalThis.loopback = async () => {
+  const [a, b] = await Promise.all([certified(), certified()]);
+  a.onicecandidate = ({ candidate }) => candidate && b.addIceCandidate(candidate);
+  b.onicecandidate = ({ candidate }) => candidate && a.addIceCandidate(candidate);
+  const near = a.createDataChannel('pi', { ordered: true });
+  const arriving = new Promise((resolve) => {
+    b.ondatachannel = ({ channel }) => resolve(channel);
+  });
+  await a.setLocalDescription();
+  await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription();
+  await a.setRemoteDescription(b.localDescription);
+  const far = await arriving;
+  await Promise.all([opened(near), opened(far)]);
+  return { near, far, peers: [a, b] };
+};
 globalThis.activity = (connection) => () => {
   const value = connection.transcript.value;
   return [value?.entries.length ?? 0, JSON.stringify(value?.docs ?? {}).length];

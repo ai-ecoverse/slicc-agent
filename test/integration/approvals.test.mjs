@@ -57,22 +57,7 @@ async function boot(page, directory, approver = 'user', extra = {}) {
       channel.onclose = () => end.end();
     };
     const follow = async (readOnly) => {
-      const a = new RTCPeerConnection();
-      const b = new RTCPeerConnection();
-      a.onicecandidate = ({ candidate }) => candidate && b.addIceCandidate(candidate);
-      b.onicecandidate = ({ candidate }) => candidate && a.addIceCandidate(candidate);
-      const ours = a.createDataChannel('pi', { ordered: true });
-      const theirs = new Promise((resolve) => {
-        b.ondatachannel = ({ channel }) => resolve(channel);
-      });
-      await a.setLocalDescription();
-      await b.setRemoteDescription(a.localDescription);
-      await b.setLocalDescription();
-      await a.setRemoteDescription(b.localDescription);
-      const other = await theirs;
-      for (const channel of [ours, other])
-        if (channel.readyState !== 'open')
-          await new Promise((resolve) => channel.addEventListener('open', resolve, { once: true }));
+      const { near: ours, far: other } = await loopback();
       const port = await owner.port({ readOnly, pages: false });
       pump(ours, bridgePort(port, sink(ours)));
       const endpoint = linkEndpoint(sink(other));

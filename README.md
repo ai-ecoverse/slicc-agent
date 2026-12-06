@@ -1069,6 +1069,8 @@ npm run lint
 
 A suite never `await`s at the top level once it has registered a test: node:test runs a file's root `after()` hooks as soon as the tests registered so far have ended, so when the test model or `--test-name-pattern` skips them and the file then awaits, `after(() => chrome.close())` closes the browser before the next test, which fails with `browser exited with code 0` (#1235). `npm run lint:suites` (`scripts/check-suites.mjs`) names each such await.
 
+A suite never builds an `RTCPeerConnection` itself; it calls the test page's `loopback()`, which opens a data channel between two peers. Chrome 158 and 159 hand a new peer's generated certificate to its transports in a task that the first `setLocalDescription` can overtake, and the offer then fails with `Fingerprint provided but no identity available` (#1237). `loopback()` builds each peer on a certificate made beforehand and awaits the peer's first `getStats()`, which Chrome runs only after it has applied that certificate. `npm run lint:suites` also names each peer a suite builds.
+
 Locally the harness runs Chrome headless; with `CI` set it runs headed, as on the pipeline's runners, and `SLICC_HEADLESS=1` or `0` overrides either way.
 
 ### CI and releases
