@@ -6,10 +6,9 @@ export interface KeptQuery {
   order: 'ascending' | 'descending';
 }
 
-export type KeptLoader = (
-  query: KeptQuery,
-  limit: number
-) => Promise<{ entries: readonly EntryRecord[]; more: boolean }>;
+export type KeptPage = { entries: readonly EntryRecord[]; more: boolean; current?: () => boolean };
+
+export type KeptLoader = (query: KeptQuery, limit: number) => Promise<KeptPage>;
 
 interface Gap {
   after: number;
@@ -47,6 +46,7 @@ export class Kept {
   }
 
   #add(list: readonly EntryRecord[]): void {
+    this.replace(list);
     const fresh = list.filter((entry) => !this.#ids.has(Number(entry.id)));
     if (!fresh.length) return;
     for (const entry of fresh) this.#ids.add(Number(entry.id));
@@ -58,6 +58,46 @@ export class Kept {
     });
     this.#entries = this.#entries.concat(fresh);
     if (!sorted) this.#entries.sort((a, b) => a.id - b.id);
+  }
+
+  replace(list: readonly EntryRecord[]): void {
+    const later = new Map(
+      list.filter((entry) => this.#ids.has(Number(entry.id))).map((entry) => [entry.id, entry])
+    );
+    if (!later.size) return;
+    const next = this.#entries.map((entry) => later.get(entry.id) ?? entry);
+    if (next.some((entry, at) => entry !== this.#entries[at])) this.#entries = next;
+  }
+
+  mask(masked: (entry: EntryRecord) => EntryRecord): void {
+    this.#entries = this.#entries.map(masked);
+  }
+
+  ranges(): { min: number; max: number }[] {
+    const out: { min: number; max: number }[] = [];
+    let start: number | undefined;
+    let last: number | undefined;
+    for (const entry of this.#entries) {
+      const id = Number(entry.id);
+      const prev = last;
+      const cut =
+        prev !== undefined && this.#gaps.some((gap) => prev <= gap.after && gap.upTo <= id);
+      if (cut && start !== undefined && prev !== undefined) {
+        out.push({ min: start, max: prev });
+        start = undefined;
+      }
+      start ??= id;
+      last = id;
+    }
+    if (start !== undefined && last !== undefined) out.push({ min: start, max: last });
+    return out;
+  }
+
+  within(min: number, max: number): { min: number; max: number } | undefined {
+    const hit = this.ranges()
+      .filter((range) => range.min <= max && range.max >= min)
+      .at(-1);
+    return hit && { min: Math.max(min, hit.min), max: Math.min(max, hit.max) };
   }
 
   merge(view: ConversationView): readonly EntryRecord[] {
@@ -78,9 +118,13 @@ export class Kept {
         oldest === undefined
           ? { order: 'descending' }
           : { maxEntryId: Number(oldest) - 1, order: 'descending' };
-      const page = await this.#load(query, this.#size);
-      this.#add(page.entries);
-      if (!page.more || !page.entries.length) this.#start = true;
+      for (;;) {
+        const page = await this.#load(query, this.#size);
+        if (page.current?.() === false) continue;
+        this.#add(page.entries);
+        if (!page.more || !page.entries.length) this.#start = true;
+        return;
+      }
     })().finally(() => {
       this.#earlier = undefined;
     });
@@ -101,10 +145,14 @@ export class Kept {
     const gap = this.#gaps.at(-1);
     if (!gap) return Promise.resolve();
     this.#filling ??= (async () => {
-      const page = await this.#load(
-        { minEntryId: gap.after + 1, maxEntryId: gap.upTo - 1, order: 'descending' },
-        Math.min(this.#size, gap.left)
-      );
+      const query: KeptQuery = {
+        minEntryId: gap.after + 1,
+        maxEntryId: gap.upTo - 1,
+        order: 'descending',
+      };
+      let page = await this.#load(query, Math.min(this.#size, gap.left));
+      while (page.current?.() === false)
+        page = await this.#load(query, Math.min(this.#size, gap.left));
       this.#add(page.entries);
       const oldest = page.entries.at(-1);
       gap.left -= page.entries.length;

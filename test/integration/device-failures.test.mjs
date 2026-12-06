@@ -97,7 +97,7 @@ const helpers = () => {
     };
   };
 };
-async function open(t, query, hold = 'SEEDED-') {
+async function open(t, query, hold = 'SEEDED-', sealed = seeds) {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -107,7 +107,7 @@ async function open(t, query, hold = 'SEEDED-') {
     async (config) => {
       window.f = await window.startFailures(config);
     },
-    { seeds, query, hold }
+    { seeds: sealed, query, hold }
   );
   return page;
 }
@@ -1398,8 +1398,13 @@ test("a guest's proposals, the asked and delivered copies of their texts and the
       await until(
         () =>
           rows()[1]?.reason?.includes(fresh) &&
-          [local, viewer].every((c) => copies(c).length === 3) &&
-          copies(guest).length === 1,
+          [local, viewer].every(
+            (c) =>
+              copies(c).length === 3 &&
+              copies(c).every((e) => !JSON.stringify(e).includes('waiting for the vault'))
+          ) &&
+          copies(guest).length === 1 &&
+          JSON.stringify(copies(viewer)).includes(said),
         'the shown proposals'
       );
       const before = { rows: rows(), copies: copies(viewer) };
@@ -1519,4 +1524,147 @@ test("a guest's proposal list shows a decision at once while its texts still wai
   assert.ok(['Nope', 'waiting for the vault'].includes(result.decided.reason));
   assert.ok(result.decided.decidedAt > 0);
   assert.deepEqual([result.last.state, result.last.reason], ['rejected', 'Nope']);
+});
+
+test("an owner sees a guest's asked notice as waiting for the vault while its texts are scrubbed, never with an empty name or message", async (t) => {
+  const page = await open(t, [], null);
+  const result = await staged(
+    page,
+    'a masked asked notice',
+    async (dummy) => {
+      const { local, owner, vault, until } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      const seat = { id: 'seat-m', label: 'Mia' };
+      await local.control.guestOpen(
+        { ...seat, agentId: 'cone', expiresAt: null, gates: { messages: 'user', tools: 'user' } },
+        ctx
+      );
+      const guest = await connectGuest(await owner.port({ guest: seat }));
+      const { agent } = createAgentModel(local);
+      await agent.ready();
+      const asked = () =>
+        agent
+          .messages('cone')
+          .filter((m) => m.role === 'system' && / asked “/.test(m.text))
+          .map((m) => m.text);
+      await guest.propose({ text: 'Mia says hello', requestId: 'm1' });
+      await until(() => asked()[0]?.startsWith('Mia asked'), 'the asked notice');
+      const first = asked()[0];
+      const seen = [];
+      const look = () => seen.push(...asked());
+      agent.on('messages', look);
+      agent.on('message', look);
+      vault.holdReplies('Mia');
+      vault.add(dummy);
+      vault.publish({ needed: true, version: vault.version });
+      await until(
+        () => vault.heldReplies && asked()[0]?.startsWith('waiting for the vault'),
+        'the held asked notice'
+      );
+      const held = asked()[0];
+      vault.releaseReplies();
+      await until(() => asked()[0]?.startsWith('Mia asked'), 'the scrubbed asked notice');
+      const out = { first, held, shown: asked()[0], seen };
+      await guest.close();
+      await owner.release();
+      return out;
+    },
+    later('ASKDUMMY', 'UNUSED-ASK-1', 818)
+  );
+  assert.equal(result.first, 'Mia asked “Mia says hello”, awaiting approval');
+  assert.equal(
+    result.held,
+    'waiting for the vault asked “waiting for the vault”, awaiting approval'
+  );
+  assert.equal(result.shown, result.first);
+  assert.ok(
+    result.seen.every((line) => !line.startsWith(' asked') && !line.includes('“”')),
+    JSON.stringify(result.seen)
+  );
+});
+
+test('with no secret sealed, failure texts and guest copies are shown at once, never empty or waiting, and the first seal masks them before the placeholder', async (t) => {
+  const fresh = 'FIRST-SEAL-1';
+  const page = await open(
+    t,
+    [['slow-scrub', '400'], step({ error: `Refused ${fresh}` }), step({ answer: 'Hi, Pia.' })],
+    null,
+    []
+  );
+  const result = await staged(
+    page,
+    'a first seal',
+    async ({ fresh, sealed }) => {
+      const { local, viewer, owner, vault, until, events, failures, answers } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      await until(() => local.vault.value.needed === false, 'a vault that needs no scrubbing');
+      const seat = { id: 'seat-p', label: 'Pia' };
+      await local.control.guestOpen(
+        { ...seat, agentId: 'cone', expiresAt: null, gates: { messages: 'user', tools: 'user' } },
+        ctx
+      );
+      const guest = await connectGuest(await owner.port({ guest: seat }));
+      const kinds = ['slicc.guest-asked', 'slicc.guest-input'];
+      const copies = (c) =>
+        JSON.stringify((c.transcript.value?.entries ?? []).filter((e) => kinds.includes(e.kind)));
+      const failed = [];
+      const guestSeen = [];
+      const look = () => {
+        failed.push(failures(viewer)[0] ?? null);
+        guestSeen.push(copies(local), copies(viewer), copies(guest));
+        guestSeen.push(JSON.stringify(guest.proposals.value ?? []));
+      };
+      for (const state of [viewer.transcript, local.transcript, guest.transcript, guest.proposals])
+        state.subscribe(look);
+      await local.prompt('Try.').catch(() => undefined);
+      await until(() => failures(local).length === 1, 'the failure');
+      await guest.propose({ text: 'Pia says hi', requestId: 'p1' });
+      const pending = () =>
+        local.approvals.value.find((i) => i.kind === 'guest-message' && i.state === 'pending');
+      await until(pending, 'the review');
+      await local.control.decide(pending().id, 'once', null, ctx);
+      await until(() => answers(local).length === 2, 'the delivered proposal');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const cut = events.length;
+      const plainSeen = guestSeen.length;
+      vault.holdReplies(fresh);
+      vault.add(sealed);
+      vault.publish({ needed: true, version: vault.version });
+      await until(
+        () =>
+          local.vault.value.needed === true &&
+          vault.heldReplies &&
+          [local, viewer].every((c) => failures(c)[0] === ''),
+        'the held first scrub'
+      );
+      vault.releaseReplies();
+      await until(
+        () => [local, viewer].every((c) => failures(c)[0]?.includes(sealed.placeholder)),
+        'the placeholder'
+      );
+      const out = {
+        failed: failed.filter((text) => text !== null),
+        guestSeen: guestSeen.slice(0, plainSeen),
+        delivered: guestSeen[plainSeen - 3],
+        after: events.slice(cut),
+      };
+      await guest.close();
+      await owner.release();
+      return out;
+    },
+    { fresh, sealed: later('FIRSTSEAL', fresh, 819) }
+  );
+  const plain = `Refused ${fresh}`;
+  const before = result.failed.slice(0, result.failed.indexOf(plain) + 1);
+  assert.equal(before.at(-1), plain, JSON.stringify(result.failed.slice(0, 5)));
+  assert.deepEqual(
+    before.filter((text) => text !== plain),
+    [],
+    'a viewer snapshot showed the failure empty before its text'
+  );
+  assert.ok(result.delivered.includes('Pia says hi'));
+  for (const text of result.guestSeen)
+    assert.ok(!text.includes('waiting for the vault'), text.slice(0, 300));
+  assert.ok(result.after.length > 0);
+  for (const text of result.after) assert.ok(!text.includes(fresh), text.slice(0, 300));
 });

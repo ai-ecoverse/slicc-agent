@@ -19,13 +19,14 @@ import type { AgentConnection } from '../client.ts';
 import { contextRatio, contextTokens } from '../context.ts';
 import { shrink } from '../images/fit.ts';
 import { entryLick } from '../licks/state.ts';
+import { maskedEntry, maskedView, shownEpoch } from '../secrets/device-text.ts';
 import { type VaultHold, vaultHold } from '../secrets/view.ts';
 import type { AgentSettingsChange, AgentSummary, Command } from '../services.ts';
 import { shownLabel, stepKey } from '../titles/shown.ts';
 import { attempt, warn } from './attempt.ts';
 import { Emitter } from './emitter.ts';
 import { IDLE_IMPORT, importProfile, type ShownImport } from './import-port.ts';
-import { Kept } from './kept.ts';
+import { Kept, type KeptQuery } from './kept.ts';
 import { CONNECT_IT, isBusy, PICK_ANOTHER, providerName, queued, toMessages } from './messages.ts';
 import {
   type AttachmentLimits,
@@ -89,7 +90,16 @@ interface Held {
   kept: Kept;
   filling: boolean;
   failed: boolean;
+  reloading: boolean;
+  again: boolean;
 }
+
+type Page = {
+  conversation: number;
+  entries: readonly EntryRecord[];
+  more: boolean;
+  epoch?: number;
+};
 
 interface Pending {
   agentId: string;
@@ -118,6 +128,8 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
   readonly #agentCommandsCache = new Map<string, Command[]>();
   readonly #agentCommandsLoading = new Set<string>();
   #agentCommandsGeneration = 0;
+  #epoch: number | undefined;
+  readonly #masked = new WeakMap<ConversationView, ConversationView>();
 
   constructor(connection: AgentConnection) {
     super();
@@ -175,7 +187,7 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
       : [{ id: CONE, name: 'sliccy', kind: 'cone', parentId: null, role: null }];
   }
 
-  #view(agentId: string = this.active()): ConversationView | undefined {
+  #raw(agentId: string): ConversationView | undefined {
     const views = this.#connection.views?.value;
     const view = views?.[agentId];
     if (view) return view;
@@ -183,14 +195,44 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
     return agentId === cone ? this.#connection.transcript.value : undefined;
   }
 
+  #view(agentId: string = this.active()): ConversationView | undefined {
+    const view = this.#raw(agentId);
+    if (!view || this.#freshness(view) === 'current') return view;
+    const known = this.#masked.get(view);
+    if (known) return known;
+    const masked = maskedView(view);
+    this.#masked.set(view, masked);
+    return masked;
+  }
+
+  #freshness(view: ConversationView): 'current' | 'older' | 'unknown' {
+    const epoch = shownEpoch(view);
+    if (epoch === undefined) return 'unknown';
+    return this.#epoch !== undefined && epoch < this.#epoch ? 'older' : 'current';
+  }
+
+  #advance(epoch: number | undefined): boolean {
+    if (epoch === undefined || (this.#epoch !== undefined && epoch <= this.#epoch)) return false;
+    const first = this.#epoch === undefined;
+    this.#epoch = epoch;
+    if (!first) this.#invalidate();
+    return !first;
+  }
+
+  #invalidate(): void {
+    for (const held of this.#paging.values()) held.kept.mask(maskedEntry);
+    for (const [agentId, held] of this.#paging) this.#reload(agentId, held);
+  }
+
   #refresh(): void {
     this.#active ??= this.#connection.agents?.value?.active ?? null;
     if (!this.#opened && (!this.#connection.agents || this.#connection.agents.value))
       this.#opened = new Set(this.#summary().map((summary) => summary.id));
-    for (const summary of this.#summary()) this.#stamp(summary.id, this.#view(summary.id));
-    this.emit('agents', this.list());
-    let unread = false;
-    for (const summary of this.#summary()) unread = this.#update(summary.id) || unread;
+    const views = [
+      this.#connection.transcript.value,
+      ...Object.values(this.#connection.views?.value ?? {}),
+    ];
+    for (const view of views) this.#advance(shownEpoch(view));
     for (const id of [...this.#messages.keys(), ...this.#notices.keys(), ...this.#seen.keys()])
       if (!this.#summary().some((summary) => summary.id === id)) {
         this.#messages.delete(id);
@@ -200,6 +242,13 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
         this.#queuedAt.delete(id);
         this.#paging.delete(id);
       }
+    for (const summary of this.#summary()) this.#stamp(summary.id, this.#view(summary.id));
+    const emits: (() => void)[] = [];
+    let unread = false;
+    for (const summary of this.#summary())
+      unread = this.#compute(summary.id, false, emits) || unread;
+    this.emit('agents', this.list());
+    for (const emit of emits) emit();
     if (unread) this.emit('agents', this.list());
   }
 
@@ -279,22 +328,97 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
     return !this.#connection.guest && this.#connection.history === true;
   }
 
+  #current(page: Page): boolean {
+    if (this.#advance(page.epoch)) this.#refresh();
+    return page.epoch === this.#epoch;
+  }
+
+  #entriesOf(
+    agentId: string,
+    conversation: number,
+    query: KeptQuery & { limit: number }
+  ): Promise<Page> {
+    return this.#connection.control.entries(
+      { ...query, agentId, conversation },
+      BACKGROUND_CONTEXT
+    );
+  }
+
+  async #page(agentId: string, conversation: number, query: KeptQuery & { limit: number }) {
+    for (;;) {
+      const page = await this.#entriesOf(agentId, conversation, query);
+      if (page.conversation !== conversation) {
+        if (this.#advance(page.epoch)) this.#refresh();
+        return { entries: [], more: false };
+      }
+      const { epoch } = page;
+      if (epoch === undefined) return { entries: page.entries.map(maskedEntry), more: page.more };
+      if (!this.#current(page)) continue;
+      return { entries: page.entries, more: page.more, current: () => epoch === this.#epoch };
+    }
+  }
+
+  #reload(agentId: string, held: Held): void {
+    if (held.reloading) {
+      held.again = true;
+      return;
+    }
+    held.reloading = true;
+    const run = async () => {
+      for (;;) {
+        held.again = false;
+        await this.#reloadOnce(agentId, held).catch(() => undefined);
+        if (!held.again || this.#paging.get(agentId) !== held) break;
+      }
+      held.reloading = false;
+    };
+    void run();
+  }
+
+  async #reloadOnce(agentId: string, held: Held): Promise<void> {
+    const mark = this.#epoch;
+    const live = () => this.#paging.get(agentId) === held && this.#epoch === mark;
+    const fetched: EntryRecord[] = [];
+    for (const range of held.kept.ranges()) {
+      for (let max = range.max; max >= range.min; ) {
+        const part = held.kept.within(range.min, max);
+        if (!part) break;
+        const page = await this.#entriesOf(agentId, held.conversation, {
+          minEntryId: part.min,
+          maxEntryId: part.max,
+          order: 'descending',
+          limit: OLDER_PAGE,
+        });
+        if (!this.#current(page) || !live() || page.conversation !== held.conversation) return;
+        fetched.push(...page.entries);
+        const oldest = page.entries.at(-1);
+        max =
+          !page.more || !oldest || Number(oldest.id) <= part.min
+            ? part.min - 1
+            : Number(oldest.id) - 1;
+      }
+    }
+    held.kept.replace(fetched);
+    this.#update(agentId);
+  }
+
   #transcript(agentId: string, view: ConversationView): Held {
     const conversation = Number(view.conversation.id);
     const known = this.#paging.get(agentId);
     if (known?.conversation === conversation) return known;
     const kept = new Kept(
-      async (query, limit) => {
-        const page = await this.#connection.control.entries(
-          { ...query, agentId, conversation, limit },
-          BACKGROUND_CONTEXT
-        );
-        return page.conversation === conversation ? page : { entries: [], more: false };
-      },
+      (query, limit) => this.#page(agentId, conversation, { ...query, limit }),
       OLDER_PAGE,
       OLDER_PAGE * OLDER_PAGES
     );
-    const held = { conversation, kept, filling: false, failed: false };
+    const held = {
+      conversation,
+      kept,
+      filling: false,
+      failed: false,
+      reloading: false,
+      again: false,
+    };
     this.#paging.set(agentId, held);
     return held;
   }
@@ -302,6 +426,10 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
   #entries(agentId: string, view: ConversationView): readonly EntryRecord[] {
     if (!this.#paged()) return view.entries;
     const held = this.#transcript(agentId, view);
+    const raw = this.#raw(agentId);
+    if (!raw) return held.kept.entries;
+    if (this.#freshness(raw) === 'older')
+      return held.kept.entries.length ? held.kept.entries : view.entries;
     const entries = held.kept.merge(view);
     if (held.kept.gap) this.#fill(agentId, held);
     const fresh = new Map(view.entries.map((entry) => [entry.id, entry]));
@@ -337,21 +465,44 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
   }
 
   #update(agentId: string, older = false): boolean {
-    const view = this.#view(agentId);
-    if (!view) return false;
+    const emits: (() => void)[] = [];
+    const unread = this.#compute(agentId, older, emits);
+    for (const emit of emits) emit();
+    return unread;
+  }
+
+  #kept(agentId: string): ConversationView | undefined {
+    const held = this.#paging.get(agentId);
+    if (!held) return undefined;
+    const { entries, earlier } = held.kept;
+    const first = entries[0];
+    const before = earlier ? { before: first ? Number(first.id) - 1 : 0 } : {};
+    return { conversation: { id: held.conversation }, entries, ...before, docs: {} } as never;
+  }
+
+  #compute(agentId: string, older: boolean, emits: (() => void)[]): boolean {
+    const view = this.#view(agentId) ?? this.#kept(agentId);
+    if (!view) {
+      if (this.#messages.get(agentId)?.length) {
+        this.#messages.set(agentId, []);
+        emits.push(() => this.emit('messages', agentId));
+      }
+      return false;
+    }
     const before = this.#messages.get(agentId) ?? [];
     const shown = this.#shown(agentId, view);
     const intents = this.#intents(agentId, view);
     const after = this.#labelled(toMessages(shown, this.#connection.deliveries.value, intents));
     this.#messages.set(agentId, after);
     if (older) this.#saw(agentId, after, before[0]?.id);
-    if (before.length !== after.length) this.emit('messages', agentId);
+    if (before.length !== after.length) emits.push(() => this.emit('messages', agentId));
     else {
       const changed = after.filter(
         (message, index) => JSON.stringify(message) !== JSON.stringify(before[index])
       );
-      if (changed.length === 1) this.emit('message', { agentId, message: changed[0] as Message });
-      else if (changed.length > 1) this.emit('messages', agentId);
+      if (changed.length === 1)
+        emits.push(() => this.emit('message', { agentId, message: changed[0] as Message }));
+      else if (changed.length > 1) emits.push(() => this.emit('messages', agentId));
     }
     return this.#count(agentId, view, after);
   }
@@ -702,7 +853,8 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
     const view = this.#view(agentId);
     if (!view || !this.#paged()) return false;
     const held = this.#transcript(agentId, view);
-    held.kept.merge(view);
+    const raw = this.#raw(agentId);
+    if (raw && this.#freshness(raw) !== 'older') held.kept.merge(view);
     return held.kept.earlier;
   }
 

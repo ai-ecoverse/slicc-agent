@@ -99,9 +99,20 @@ async function boot(page, { query = '', crash = null, judge = false, files = {} 
         const connection = track(await connectGuest(endpoint));
         const model = createAgentModel(connection);
         await model.agent.ready();
+        models.add(model);
+        void connection.closed.then(() => models.delete(model));
         return { connection, model };
       };
-      const until = (check, what) => when([changed, every(100)], check, what);
+      const models = new Set();
+      const scrubbed = () =>
+        [...models].every(
+          (model) =>
+            !JSON.stringify([model.agent.messages('cone'), model.agent.queue('cone')]).includes(
+              'waiting for the vault'
+            )
+        );
+      const until = (check, what) =>
+        when([changed, every(100)], async () => (await check()) && scrubbed(), what);
       const heard = (models, check) =>
         Promise.all(
           models.map(
@@ -156,6 +167,8 @@ async function boot(page, { query = '', crash = null, judge = false, files = {} 
         const local = await owner.connect();
         const model = createAgentModel(local, { guests: hub });
         await model.agent.ready();
+        models.add(model);
+        void local.closed.then(() => models.delete(model));
         const minted = hub.minted
           ? null
           : await model.guests.mint('cone', { label: 'Anna', expiresAt: null, gates });

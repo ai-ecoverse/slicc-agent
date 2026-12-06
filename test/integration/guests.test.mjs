@@ -69,7 +69,27 @@ async function boot(page, query) {
         pump(rtc.guest, endpoint);
         return track(await connect(endpoint));
       };
-      const until = (check, what) => when([changed, every(100)], check, what);
+      const models = new Set();
+      const made = globalThis.createAgentModel;
+      globalThis.createAgentModel = (connection, options) => {
+        const model = made(connection, options);
+        const ref = new WeakRef(model);
+        models.add(ref);
+        void connection.closed?.then(() => models.delete(ref));
+        return model;
+      };
+      const scrubbed = () =>
+        [...models].every((ref) => {
+          const model = ref.deref();
+          return (
+            !model ||
+            !JSON.stringify([model.agent.messages('cone'), model.agent.queue('cone')]).includes(
+              'waiting for the vault'
+            )
+          );
+        });
+      const until = (check, what) =>
+        when([changed, every(100)], async () => (await check()) && scrubbed(), what);
       const minted = [];
       const revoked = [];
       const hub = {
@@ -265,7 +285,7 @@ test('a guest advertises nothing it can use: asking for Control and Panels still
   const page = await chrome.page(t);
   await boot(page, 'answer=Hello.');
   const result = await staged(page, 'a guest advertises nothing it', async () => {
-    const { owner, join, hub } = globalThis.seats;
+    const { owner, join, hub, until } = globalThis.seats;
     const local = await owner.connect();
     const model = createAgentModel(local, { guests: hub });
     const { seat } = await model.guests.mint('cone', {
@@ -334,7 +354,12 @@ test('a guest advertises nothing it can use: asking for Control and Panels still
         () => 'sent',
         (error) => error.message
       ),
-      waiting: guestModel.agent.queue('cone').map((message) => `${message.from}: ${message.text}`),
+      waiting: await until(
+        () => guestModel.agent.queue('cone').length === 1,
+        'the gated message to wait'
+      ).then(() =>
+        guestModel.agent.queue('cone').map((message) => `${message.from}: ${message.text}`)
+      ),
       pages: guest.pages ?? null,
       remote: guest.remote ?? null,
       views: guest.views ?? null,

@@ -12,7 +12,7 @@ import {
 } from '@earendil-works/chord';
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { ConversationView } from '@earendil-works/pi-durable';
+import type { ConversationView, EntryRecord } from '@earendil-works/pi-durable';
 import type { Agent } from './agent.ts';
 import {
   type Approval,
@@ -220,15 +220,17 @@ export function viewedImage(
   };
 }
 
+type Paged = { entries: EntryRecord[]; epoch?: number };
+
 export function gatedControls(
   control: AgentControl,
-  slims: Pick<Slimmer, 'entries' | 'shown'>,
+  slims: Pick<Slimmer, 'shown'> & { entries(records: readonly EntryRecord[]): Promise<Paged> },
   views: () => readonly ConversationView[],
   labels: State<Record<string, string>>
 ) {
   const slimmed: AgentControl['entries'] = async (request, using) => {
     const page = await control.entries(request, using);
-    return { ...page, entries: await slims.entries(page.entries) };
+    return { ...page, ...(await slims.entries(page.entries)) };
   };
   const trusted: AgentControl = {
     ...control,
@@ -544,7 +546,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
   const settings = options.settings ?? noSettings;
   const { trusted, viewed } = gatedControls(
     control,
-    { shown: slims.shown, entries: async (records) => texts.entries(await slims.entries(records)) },
+    { shown: slims.shown, entries: async (records) => texts.paged(await slims.entries(records)) },
     shownViews,
     labels.state
   );
