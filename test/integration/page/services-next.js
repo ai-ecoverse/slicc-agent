@@ -27,8 +27,16 @@ export const AgentControl = previous
   : contract(
       'slicc.agent.control',
       {
-        control: { methods: CONTROL_METHODS },
-        view: { methods: [...CONTROL_READS, ...OWNER_DEVICE_METHODS] },
+        methods: CONTROL_METHODS,
+        ticks: {
+          drive: {
+            gives: CONTROL_METHODS.filter(
+              (name) => ![...CONTROL_READS, ...OWNER_DEVICE_METHODS].includes(name)
+            ),
+          },
+        },
+        seats: { owner: ['drive'], control: ['drive'], view: [] },
+        variants: { control: ['drive'], view: [] },
       },
       { added: { 2: ['changeAcceptHandle', 'changeRevertHandle'], 3: ['echo'] } }
     );
@@ -40,7 +48,11 @@ export const TRANSCRIPT_STATES = follower ? [...transcriptStates, 'extra'] : tra
 export const AgentTranscript = follower
   ? contract(
       'slicc.agent.transcript',
-      { transcript: { state: TRANSCRIPT_STATES.map(transcriptMember) } },
+      {
+        state: TRANSCRIPT_STATES.map(transcriptMember),
+        seats: { owner: [], control: [], view: [] },
+        variants: { transcript: [] },
+      },
       { added: { 2: ['extra'] } }
     )
   : currentTranscript;
@@ -50,14 +62,23 @@ export const AgentSettings = previous
   : contract(
       'slicc.agent.settings',
       {
-        owner: { state: [SETTINGS_MEMBER], methods: OWNER_SETTINGS_METHODS },
-        settings: { state: [SETTINGS_MEMBER], methods: SETTINGS_METHODS },
-        view: { state: [SETTINGS_MEMBER] },
+        state: [SETTINGS_MEMBER],
+        methods: OWNER_SETTINGS_METHODS,
+        ticks: {
+          accounts: { gives: SETTINGS_METHODS },
+          servers: { gives: ['addServer', 'removeServer', 'refusals', 'accounts'] },
+        },
+        seats: { owner: ['servers'], control: ['accounts'], view: [] },
+        variants: { owner: ['servers'], settings: ['accounts'], view: [] },
       },
       { since: 2 }
     );
 
-const AgentExtra = contract('slicc.agent.extra', { extra: { methods: ['ping'] } });
+const AgentExtra = contract('slicc.agent.extra', {
+  methods: ['ping'],
+  seats: { owner: [], control: [], view: [] },
+  variants: { extra: [] },
+});
 
 const replaced = new Map(
   [AgentControl, AgentTranscript, AgentSettings].map((made) => [made.name, made])
