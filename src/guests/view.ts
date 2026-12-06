@@ -41,6 +41,7 @@ function unsaid<T>(message: T): T {
 }
 
 function shownEntry(entry: EntryRecord): EntryRecord {
+  if (entry.kind === TAINTED_KIND) return { ...entry, data: {} };
   if (entry.kind === 'pi.tool-result' && entry.model)
     return { ...entry, model: entry.model.map(unsaid) };
   if (entry.kind !== 'pi.assistant' || !entry.model) return entry;

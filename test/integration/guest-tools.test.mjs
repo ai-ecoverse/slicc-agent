@@ -1382,3 +1382,37 @@ test('an <img:/path> line in the output of an approved guest bash reads nothing,
     images: 0,
   });
 });
+
+test('a click on a dip in a reply a guest shaped carries the guest taint to the run its lick starts: that run’s bash is asked', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [
+      answer('Pick:\n\n```shtml\n<button data-action="go">Go</button>\n```'),
+      bash('echo dip-ran'),
+      answer('Dip done.'),
+    ],
+  });
+  const seen = await staged(page, 'a dip in a reply a guest shaped', async () => {
+    const { until, open, mint, join, send, said, results, asked, decide, entries } = globalThis.r;
+    const r = await open();
+    const seat = await mint('user');
+    const guest = await join(seat);
+    await send(guest, 'Show me a card.');
+    await until(() => said().some((text) => text.includes('```shtml')), 'the card');
+    const card = entries().findLast((entry) => entry.kind === 'pi.assistant');
+    r.model.sprinkles.dip(
+      { agentId: 'cone', messageId: `e${card.id}`, index: 0 },
+      { action: 'go', data: null }
+    );
+    const [first] = await until(() => asked().length && asked(), 'the lick run’s bash to be asked');
+    await decide('deny', 'Not now.');
+    await until(() => said().includes('Dip done.'), 'the lick run');
+    await guest.close();
+    return { asked: [first.tool, first.summary], result: results().at(-1) };
+  });
+  assert.deepEqual(seen.asked, ['bash', 'echo dip-ran']);
+  assert.equal(
+    seen.result,
+    refused('The owner declined this tool call in a run a guest started. Not now.')
+  );
+});

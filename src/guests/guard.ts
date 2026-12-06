@@ -181,10 +181,29 @@ export async function runTaints(
   ]);
 }
 
+const taintKey = (taint: InheritedTaint) => `${taint.seat}\n${taint.tier}`;
+
 export function distinctTaints(taints: readonly InheritedTaint[]): InheritedTaint[] {
   const kept = new Map<string, InheritedTaint>();
-  for (const taint of taints) kept.set(`${taint.seat}\n${taint.tier}`, taint);
+  for (const taint of taints) kept.set(taintKey(taint), taint);
   return [...kept.values()];
+}
+
+const isTaint = (value: unknown): value is InheritedTaint => {
+  const taint = value as Partial<InheritedTaint> | null;
+  return (
+    typeof taint === 'object' &&
+    taint !== null &&
+    (taint.seat === null || typeof taint.seat === 'string') &&
+    typeof taint.tier === 'string'
+  );
+};
+
+export function markedTaints(data: unknown): InheritedTaint[] | undefined {
+  const taints = (data as { taints?: unknown } | null | undefined)?.taints;
+  return Array.isArray(taints) && taints.length && taints.every(isTaint)
+    ? taints.map(({ seat, tier }) => ({ seat, tier }))
+    : undefined;
 }
 
 function inheritedTaints(
@@ -334,12 +353,15 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
   };
   const marked = async (conversationId: ConversationId, context: Context) => {
     const held = harness();
-    if (!held || !(await runTaints(held, conversationId, context)).length) return;
+    const taints = held ? await runTaints(held, conversationId, context) : [];
+    if (!held || !taints.length) return;
     await held.commit(async (tx) => {
       const query = { conversationId, order: 'descending' as const };
       const [newest] = (await tx.scanEntries(query, 1)).items;
-      if (newest?.kind !== TAINTED_KIND)
-        await tx.appendEntry(conversationId, { kind: TAINTED_KIND, data: {} });
+      const kept = newest?.kind === TAINTED_KIND ? markedTaints(newest.data) : undefined;
+      const known = new Set((kept ?? []).map(taintKey));
+      if (!kept || taints.some((taint) => !known.has(taintKey(taint))))
+        await tx.appendEntry(conversationId, { kind: TAINTED_KIND, data: { taints } });
     }, context);
   };
   const gatedCall = (conversationId: ConversationId, callId: string, context: Context) =>
