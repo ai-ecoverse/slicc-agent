@@ -548,6 +548,36 @@ test('keyless scrub: a judge request whose JSON text the final check would chang
   ]);
 });
 
+test('keyless scrub: a judge request the transport couldn’t scrub once gets no verdict, even when its retry comes through clean', async (t) => {
+  const page = await boot(t, {
+    files: settings({ approvals: { judgeModel: 'local/judge-1' } }),
+  });
+  const seen = await staged(page, 'a strict request refused once', async () => {
+    k.post({ vaultFail: { op: 'redact', code: 'EIO', match: '/v1/systemone' } });
+    const asked = await k.call('reply', {
+      approve: {
+        kind: 'guest-message',
+        seat: 'seat-1',
+        agentId: 'cone',
+        requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+        tier: 'agent',
+        detail: { text: 'Fix the typo, please.', attachments: [] },
+      },
+    });
+    const item = await k.until(async () => {
+      const found = (await k.call('items')).find((entry) => entry.id === asked.item?.id);
+      return found && !found.judging && (found.verdict || found.verdictError) && found;
+    }, 'the judgement');
+    const sent = window.seen.filter((entry) => entry.target === '/v1/systemone').length;
+    return { verdict: item.verdict !== undefined, error: item.verdictError ?? null, sent };
+  });
+  assert.deepEqual(seen, {
+    verdict: false,
+    error: "the request couldn't be shown to the judge whole",
+    sent: 1,
+  });
+});
+
 test('keyless scrub: a value sealed while a keyless request is scrubbed is caught in its body before it is sent', async (t) => {
   const fresh = 'zq-fresh-secret-7f3a91c2';
   const placeholder = 'fnox_proxy_fresh000000000001';

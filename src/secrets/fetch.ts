@@ -18,6 +18,7 @@ export type ModelRoute = (request: Request) => string | null | undefined;
 interface Op {
   prepare(request: OutgoingRequest): Promise<OutgoingRequest>;
   refresh?(): Promise<unknown>;
+  strict?: string | null;
 }
 
 const BODYLESS = new Set(['GET', 'HEAD']);
@@ -154,6 +155,32 @@ function unfollowed(url: string): Response {
   );
 }
 
+async function preparedFor(op: Op, current: OutgoingRequest): Promise<OutgoingRequest | Response> {
+  try {
+    return await prepared(op, current);
+  } catch (error) {
+    if (op.strict) strictSeen(op.strict, 'refused');
+    return refusal(error);
+  }
+}
+
+async function hopOf(
+  op: Op,
+  current: OutgoingRequest,
+  response: Response,
+  passed: boolean,
+  hops: number
+): Promise<OutgoingRequest | Response> {
+  if (passed && !op.strict) return response;
+  await response.body?.cancel().catch(() => undefined);
+  if (op.strict) {
+    strictSeen(op.strict, 'refused');
+    return refusal(new VaultRefusal('EACCES', STRICT_MOVED));
+  }
+  const next = hops < HOPS ? followed(current, response) : undefined;
+  return next ?? unfollowed(current.url);
+}
+
 async function through(
   op: Op,
   inner: Fetch,
@@ -165,20 +192,14 @@ async function through(
   let refreshed = false;
   let hops = 0;
   for (;;) {
-    let ready: OutgoingRequest;
-    try {
-      ready = await prepared(op, current);
-    } catch (error) {
-      return refusal(error);
-    }
+    const ready = await preparedFor(op, current);
+    if (ready instanceof Response) return ready;
     const filled = ready.url !== current.url || !!added(current, ready).length;
-    const held = loose || request.redirect === 'manual' || filled;
+    const held = loose || request.redirect === 'manual' || filled || Boolean(op.strict);
     const response = await sent(inner, request, current, ready, held ? 'manual' : request.redirect);
     if (held && moved(response)) {
-      if (loose && !filled) return response;
-      await response.body?.cancel().catch(() => undefined);
-      const next = hops < HOPS ? followed(current, response) : undefined;
-      if (!next) return unfollowed(current.url);
+      const next = await hopOf(op, current, response, loose && !filled, hops);
+      if (next instanceof Response) return next;
       current = next;
       hops += 1;
       continue;
@@ -213,6 +234,8 @@ export const STRICT_HIT =
   "The scrub found a value in a request the judge read, on its way out, so it wasn't sent";
 export const STRICT_UNROUTED =
   "A request the judge read goes to an address the scrub doesn't cover, so it wasn't sent";
+export const STRICT_MOVED =
+  "A request the judge read was answered with a redirect, so it wasn't followed";
 export const STRICT_FORGED =
   "A request names a strict check the agent didn't start, so it wasn't sent";
 
@@ -277,8 +300,12 @@ function refused(code: ErrorCode | undefined, text: string): Response {
 }
 
 function strictRefused(strict: string, text = STRICT_HIT): Response {
-  strictSeen(strict, 'refused');
-  return keptRefusal(refusal(new VaultRefusal('EINVAL', text)));
+  return refusedFor(strict, 'EINVAL', text);
+}
+
+function refusedFor(strict: Strict, code: ErrorCode | undefined, text: string): Response {
+  if (strict) strictSeen(strict, 'refused');
+  return refused(code, text);
 }
 
 function keptRefusal(response: Response): Response {
@@ -367,28 +394,30 @@ async function scrubbed(
       scrubValues([head, parsed.body], { keys: true, signal }),
       signal
     );
-    if (shown.some((text, index) => text !== head[index])) return refused('EACCES', HEAD_HIT);
+    if (shown.some((text, index) => text !== head[index]))
+      return refusedFor(strict, 'EACCES', HEAD_HIT);
     if (strict && JSON.stringify(values) !== JSON.stringify(parsed.body))
       return strictRefused(strict);
     const body = parsed.raw === undefined ? undefined : JSON.stringify(values);
     const sent = body === undefined ? [...head] : [...head, body];
     const left = await until(scrubTexts(sent, { signal }), signal);
-    if (head.some((text, index) => text !== left[index])) return refused('EACCES', HEAD_HIT);
+    if (head.some((text, index) => text !== left[index]))
+      return refusedFor(strict, 'EACCES', HEAD_HIT);
     if (body === undefined) return {};
     if (left[head.length] === body) return { body };
     return strict ? strictRefused(strict) : refused('EINVAL', BODY_HIT);
   } catch (error) {
     if (signal.aborted) throw error;
     if (error instanceof Error && error.message === KEY_COLLISION)
-      return refused('EINVAL', BODY_HIT);
-    return refused(error instanceof VaultRefusal ? error.code : undefined, UNSCRUBBABLE);
+      return refusedFor(strict, 'EINVAL', BODY_HIT);
+    return refusedFor(strict, error instanceof VaultRefusal ? error.code : undefined, UNSCRUBBABLE);
   }
 }
 
-async function kept(response: Response): Promise<Response> {
+async function kept(response: Response, strict: Strict = null): Promise<Response> {
   if (!moved(response)) return response;
   await response.body?.cancel().catch(() => undefined);
-  return refused('EACCES', REDIRECTED);
+  return refusedFor(strict, 'EACCES', REDIRECTED);
 }
 
 async function keylessSend(
@@ -397,16 +426,17 @@ async function keylessSend(
   send: Send,
   strict: Strict
 ): Promise<Response> {
-  if (!head) return refused('EINVAL', UNDECODABLE);
+  if (!head) return refusedFor(strict, 'EINVAL', UNDECODABLE);
   if ([...request.headers].some(([, value]) => /[\u0080-\uffff]/.test(value)))
-    return refused('EINVAL', WIDE);
+    return refusedFor(strict, 'EINVAL', WIDE);
   const parsed = await parsedBody(request);
-  if (!parsed) return refused('EINVAL', NOT_JSON);
+  if (!parsed) return refusedFor(strict, 'EINVAL', NOT_JSON);
   const done = await scrubbed(request, head, parsed, strict);
   if (done instanceof Response) return done;
   request.signal.throwIfAborted();
   const body = done.body === undefined ? {} : { body: new TextEncoder().encode(done.body) };
-  return kept(await send(new Request(request, { redirect: 'error', ...body }), strict));
+  const redirect = strict ? 'manual' : 'error';
+  return kept(await send(new Request(request, { redirect, ...body }), strict), strict);
 }
 
 export function keylessFetch(given?: Fetch): Fetch {
@@ -451,6 +481,7 @@ export function vaultFetch(
           return ready;
         },
         ...(target ? { refresh: () => vault.refresh(target) } : {}),
+        strict,
       },
       inner,
       request,

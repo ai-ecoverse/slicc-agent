@@ -6,7 +6,7 @@ export const TOO_LONG = 'the request is too long for the judge to read whole';
 export const TOO_LONG_COMMAND = 'the command is too long for the judge to read whole';
 export const UNREADABLE = "the call's arguments can't be read for the judge";
 export const NOT_SHOWN = "the request couldn't be shown to the judge whole";
-export const RENDERING = 3;
+export const RENDERING = 1;
 
 type Readable = Approval | ApprovalDraft;
 

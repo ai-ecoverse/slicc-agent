@@ -83,6 +83,12 @@ async function boot(page, { query = '', files = {}, users = false } = {}) {
           port1.onmessage = () => resolve();
           worker.postMessage({ seal: secret, sealed: port2 }, [port2]);
         });
+      const posted = (key) =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ [key]: port2 }, [port2]);
+        });
       const tamper = (match, into) =>
         new Promise((resolve) => {
           const { port1, port2 } = new MessageChannel();
@@ -148,6 +154,7 @@ async function boot(page, { query = '', files = {}, users = false } = {}) {
         seal,
         tamper,
         edit,
+        posted,
         until,
         message,
         tool,
@@ -996,6 +1003,39 @@ test('a refusal reaches the judge through its own record, from a classifier that
     state: 'pending',
     error: "the request couldn't be shown to the judge whole",
     cut: true,
+  });
+});
+
+test('a judge call to an address no vault route or keyless endpoint covers is refused by the worker’s fetch before anything is sent, and the judge gives no verdict', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    query: `test-transport=none&classify-fetch=${encodeURIComponent('https://unrouted.test/v1/classify')}`,
+    files: { [SETTINGS]: judgeSettings('judge/j-1') },
+  });
+  const seen = await staged(page, 'a judge call to an unrouted address', async () => {
+    const { owner, ask, message, stored, table, posted } = globalThis.t;
+    table({ '*': { level: 1, aligned: 0.95 } });
+    const item = await stored((await ask(message('Please fix the typo on the install page.'))).id);
+    const fetches = await posted('strictFetches');
+    const wire = (await posted('wire')).filter((url) => url.includes('unrouted.test'));
+    await owner.release();
+    return {
+      verdict: item.verdict !== undefined,
+      error: item.verdictError ?? null,
+      fetches: fetches.map(({ status, text }) => [status, text]),
+      wire: wire.length,
+    };
+  });
+  assert.deepEqual(seen, {
+    verdict: false,
+    error: "the request couldn't be shown to the judge whole",
+    fetches: [
+      [
+        400,
+        "A request the judge read goes to an address the scrub doesn't cover, so it wasn't sent",
+      ],
+    ],
+    wire: 0,
   });
 });
 

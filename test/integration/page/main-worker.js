@@ -220,7 +220,8 @@ self.addEventListener('message', ({ data }) => {
   if (data?.vaultResume) self.fakeVault?.resume();
   if (data?.vaultHoldReplies) self.fakeVault?.holdReplies(data.vaultHoldReplies);
   if (data?.vaultReleaseReplies) self.fakeVault?.releaseReplies();
-  if (data?.vaultFail) self.fakeVault?.fail(data.vaultFail.op, data.vaultFail.code);
+  if (data?.vaultFail)
+    self.fakeVault?.fail(data.vaultFail.op, data.vaultFail.code, undefined, data.vaultFail.match);
   if (data?.vaultBlind) {
     self.fakeVault?.blind(data.vaultBlind);
     data.blinded?.postMessage(true);
@@ -936,9 +937,11 @@ const proven =
   (params.has('vault') || follows || params.has('gateway')) && !params.has('unproven')
     ? { redirectPolicy: true }
     : JSON.parse(params.get('unproven') || '{}');
+const wire = [];
 const relay = {
   traits: { crossOrigin: 'any', ...proven },
   async fetch(request) {
+    wire.push(request.url);
     if (new URL(request.url).origin === self.location.origin) {
       const entry = { url: request.url, method: request.method, credentials: 'omit' };
       own.push(entry);
@@ -1231,14 +1234,35 @@ const transported = (call) => (model, context, options) => {
             at
           )
       : options.onResponse;
-  return call(model, context, { ...options, headers, ...(onResponse ? { onResponse } : {}) });
+  const sent = testTransport === 'check' ? headers : options.headers;
+  return call(model, context, {
+    ...options,
+    headers: sent,
+    ...(onResponse ? { onResponse } : {}),
+  });
 };
+const strictFetches = [];
+const fetchedClassify = async (context, options) => {
+  const response = await self.fetch(params.get('classify-fetch'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...options?.headers },
+    body: JSON.stringify({ state: context.state }),
+  });
+  const text = await response.text();
+  strictFetches.push({ status: response.status, text });
+  if (!response.ok) throw new Error(`${response.status} ${text}`);
+};
+self.addEventListener('message', ({ data }) => {
+  data?.wire?.postMessage([...wire]);
+  data?.strictFetches?.postMessage([...strictFetches]);
+});
 const behindTransport = (provider) => ({
   ...provider,
   stream: transported(provider.stream),
   streamSimple: transported(provider.streamSimple),
 });
 async function classify(model, context, options) {
+  if (params.has('classify-fetch')) await fetchedClassify(context, options);
   const base = { api: model.api, provider: model.provider, model: model.id, timestamp: Date.now() };
   const usage = {
     input: 100,

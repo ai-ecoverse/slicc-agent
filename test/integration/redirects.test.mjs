@@ -236,6 +236,70 @@ for (const [status, method] of [
   });
 }
 
+for (const status of [301, 302, 303, 307, 308]) {
+  test(`a judge request answered ${status} follows no hop: it is refused, and the judge gives no verdict`, async (t) => {
+    const page = await chrome.page(t);
+    await page.init(helpers);
+    await page.goto('/');
+    const adobe = {
+      kind: 'model',
+      name: 'ADOBE_IMS_TOKEN',
+      provider: 'adobe',
+      placeholder: 'fnox_proxy_adobe',
+      value: VALUE,
+    };
+    const query = [
+      'presto',
+      'e2e',
+      'vault',
+      `record=${encodeURIComponent(JSON.stringify(adobe))}`,
+      `moved=${encodeURIComponent(
+        JSON.stringify({ '/v1/ai/run': { status, location: '/v1/ai/run/next' } })
+      )}`,
+    ].join('&');
+    await staged(page, 'the agent', (q) => window.start(q), query);
+    await page.within(60000, () =>
+      window.model.settings.models().some((model) => model.id === 'adobe/e2e-1')
+    );
+    const seen = await page.evaluate(async () => {
+      const post = (message, key) =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data }) => resolve(data);
+          window.worker.postMessage({ ...message, [key]: port2 }, [port2]);
+        });
+      const asked = await post(
+        {
+          approve: {
+            kind: 'guest-message',
+            seat: 'seat-1',
+            agentId: 'cone',
+            requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
+            tier: 'agent',
+            detail: { text: 'Fix the typo on the install page, please.', attachments: [] },
+          },
+        },
+        'reply'
+      );
+      let item;
+      for (let n = 0; n < 600; n += 1) {
+        item = (await post({}, 'items')).find((entry) => entry.id === asked.item?.id);
+        if (item && !item.judging && (item.verdict || item.verdictError)) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const runs = (await window.seen())
+        .filter((entry) => new URL(entry.url).pathname.startsWith('/v1/ai/run'))
+        .map((entry) => `${entry.method} ${new URL(entry.url).pathname}`);
+      return { verdict: item.verdict !== undefined, error: item.verdictError ?? null, runs };
+    });
+    assert.deepEqual(seen, {
+      verdict: false,
+      error: "the request couldn't be shown to the judge whole",
+      runs: ['POST /v1/ai/run'],
+    });
+  });
+}
+
 test('a model request that is redirected to another origin is refused', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);

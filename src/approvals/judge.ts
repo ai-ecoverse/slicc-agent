@@ -849,16 +849,16 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     if (told !== undefined && !fenceKept(told, toldOf(checked.value.state)))
       return { error: NOT_SHOWN };
     const strictly = strictCall();
-    const result = await options.models
-      .classify(classifier, checked.value, {
-        timeoutMs: options.timeoutMs ?? JUDGE_TIMEOUT,
-        maxRetries: 1,
-        signal: clock.signal,
-        headers: strictly.headers,
-      })
-      .catch((error: unknown) => ({ error: messageOf(error) }));
-    const passed = strictly.passed();
-    strictly.done();
+    const { value: result, passed } = await strictly.run(async () =>
+      options.models
+        .classify(classifier, checked.value, {
+          timeoutMs: options.timeoutMs ?? JUDGE_TIMEOUT,
+          maxRetries: 1,
+          signal: clock.signal,
+          headers: strictly.headers,
+        })
+        .catch((error: unknown) => ({ error: messageOf(error) }))
+    );
     if ('error' in result) return { error: passed ? result.error : NOT_SHOWN };
     await charge(item, result);
     const cost = result.usage?.cost.total ?? null;
@@ -878,12 +878,12 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     const input = await chatInput(state);
     if (input === null) return { error: NOT_SHOWN };
     const strictly = strictCall();
-    const asked = await completeText(options.models, chat, `${prompt}\n\n${input}`, JUDGE_TOKENS, {
-      signal: clock.signal,
-      headers: strictly.headers,
-    }).catch(() => undefined);
-    const passed = strictly.passed();
-    strictly.done();
+    const { value: asked, passed } = await strictly.run(async () =>
+      completeText(options.models, chat, `${prompt}\n\n${input}`, JUDGE_TOKENS, {
+        signal: clock.signal,
+        headers: strictly.headers,
+      }).catch(() => undefined)
+    );
     if (asked) await charge(item, asked.answer);
     const cost = asked?.answer.usage?.cost.total ?? null;
     if (!passed) return { error: NOT_SHOWN, cost };

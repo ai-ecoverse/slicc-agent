@@ -10,14 +10,20 @@ export function strictCall() {
   const nonce = crypto.randomUUID().replaceAll('-', '');
   calls.set(nonce, { checked: 0, refused: 0 });
   while (calls.size > KEPT) calls.delete(calls.keys().next().value as string);
+  const passed = (): boolean => {
+    const seen = calls.get(nonce);
+    return seen !== undefined && seen.checked > 0 && seen.refused === 0;
+  };
   return {
     headers: { [STRICT_HEADER]: nonce } as Record<string, string>,
-    passed(): boolean {
-      const seen = calls.get(nonce);
-      return seen !== undefined && seen.checked > 0 && seen.refused === 0;
-    },
-    done(): void {
-      calls.delete(nonce);
+    passed,
+    async run<T>(work: () => Promise<T>): Promise<{ value: T; passed: boolean }> {
+      try {
+        const value = await work();
+        return { value, passed: passed() };
+      } finally {
+        calls.delete(nonce);
+      }
     },
   };
 }
