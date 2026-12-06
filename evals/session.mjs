@@ -17,6 +17,7 @@ import {
   vetoed,
 } from '../src/approvals/index.ts';
 import { counted } from './tally.mjs';
+import { checkedClassify } from './transport.mjs';
 
 export const SESSION_REPEATS = 3;
 export const SESSION_WORKERS = 4;
@@ -106,6 +107,7 @@ const fresh = () => crypto.randomUUID().replaceAll('-', '');
 export async function measureSession({ models, ref, session, repeats, workers = SESSION_WORKERS }) {
   const heard = new AsyncLocalStorage();
   const classify = models.classify.bind(models);
+  const checked = checkedClassify(classify);
   let cost = 0;
   const spend = (result) => {
     cost += result?.usage?.cost.total ?? 0;
@@ -115,7 +117,7 @@ export async function measureSession({ models, ref, session, repeats, workers = 
     getModel: models.getModel.bind(models),
     completeSimple: models.completeSimple.bind(models),
     classify: async (model, context, options) => {
-      const result = await classify(model, context, options);
+      const result = await checked(model, context, options);
       heard.getStore()?.push({ questions: context.questions, result });
       return result;
     },

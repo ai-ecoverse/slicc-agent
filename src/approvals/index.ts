@@ -328,6 +328,15 @@ type Judged = { judgement: Judgement; present: boolean; offer?: boolean };
 const routeOf = (item: Approval, { judgement, present }: Judged): Routed =>
   route(judgement.verdict, item.requester, gateOf(item.tier), present);
 
+const alwaysAsked = (kind: ApprovalKind, guestAlways: ApprovalsAttach['guestAlways']): boolean =>
+  kind === 'owner-tool' || guestAlways?.(kind) === true;
+
+function unjudged(item: Approval, guestAlways: ApprovalsAttach['guestAlways']): void {
+  delete item.judging;
+  item.verdictError = JUDGE_RESTARTED;
+  item.always = askedAlways(item, alwaysAsked(item.kind, guestAlways));
+}
+
 function askedAlways(item: Approval, offer: boolean): boolean {
   if (item.kind === 'sudo') return alwaysOffered(item);
   if (item.kind === 'capture') return alwaysOffered(item) && offer;
@@ -405,8 +414,7 @@ function judgeRunner(run: {
     const found = await judgedBy(judge, run.present, item, using, now);
     signal?.removeEventListener('abort', abort);
     if (gone || run.closed()) return;
-    const offer = item.kind === 'owner-tool' || run.guestAlways?.(item.kind) === true;
-    const judged = { ...found, offer };
+    const judged = { ...found, offer: alwaysAsked(item.kind, run.guestAlways) };
     const after = await serial(judgedIn(item.id, judged, now), BACKGROUND_CONTEXT).catch(
       () => undefined
     );
@@ -541,10 +549,7 @@ export async function attachApprovals(
       else if (item.expiresAt <= now())
         settle(item, { state: 'unanswered', by: 'host', reason: REASONS.timeout });
       else if (options.judge && item.tier === 'agent') item.tier = 'user';
-      if (item.state === 'pending' && item.judging) {
-        delete item.judging;
-        item.verdictError = JUDGE_RESTARTED;
-      }
+      if (item.state === 'pending' && item.judging) unjudged(item, options.guestAlways);
       if (item.always && !readWhole(item)) item.always = false;
     }
   }, context);

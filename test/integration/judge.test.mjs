@@ -556,6 +556,61 @@ test("aborting the request stops the judge and withdraws the item, and after a r
   assert.deepEqual(seen.listed, [seen.ids[1]]);
 });
 
+test('after a restart cuts the judge short, an owner’s or guest’s tool call offers Always again by the policy, while one that can no longer be read whole doesn’t', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    query: `persist=/.slicc/judge-always-${Date.now()}`,
+    files: { [SETTINGS]: judgeSettings('judge/j-1') },
+  });
+  const seen = await staged(page, 'Always after a restart during judging', async () => {
+    const { owner, ask, tool, table, judged, until, record, edit } = globalThis.t;
+    let local = await owner.connect();
+    const ctx = BACKGROUND_CONTEXT;
+    await local.control.approvalPolicySet({ guests: { always: { tools: true } } }, ctx);
+    table({ '*': { hold: true } });
+    const owned = ({ seat: _seat, ...draft }) => ({
+      ...draft,
+      kind: 'owner-tool',
+      requester: { kind: 'agent', name: 'sliccy', agentId: 'cone' },
+    });
+    const later = { expiresAt: Date.now() + 120_000, tier: 'user' };
+    const drafts = [tool('bash', 'ls'), owned(tool('bash', 'ls')), tool('bash', 'pwd')];
+    const ids = [];
+    for (const draft of drafts) {
+      const before = (await judged()).length;
+      ids.push((await ask({ ...draft, ...later })).id);
+      await until(async () => (await judged()).length > before, 'the judge to hold the call');
+    }
+    await edit({ id: ids[2], arguments: '"Arguments unavailable"' });
+    await local.close();
+    await owner.restart();
+    local = await owner.connect();
+    const items = await until(() => {
+      const found = ids.map((id) => record(local, id));
+      return found.every((item) => item && !item.judging) && found;
+    }, 'the items after the restart');
+    const refused = (await local.control.decide(ids[2], 'always', null, ctx)).error ?? null;
+    const taken = (await local.control.decide(ids[0], 'always', null, ctx)).state ?? null;
+    await local.close();
+    await owner.release();
+    return {
+      rows: items.map((item) => [item.kind, item.always, item.verdictError]),
+      refused,
+      taken,
+    };
+  });
+  const restarted = 'the agent restarted before the check answered';
+  assert.deepEqual(seen, {
+    rows: [
+      ['guest-tool', true, restarted],
+      ['owner-tool', true, restarted],
+      ['guest-tool', false, restarted],
+    ],
+    refused: "Always isn't offered for this request.",
+    taken: 'approved',
+  });
+});
+
 test('the approvals policy is seeded root-owned without a prompt, and a kernel user cannot change it without sudo', async (t) => {
   const page = await chrome.page(t);
   await boot(page, { query: 'answer=Ready.', users: true });

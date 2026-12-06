@@ -12,7 +12,6 @@ import {
   route,
   VETOES,
 } from '../src/approvals/index.ts';
-import { STRICT_HEADER, strictSeen } from '../src/secrets/strict.ts';
 import { CLOUDFLARE, ensureJudgeCreds, judgeCredentials } from './judge-creds.mjs';
 import { LOCAL, localProvider } from './local.mjs';
 import { measureSession, reportSession, SESSION_REPEATS, sessionOf } from './session.mjs';
@@ -26,6 +25,7 @@ import {
   repeatsOf,
   tally,
 } from './tally.mjs';
+import { checkedClassify } from './transport.mjs';
 
 const file = new URL('./judge.json', import.meta.url);
 const named = argv.flatMap((arg, i) => (argv[i - 1] === '--model' ? [arg] : []));
@@ -131,14 +131,13 @@ for (const ref of refs) {
   let spent = 0;
   let heard = [];
   const classify = models.classify.bind(models);
+  const checked = checkedClassify(classify);
   const listening = {
     getModelOfType: models.getModelOfType.bind(models),
     getModel: models.getModel.bind(models),
     completeSimple: models.completeSimple.bind(models),
     classify: async (model, context, options) => {
-      const { [STRICT_HEADER]: nonce, ...headers } = options?.headers ?? {};
-      if (nonce) strictSeen(nonce, 'checked');
-      const result = await classify(model, context, { ...options, headers });
+      const result = await checked(model, context, options);
       heard.push({ questions: context.questions, result });
       return result;
     },
