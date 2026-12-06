@@ -49,6 +49,8 @@ function argsOf(text: string | undefined): Pick<GuestToolApproval, 'args' | 'arg
 
 type ToolDetail = Extract<Item, { kind: 'guest-tool' }>['detail'];
 
+export const EXTENSION_WARNING = "Its code runs inside the agent, with the agent's access.";
+
 function callOf(detail: ToolDetail): Pick<GuestToolApproval, 'summary' | 'args' | 'argsTruncated'> {
   const args = argumentsOf(detail.arguments);
   if (!args) return { summary: '', args: detail.summary, argsTruncated: true };
@@ -108,6 +110,17 @@ export function shown(item: Item, agentName: string | undefined): Approval {
       tool: item.detail.tool,
       ...callOf(item.detail),
     };
+  if (item.kind === 'extension') {
+    const tool = `pi:${item.detail.name}`;
+    const args = JSON.stringify({ ...item.detail, warning: EXTENSION_WARNING });
+    return {
+      ...guest,
+      requester: { ...base.requester, name: OWNER_NAME },
+      kind: 'guest-tool',
+      tool,
+      ...callOf({ tool, summary: '', arguments: args }),
+    };
+  }
   return {
     ...guest,
     kind: 'guest-message',

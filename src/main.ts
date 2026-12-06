@@ -5,9 +5,11 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import {
   createRegistry,
   type ModelRef,
+  type Registry,
   type Storage,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import {
   createToolSearchExtension,
   TOOL_SEARCH_TOOL_NAME,
@@ -34,6 +36,7 @@ import {
 } from './codemode/index.ts';
 import { codexFetch } from './codex.ts';
 import { COPILOT, COPILOT_BASES, copilotFetch } from './copilot.ts';
+import { type PiExtensions, setupPiExtensions } from './extensions/index.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
 import { runTag } from './guests/tags.ts';
@@ -142,6 +145,7 @@ export interface AgentWorkerOptions {
   approvalMs?: number;
   stagedMs?: number;
   runTimes?: RunTimes;
+  piExtensions?: boolean;
 }
 
 type WorkerStartOptions = AgentWorkerOptions & {
@@ -237,17 +241,23 @@ export function mcpRedirect({ origin, href = origin }: AgentWorkerScope['locatio
   return new URL(MCP_CALLBACK, root < 0 ? origin : href.slice(0, root)).href;
 }
 
+type Extended = { extensions: PiExtensions };
+
 async function openUnfrozen(
   options: AgentWorkerOptions,
   { choosable: chosen }: { choosable: Choosable },
-  base: Omit<AgentOptions, 'storage' | 'beforeResume' | 'conversationCreated'>
+  { models, registry, extensions }: Pick<AgentOptions, 'models' | 'registry'> & Extended,
+  base: Pick<AgentOptions, 'model' | 'env'>
 ): Promise<Agent> {
   const storage = await (options.storage ?? (() => openOpfsSqliteStorage()))();
   return openAgent({
     ...base,
+    models,
+    registry,
     storage,
     conversationCreated: unfreezeCreated(chosen),
     beforeResume: async (harness, using) => {
+      await extensions.activate(harness, using);
       await markInputs(harness, using);
       return unfreeze(harness, storage, chosen, using);
     },
@@ -419,6 +429,7 @@ async function prepare(
     transport,
     version: facts.version,
   });
+  const registry = baseRegistry(facts);
   return {
     names,
     native,
@@ -426,7 +437,8 @@ async function prepare(
     facts,
     ...made,
     reach: transportReach(kernel.client),
-    registry: baseRegistry(facts),
+    registry,
+    extensions: await piExtensions(registry, kernel.home, options.piExtensions),
   };
 }
 
@@ -557,6 +569,29 @@ function attachSprinkles(
   );
 }
 
+const NO_EXTENSIONS: PiExtensions = {
+  activate: async () => undefined,
+  attach: async () => undefined,
+};
+
+function piExtensions(registry: Registry, env: ExecutionEnv, enabled?: boolean) {
+  return enabled
+    ? setupPiExtensions(registry, { env, cwd: HOME }, BACKGROUND_CONTEXT)
+    : Promise.resolve(NO_EXTENSIONS);
+}
+
+async function asking(host: AgentHost, agent: Agent, { extensions }: Extended, licks: Licks) {
+  const agentId = agent.agents.state().active;
+  await extensions.attach({
+    harness: agent.harness,
+    approvals: host.approvals,
+    licks,
+    agentId,
+    home: HOME,
+  });
+  return host;
+}
+
 function kernelParts(client: KernelClient) {
   return [createActivity(), processGroups(client), backgroundJobs(client)] as const;
 }
@@ -607,7 +642,7 @@ export async function start(
     ...(people ? { route: people.route } : {}),
     ...(modeOf(client) === 'off' ? {} : { tagOf: runTag(() => opened?.harness) }),
   });
-  const agent = await openUnfrozen(options, scoops, { models, model, registry, env: environment });
+  const agent = await openUnfrozen(options, scoops, ready, { model, env: environment });
   opened = agent;
   attachWorkerLease(lease, agent.agents, agent.harness);
   await people?.start(agent.agents);
@@ -739,7 +774,7 @@ export async function start(
       ...(users ? { users: () => users.users.list() } : {}),
     },
   });
-  return closing(host, staging, lease);
+  return closing(await asking(host, agent, ready, licks.licks), staging, lease);
 }
 
 async function installCoding(

@@ -359,11 +359,15 @@ const scoopSteps = params.getAll('scoop-step').map((spec) => {
 });
 const steps = [
   ...params.getAll('step').map((spec) => {
-    const { tool, answer, think, error, hold, gate: name, parts } = JSON.parse(spec);
+    const { tool, tools, answer, think, error, hold, gate: name, parts } = JSON.parse(spec);
     if (hold) return HOLD;
     if (parts) return fauxAssistantMessage(parts.map((text) => fauxText(text)));
-    const called = tool
-      ? fauxAssistantMessage([fauxToolCall(tool.name, tool.args)], { stopReason: 'toolUse' })
+    const calls = tools ?? (tool ? [tool] : null);
+    const called = calls
+      ? fauxAssistantMessage(
+          calls.map((call) => fauxToolCall(call.name, call.args)),
+          { stopReason: 'toolUse' }
+        )
       : fauxAssistantMessage(answer);
     if (name) return { gate: name, message: called };
     if (error) return fauxAssistantMessage([], { stopReason: 'error', errorMessage: error });
@@ -1455,6 +1459,7 @@ const running = runAgentWorker(self, {
   ...(params.has('ttl') ? { approvalMs: Number(params.get('ttl')) } : {}),
   ...(params.has('staged-ms') ? { stagedMs: Number(params.get('staged-ms')) } : {}),
   ...(params.has('run-times') ? { runTimes: JSON.parse(params.get('run-times')) } : {}),
+  ...(params.has('pi-extensions') ? { piExtensions: true } : {}),
   ...(params.get('hold-lease') === 'published' || params.get('hold-lease') === 'reserve'
     ? { holdLease: params.get('hold-lease') }
     : {}),

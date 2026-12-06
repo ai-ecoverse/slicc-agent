@@ -8,7 +8,13 @@ import { stoppable } from './stoppable.ts';
 
 export { fits, JUDGE_ALLOW, personal, REASONS, stoppable };
 
-export type ApprovalKind = 'guest-message' | 'guest-tool' | 'owner-tool' | 'sudo' | 'capture';
+export type ApprovalKind =
+  | 'guest-message'
+  | 'guest-tool'
+  | 'owner-tool'
+  | 'sudo'
+  | 'capture'
+  | 'extension';
 
 export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'unanswered' | 'withdrawn';
 
@@ -120,6 +126,15 @@ export type CaptureDetail = {
   clipped?: boolean;
 };
 
+export type ExtensionDetail = {
+  name: string;
+  version: string;
+  dir: string;
+  integrity: string;
+  files: string[];
+  registers: string;
+};
+
 type Base = {
   id: string;
   seat?: string;
@@ -152,13 +167,15 @@ export type SudoApproval = Base & {
   run?: SudoRun;
 };
 export type CaptureApproval = Base & { kind: 'capture'; detail: CaptureDetail };
+export type ExtensionApproval = Base & { kind: 'extension'; detail: ExtensionDetail };
 
 export type Approval =
   | GuestMessageApproval
   | GuestToolApproval
   | OwnerToolApproval
   | SudoApproval
-  | CaptureApproval;
+  | CaptureApproval
+  | ExtensionApproval;
 
 type DraftOf<T extends Approval> = Pick<T, 'kind' | 'detail' | 'agentId' | 'requester'> & {
   seat?: string;
@@ -173,7 +190,8 @@ export type ApprovalDraft =
   | DraftOf<GuestToolApproval>
   | DraftOf<OwnerToolApproval>
   | (DraftOf<SudoApproval> & { replay?: SudoReplay })
-  | DraftOf<CaptureApproval>;
+  | DraftOf<CaptureApproval>
+  | DraftOf<ExtensionApproval>;
 
 export type ApprovalsState = { items: Approval[]; evidence?: number };
 
@@ -190,7 +208,8 @@ export const APPROVALS_KEPT = 100;
 export const MAX_DELAY = 2_147_483_647;
 export const REASON_LENGTH = 500;
 
-export const guestKind = (kind: ApprovalKind): boolean => kind !== 'sudo' && kind !== 'owner-tool';
+export const guestKind = (kind: ApprovalKind): boolean =>
+  kind !== 'sudo' && kind !== 'owner-tool' && kind !== 'extension';
 
 export const scoopTier = (tier: unknown): tier is `scoop:${string}` =>
   typeof tier === 'string' && /^scoop:\S+$/.test(tier);
@@ -225,12 +244,13 @@ export const sudoApprover = (value: unknown): SudoApprover =>
   value === 'agent' ? 'agent' : 'user';
 
 export const personOnly = (item: Pick<ApprovalDraft, 'kind' | 'detail'>): boolean =>
-  item.kind === 'sudo' && (item.detail as SudoDetail).validate === true;
+  item.kind === 'extension' ||
+  (item.kind === 'sudo' && (item.detail as SudoDetail).validate === true);
 
 export const tierOf = (
   draft: Pick<ApprovalDraft, 'kind' | 'detail' | 'tier'>,
   sudo: SudoApprover
-) => (draft.kind !== 'sudo' ? draft.tier : personOnly(draft) ? 'user' : sudo);
+) => (personOnly(draft) ? 'user' : draft.kind !== 'sudo' ? draft.tier : sudo);
 
 export type Gate = 'person' | 'judge';
 

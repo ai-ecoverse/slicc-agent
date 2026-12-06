@@ -114,6 +114,19 @@ function maskedApproval(item: Approval): Approval {
       };
     case 'sudo':
       return { ...base, kind: item.kind, detail: { command: WAITING } };
+    case 'extension':
+      return {
+        ...base,
+        kind: item.kind,
+        detail: {
+          name: WAITING,
+          version: WAITING,
+          dir: WAITING,
+          integrity: WAITING,
+          files: [],
+          registers: WAITING,
+        },
+      };
   }
 }
 

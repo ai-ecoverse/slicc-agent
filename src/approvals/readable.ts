@@ -1,4 +1,4 @@
-import { argumentsOf, callText } from './arguments.ts';
+import { argumentsOf, callText, canonical } from './arguments.ts';
 import type { Approval, ApprovalDraft, CaptureDetail, GuestToolDetail } from './record.ts';
 
 export const UNTRUSTED_LIMIT = 4000;
@@ -38,6 +38,7 @@ export function untrustedOf(item: Readable): string {
   if (item.kind === 'guest-message') return item.detail.text;
   if (item.kind === 'guest-tool' || item.kind === 'owner-tool') return callOf(item.detail);
   if (item.kind === 'capture') return captureText(item.detail);
+  if (item.kind === 'extension') return `pi:${item.detail.name}: ${canonical(item.detail)}`;
   return sudoText(item.detail);
 }
 

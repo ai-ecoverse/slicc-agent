@@ -391,7 +391,7 @@ export interface PiPackage {
 
 export interface PiPackages {
   packages: PiPackage[];
-  skipped: { path: string; message: string }[];
+  skipped: { path: string; message: string; name: string; earlier: string; manifest: string }[];
 }
 
 function declaresPi(text: string): boolean {
@@ -423,6 +423,9 @@ export async function piPackages(
         out.skipped.push({
           path: dir,
           message: `package "${name}" is already installed at ${earlier}, so this copy's skills, prompts and roles are ignored`,
+          name,
+          earlier,
+          manifest: read.value,
         });
     }
   return out;
