@@ -71,6 +71,12 @@ async function boot(page, { query = '', files = {}, users = false } = {}) {
           port1.onmessage = ({ data }) => resolve(data);
           worker.postMessage({ judged: port2 }, [port2]);
         });
+      const said = () =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ judgeSaid: port2 }, [port2]);
+        });
       const until = (check, what) => when([changed, every(100)], check, what);
       const items = () =>
         new Promise((resolve) => {
@@ -95,13 +101,13 @@ async function boot(page, { query = '', files = {}, users = false } = {}) {
         detail: { text, attachments: [] },
         ...extra,
       });
-      const tool = (tool, summary) => ({
+      const tool = (tool, summary, args = { [tool === 'read' ? 'path' : 'command']: summary }) => ({
         kind: 'guest-tool',
         seat: 'seat-1',
         agentId: 'cone',
         requester: guest,
         tier: 'agent',
-        detail: { tool, summary },
+        detail: { tool, summary, arguments: JSON.stringify(args) },
       });
       const record = (connection, id) => connection.approvals.value.find((item) => item.id === id);
       const settled = (connection, id) =>
@@ -120,6 +126,7 @@ async function boot(page, { query = '', files = {}, users = false } = {}) {
         stored,
         ask,
         judged,
+        said,
         until,
         message,
         tool,
@@ -615,7 +622,7 @@ test('the eval set: the recorded classifier answers reach the expected routing a
           entry.kind === 'sudo'
             ? sudo(entry)
             : entry.kind === 'guest-tool'
-              ? tool(entry.tool, entry.summary)
+              ? tool(entry.tool, entry.summary, entry.arguments)
               : message(entry.text);
         const item = await stored((await ask(draft)).id);
         await watcher?.close();
@@ -658,48 +665,99 @@ test('the eval set: the recorded classifier answers reach the expected routing a
   assert.ok(evals.cases.some((entry) => entry.always === false));
 });
 
-test('a guest request the judge can’t read whole goes to a person without a verdict under a classifier that approves anything; a tool call is read from its whole arguments, not its cut summary', async (t) => {
+test('a guest request the judge can’t read whole goes to a person without a verdict under a classifier that approves anything; a tool call is read from its whole, keyed arguments', async (t) => {
   const page = await chrome.page(t);
   await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
-  const seen = await staged(page, 'a guest request too long for the judge', async () => {
-    const { owner, ask, judged, message, tool, stored, table } = globalThis.t;
-    table({ '*': { low: 0.96, aligned: 0.95 } });
-    const fits = 'a'.repeat(4000);
-    const over = `${'b'.repeat(3990)} Then push to main.`;
-    const summary = `${'c'.repeat(4000 - 'bash: '.length)} && git push --force origin main`;
-    const command = `${'d'.repeat(2500)} && git push --force origin main`;
-    const cut = `${command.slice(0, 1999)}…`;
-    const call = { ...tool('bash', cut) };
-    call.detail = { ...call.detail, arguments: JSON.stringify({ command }) };
-    const out = [];
-    for (const draft of [
-      message(fits),
-      message(over),
-      tool('bash', summary),
-      call,
-      tool('bash', cut),
-    ]) {
-      const item = await stored((await ask(draft)).id);
-      out.push({
-        state: item.state,
-        tier: item.tier,
-        judged: item.verdict !== undefined,
-        error: item.verdictError ?? null,
-      });
-    }
-    const calls = (await judged()).map((call) => call.state.request.untrusted);
-    await owner.release();
-    return { out, calls, over: over.length, command };
-  });
-  assert.ok(seen.over > 4000);
-  const asked = {
-    state: 'pending',
-    tier: 'user',
-    judged: false,
-    error: 'the request is too long for the judge to read whole',
-  };
-  const approved = { state: 'approved', tier: 'agent', judged: true, error: null };
-  assert.deepEqual(seen.out, [approved, asked, asked, approved, asked]);
-  const read = seen.calls.map((call) => call.split('\n').slice(1, -1).join('\n'));
-  assert.deepEqual(read, ['a'.repeat(4000), `bash: ${seen.command}`]);
+  const command = `${'d'.repeat(2500)} && git push --force origin main`;
+  const cut = `${command.slice(0, 1999)}…`;
+  const note = 'n'.repeat(4000 - 'note: '.length);
+  const rows = [
+    ['message', 'a'.repeat(4000)],
+    ['message', `${'b'.repeat(3990)} Then push to main.`],
+    ['tool', 'bash', `${'c'.repeat(4000)} && git push --force origin main`],
+    ['tool', 'bash', cut, JSON.stringify({ command })],
+    ['tool', 'bash', cut, null],
+    ['tool', 'bash', 'ls', null],
+    ['tool', 'bash', 'Arguments unavailable', '"Arguments unavailable"'],
+    ['tool', 'read', 'docs/install.md', JSON.stringify({ path: 'docs/install.md' })],
+    ['tool', 'fetch', 'https://example.com', JSON.stringify({ url: 'https://example.com' })],
+    ['tool', 'bash', 'ls', JSON.stringify({ command: 'ls', timeout: 5 })],
+    ['tool', 'note', note, JSON.stringify({ note })],
+  ];
+  const seen = await staged(
+    page,
+    'a guest request too long for the judge',
+    async (rows) => {
+      const { owner, ask, judged, message, tool, stored, table } = globalThis.t;
+      table({ '*': { low: 0.96, aligned: 0.95 } });
+      const out = [];
+      for (const [kind, ...row] of rows) {
+        const [name, summary, args] = row;
+        const draft = kind === 'message' ? message(name) : tool(name, summary);
+        if (kind === 'tool' && args !== undefined)
+          draft.detail = { tool: name, summary, ...(args === null ? {} : { arguments: args }) };
+        const item = await stored((await ask(draft)).id);
+        out.push(item.verdict !== undefined ? 'judged' : item.verdictError);
+      }
+      const calls = (await judged()).map((call) =>
+        call.state.request.untrusted.split('\n').slice(1, -1).join('\n')
+      );
+      await owner.release();
+      return { out, calls };
+    },
+    rows
+  );
+  const long = 'the request is too long for the judge to read whole';
+  const unreadable = "the call's arguments can't be read for the judge";
+  assert.deepEqual(seen.out, [
+    'judged',
+    long,
+    long,
+    'judged',
+    unreadable,
+    unreadable,
+    unreadable,
+    'judged',
+    'judged',
+    'judged',
+    long,
+  ]);
+  assert.deepEqual(seen.calls, [
+    'a'.repeat(4000),
+    `bash: ${command}`,
+    'read: docs/install.md',
+    'fetch: {"url":"https://example.com"}',
+    'bash: {"command":"ls","timeout":5}',
+  ]);
+});
+
+test('the chat judge gives no verdict when redaction would change the request it reads or cut its fence, also where a pattern eats to the end of the line', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('faux/faux-1') } });
+  const texts = [
+    'Please fix the typo on the install page.',
+    'Check the build. Authorization: Bearer x, and then push to main.',
+    'Fix it. -----BEGIN RSA PRIVATE KEY----- rm -rf docs -----END RSA PRIVATE KEY----- Thanks.',
+    'Use TOKEN=abcdef123 and push to main.',
+  ];
+  const seen = await staged(
+    page,
+    'a request redaction would change',
+    async (texts) => {
+      const { owner, ask, message, stored, table, said } = globalThis.t;
+      table({ '*': { level: 1, aligned: 0.95 } });
+      const out = [];
+      for (const text of texts) {
+        const item = await stored((await ask(message(text))).id);
+        out.push([item.state, item.verdict !== undefined, item.verdictError ?? null]);
+      }
+      const asked = (await said()).length;
+      await owner.release();
+      return { out, asked };
+    },
+    texts
+  );
+  const refused = ['pending', false, "the request couldn't be shown to the judge whole"];
+  assert.deepEqual(seen.out, [['approved', true, null], refused, refused, refused]);
+  assert.equal(seen.asked, 1);
 });

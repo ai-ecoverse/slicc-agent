@@ -16,7 +16,13 @@ import {
 import { lit, obj, str, union } from '@earendil-works/pi-schema';
 import { type AgentsState, live, type ScoopRecord } from '../agents.ts';
 import type { Approval, Approvals, ApprovalsState } from '../approvals/index.ts';
-import { judgeState, type OwnerIntent, readWhole } from '../approvals/judge.ts';
+import {
+  judgeState,
+  type OwnerIntent,
+  RENDERING,
+  UNREADABLE,
+  unreadOf,
+} from '../approvals/judge.ts';
 import { ApprovalsDoc, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
 import { taintsOf } from './guard.ts';
@@ -27,7 +33,7 @@ export const SCOOP_APPROVALS = 'slicc-scoop-approvals';
 export const SCOOP_REVIEW_TASK = 'slicc.scoop-approval';
 export const SCOOP_REQUEST = 'scoop-approval:';
 
-export type ScoopReview = { approval: string; scoop: string; name: string };
+export type ScoopReview = { approval: string; scoop: string; name: string; rendering?: number };
 
 export const ScoopReviewDoc = defineDoc<ScoopReview>({
   kind: 'slicc.scoop-review',
@@ -208,6 +214,16 @@ async function wait(
   context: Context
 ) {
   const item = await pending(runtime, input.approval, context);
+  if (item && input.rendering !== RENDERING) {
+    await host.approvals.decide(
+      input.approval,
+      'deny',
+      REASONS.scoopStale,
+      'host',
+      BACKGROUND_CONTEXT
+    );
+    return unroute(runtime, input.approval, context);
+  }
   const handle = item && (await runtime.conversation(child as ConversationId, context));
   if (item && handle) {
     const submission = await handle.submit(
@@ -245,6 +261,19 @@ async function answer(
   review: ScoopReview,
   args: { decision: 'approve' | 'deny'; reason: string }
 ) {
+  if (review.rendering !== RENDERING) {
+    await host.approvals.decide(
+      review.approval,
+      'deny',
+      REASONS.scoopStale,
+      'host',
+      BACKGROUND_CONTEXT
+    );
+    return {
+      done: false,
+      error: 'This review was asked in an older form, so it can’t be answered.',
+    };
+  }
   const record = host.agents.state().scoops[review.scoop];
   if (record && live(record))
     return host.approvals.decide(
@@ -338,7 +367,9 @@ export function scoopReviews(): ScoopReviews {
       if (!reviewer) return deny(host, item, REASONS.noScoop);
       if (!live(reviewer.record)) return deny(host, item, REASONS.scoopStopped);
       if (askedOf(item, reviewer)) return deny(host, item, REASONS.scoopAsked);
-      if (!readWhole(item)) return deny(host, item, REASONS.tooLong);
+      const unread = unreadOf(item);
+      if (unread)
+        return deny(host, item, unread === UNREADABLE ? REASONS.unreadable : REASONS.tooLong);
       const assigned = await host.approvals.assign(item.id, reviewer.id, BACKGROUND_CONTEXT);
       if (assigned?.reviewer !== reviewer.id) return;
       await host.harness.commit(async (tx) => {
@@ -346,7 +377,12 @@ export function scoopReviews(): ScoopReviews {
         if (routes.routes[item.id] !== undefined) return;
         const id = await tx.createTask(
           task,
-          { approval: item.id, scoop: reviewer.id, name: reviewer.record.name },
+          {
+            approval: item.id,
+            scoop: reviewer.id,
+            name: reviewer.record.name,
+            rendering: RENDERING,
+          },
           {
             ownership: { kind: 'conversation' },
             conversationId: reviewer.record.conversation as ConversationId,

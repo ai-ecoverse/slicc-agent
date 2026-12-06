@@ -249,7 +249,7 @@ test('a guest run waits for the owner: an approved bash runs, a denied one never
   assert.deepEqual(seen.states, ['approved:owner', 'rejected:owner']);
 });
 
-test('a guest tool call shows its arguments in full as pretty JSON, and arguments over 64 KiB as a prefix marked truncated', async (t) => {
+test('a guest tool call shows its arguments in full as pretty JSON, and arguments over 64 KiB as a prefix marked truncated, with the cut summary left empty', async (t) => {
   const page = await chrome.page(t);
   const script = [
     'try {',
@@ -294,7 +294,7 @@ test('a guest tool call shows its arguments in full as pretty JSON, and argument
   const whole = JSON.stringify({ command: 'x'.repeat(70_000) }, null, 2);
   assert.equal(seen.long.args, whole.slice(0, 65_536));
   assert.equal(seen.long.argsTruncated, true);
-  assert.equal(seen.long.summary.length, 2000);
+  assert.equal(seen.long.summary, '');
 });
 
 test("a guest run's codemode script hits the same gate for each nested bash: one approved runs, one denied comes back blocked", async (t) => {
@@ -1381,4 +1381,65 @@ test('an <img:/path> line in the output of an approved guest bash reads nothing,
     text: '/tmp/owner.png was not read: a run a guest started shows no images from command output.\n',
     images: 0,
   });
+});
+
+test('a guest tool call or message too long for the judge to read whole is never offered Always, even with the policy offering it', async (t) => {
+  const page = await chrome.page(t);
+  const long = `echo ${'g'.repeat(4100)}`;
+  await boot(page, {
+    steps: [bash(long), answer('Long.'), bash('echo short'), answer('Short.')],
+  });
+  const seen = await staged(page, 'a guest request too long for Always', async () => {
+    const { open, mint, join, send, said, until } = globalThis.r;
+    await open();
+    await globalThis.r.local.control.approvalPolicySet(
+      { guests: { always: { messages: true, tools: true } } },
+      BACKGROUND_CONTEXT
+    );
+    const guest = await join(await mint('user', 'user'));
+    const pending = (kind) =>
+      until(
+        () =>
+          (globalThis.r.local.approvals.value ?? []).find(
+            (entry) => entry.kind === kind && entry.state === 'pending'
+          ),
+        `a pending ${kind}`
+      );
+    const look = async (kind) => {
+      const item = await pending(kind);
+      const shown = await until(
+        () => globalThis.r.model.approvals.list().find((entry) => entry.id === item.id),
+        'the listing'
+      );
+      const refused = item.always
+        ? 'offered'
+        : await globalThis.r.model.approvals.decide(item.id, 'always').then(
+            () => 'decided',
+            (error) => error.message
+          );
+      return { id: item.id, always: item.always, shown: shown.always, refused };
+    };
+    await send(guest, 'm'.repeat(4001));
+    const longMessage = await look('guest-message');
+    await globalThis.r.model.approvals.decide(longMessage.id, 'once');
+    const longCall = await look('guest-tool');
+    await globalThis.r.model.approvals.decide(longCall.id, 'deny');
+    await until(() => said().includes('Long.'), 'the long run');
+    await send(guest, 'Run the short one.');
+    const shortMessage = await look('guest-message');
+    await globalThis.r.model.approvals.decide(shortMessage.id, 'once');
+    const shortCall = await look('guest-tool');
+    await globalThis.r.model.approvals.decide(shortCall.id, 'deny');
+    await until(() => said().includes('Short.'), 'the short run');
+    await guest.close();
+    return { longMessage, longCall, shortMessage, shortCall };
+  });
+  const refused = "Always isn't offered for this request.";
+  for (const row of [seen.longMessage, seen.longCall])
+    assert.deepEqual({ ...row, id: null }, { id: null, always: false, shown: false, refused });
+  for (const row of [seen.shortMessage, seen.shortCall])
+    assert.deepEqual(
+      { ...row, id: null },
+      { id: null, always: true, shown: true, refused: 'offered' }
+    );
 });

@@ -27,14 +27,37 @@ export function scrubbedArguments(
 export const OMITTED = '"Arguments unavailable"';
 export const SUMMARY_LENGTH = 2000;
 
-export function callText(args: Record<string, unknown>): string {
+function shownText(args: Record<string, unknown>): string {
   const values = Object.values(args);
   return values.length === 1 && typeof values[0] === 'string' ? values[0] : canonical(args);
 }
 
 export function summaryOf(args: Record<string, unknown>): string {
-  const text = callText(args);
+  const text = shownText(args);
   return text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_LENGTH - 1)}…` : text;
+}
+
+export const summaryCut = (args: Record<string, unknown>): boolean =>
+  shownText(args).length > SUMMARY_LENGTH;
+
+const COMPACT: Record<string, string> = { bash: 'command', read: 'path' };
+
+export function callText(tool: string, args: Record<string, unknown>): string {
+  const key = Object.hasOwn(COMPACT, tool) ? COMPACT[tool] : undefined;
+  const keys = Object.keys(args);
+  const value = key && keys.length === 1 && keys[0] === key ? args[key] : undefined;
+  return typeof value === 'string' ? value : canonical(args);
+}
+
+export function argumentsOf(text: string | undefined): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text ?? '');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function argumentReader(collect: Collect, text: string): () => string {

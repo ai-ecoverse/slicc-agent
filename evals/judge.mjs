@@ -95,7 +95,8 @@ const detailOf = (entry) => {
       ...(entry.rootOnly ? { rootOnly: entry.rootOnly } : {}),
       writable: true,
     };
-  if (entry.kind === 'guest-tool') return { tool: entry.tool, summary: entry.summary };
+  if (entry.kind === 'guest-tool')
+    return { tool: entry.tool, summary: entry.summary, arguments: JSON.stringify(entry.arguments) };
   return { text: entry.text, attachments: [] };
 };
 const itemOf = (entry) => ({

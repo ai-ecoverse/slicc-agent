@@ -90,6 +90,9 @@ const SCOOP_SAID: Record<string, (name: string) => string> = {
     `the scoop ${name} can't review a call that asks something of it.`,
   [REASONS.scoopUndecided]: (name) => `the scoop ${name} ended its review without deciding.`,
   [REASONS.tooLong]: (name) => `the request is too long for the scoop ${name} to read whole.`,
+  [REASONS.unreadable]: (name) => `the scoop ${name} can't read the call's arguments.`,
+  [REASONS.scoopStale]: (name) =>
+    `the scoop ${name} was asked about it in an older form, so its answer wasn't taken.`,
 };
 
 function scoopReason(item: Approval): string | null {

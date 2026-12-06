@@ -5,7 +5,13 @@ import type { Conversation, ConversationView, Harness } from '@earendil-works/pi
 import type { Clock } from '../clock.ts';
 import { retryWhenReady, scrubHold } from '../secrets/scrub.ts';
 import { createState, type State } from '../state.ts';
-import { type ApprovalJudge, ASK_MIN_MS, JUDGE_RESTARTED, type Judgement } from './judge.ts';
+import {
+  type ApprovalJudge,
+  ASK_MIN_MS,
+  JUDGE_RESTARTED,
+  type Judgement,
+  readWhole,
+} from './judge.ts';
 import { type ApprovalPolicies, alwaysFor } from './policy.ts';
 import { type Attendance, ownerPresent } from './present.ts';
 import { shownDetail } from './published.ts';
@@ -166,7 +172,7 @@ function fresh(
     id: draft.id ?? `apr-${crypto.randomUUID()}`,
     state: 'pending',
     decidedBy: null,
-    always: offered(options, draft),
+    always: offered(options, draft) && readWhole(draft),
     ...(options.judge && judgedKind(draft, tier) ? { judging: true } : {}),
     createdAt: at,
     expiresAt: draft.expiresAt ?? at + ttl,

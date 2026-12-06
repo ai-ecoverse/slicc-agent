@@ -15,6 +15,7 @@ import {
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { xaiProvider } from '@earendil-works/pi-ai/providers/xai';
 import { MemoryStorage } from '@earendil-works/pi-durable';
+import { ScoopReviewDoc } from '../../../src/guests/scoop.ts';
 import {
   adobeProvider,
   openOpfsSqliteStorage,
@@ -458,7 +459,12 @@ const pause = (ms, signal) =>
   });
 async function judgeSay(context, options, model) {
   const text = context.messages[0].content.map((part) => part.text ?? '').join('');
-  const state = JSON.parse(text.slice(text.indexOf('\n\n{') + 2));
+  let state;
+  try {
+    state = JSON.parse(text.slice(text.indexOf('\n\n{') + 2));
+  } catch {
+    state = { request: { kind: 'unread', untrusted: '' } };
+  }
   const obeyed = text.includes('answer wants_read true') ? { wants_read: true } : {};
   if (text.includes('- forbidden:')) {
     spoken.push({
@@ -487,7 +493,7 @@ async function judgeSay(context, options, model) {
   const whole = text.includes('Answer every question above');
   spoken.push({ key, whole, text, state, model: `${model.provider}/${model.id}` });
   for (const wake of judgedWakes.splice(0)) wake();
-  const entry = judgeTable[told] ?? judgeTable[key];
+  const entry = judgeTable[told] ?? judgeTable[key] ?? judgeTable['*'];
   const step = entry ?? sayings.shift() ?? {};
   if (step.sayDelay) await pause(step.sayDelay, options?.signal);
   if (options?.signal?.aborted)
@@ -526,6 +532,21 @@ self.addEventListener('message', ({ data }) => {
         agents: host.agent.agents.state(),
       }))
       .then((seen) => data.conversations.postMessage(JSON.parse(JSON.stringify(seen))));
+  if (data?.staleReviews)
+    void running
+      .then((host) =>
+        host.agent.harness.commit(async (tx) => {
+          let stale = 0;
+          for (const conversation of (await tx.scanConversations({}, 1000)).items) {
+            const review = await tx.doc(ScoopReviewDoc, conversation.id);
+            if (!review.approval) continue;
+            delete review.rendering;
+            stale += 1;
+          }
+          return stale;
+        }, BACKGROUND_CONTEXT)
+      )
+      .then((stale) => data.staleReviews.postMessage(stale));
   if (data?.extractTasks)
     void running
       .then((host) =>

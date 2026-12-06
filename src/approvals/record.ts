@@ -116,6 +116,7 @@ export type CaptureDetail = {
   microphone?: boolean;
   device?: string;
   program: string;
+  clipped?: boolean;
 };
 
 type Base = {

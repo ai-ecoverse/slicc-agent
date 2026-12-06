@@ -57,14 +57,21 @@ const objectOf = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 
+const cleaned = (value: unknown): string =>
+  typeof value === 'string'
+    ? value
+        .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    : '';
+
 const textOf = (value: unknown): string | undefined => {
-  if (typeof value !== 'string') return undefined;
-  const text = value
-    .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const text = cleaned(value);
   return text ? text.slice(0, LABEL_LENGTH) : undefined;
 };
+
+const clippedOf = (...values: unknown[]) =>
+  values.some((value) => cleaned(value).length > LABEL_LENGTH) ? { clipped: true } : {};
 
 const secondsOf = (value: unknown) =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? { seconds: value } : {};
@@ -77,9 +84,10 @@ const VISUAL: Record<string, CaptureWhat> = {
 export function captureDetail(request: unknown): CaptureDetail | null {
   const asked = objectOf(request);
   const options = objectOf(asked.options);
-  const program = textOf(objectOf(asked.stamp).argv0) ?? PROGRAM;
+  const argv0 = objectOf(asked.stamp).argv0;
+  const program = textOf(argv0) ?? PROGRAM;
   const device = textOf(asked.label);
-  const named = device ? { device } : {};
+  const named = { ...(device ? { device } : {}), ...clippedOf(argv0, asked.label) };
   if (asked.kind === 'audio.record')
     return { what: 'microphone', mode: 'audio', ...secondsOf(options.seconds), ...named, program };
   const kind = typeof asked.kind === 'string' ? asked.kind : '';

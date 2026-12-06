@@ -738,3 +738,82 @@ test('an old approval answered after more than 100 newer ones settled keeps its 
   assert.equal(seen.kept, 'rejected');
   assert.equal(seen.count, 100);
 });
+
+test('a tool call whose summary is cut shows its whole arguments in the dialog, one past 64 KiB is marked cut and can’t be allowed, and an owner tool call too long for the judge offers no Always', async (t) => {
+  const page = await chrome.page(t);
+  await viewport(page, 1280);
+  await boot(page);
+  await render(page, false);
+  const seen = await page.evaluate(async () => {
+    const { ask, until, deep, local, model, guest, failed, record } = globalThis.t;
+    const call = (kind, command) => ({
+      kind,
+      ...(kind === 'guest-tool' ? { seat: 'seat-1', requester: guest } : {}),
+      ...(kind === 'owner-tool'
+        ? { requester: { kind: 'agent', name: 'sliccy', agentId: 'cone' } }
+        : {}),
+      agentId: 'cone',
+      tier: 'user',
+      detail: {
+        tool: 'bash',
+        summary: command.length > 2000 ? `${command.slice(0, 1999)}…` : command,
+        arguments: JSON.stringify({ command }),
+      },
+    });
+    const tail = `${'e'.repeat(5000)} && rm -rf /tmp/owner-tail`;
+    const view = async (item) => {
+      const dialog = await until(
+        () => deep(`dialog[data-approval="${item.id}"]`),
+        `the dialog for ${item.kind}`
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const listed = model.approvals.list().find((approval) => approval.id === item.id);
+      const out = {
+        summary: listed.summary ?? null,
+        argsTruncated: listed.argsTruncated === true,
+        always: listed.always,
+        tail: dialog.textContent.includes('rm -rf /tmp/owner-tail'),
+        cut: dialog.textContent.includes('too long to show in full'),
+        actions: [...dialog.querySelectorAll('[data-action]')].map((button) =>
+          button.disabled ? `${button.dataset.action}:disabled` : button.dataset.action
+        ),
+        refused: await failed(model.approvals.decide(item.id, 'always')),
+      };
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const allow = dialog.querySelector('[data-action="once"]');
+      if (allow?.disabled) await press(allow);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      out.state = record(local, item.id).state;
+      await press(dialog.querySelector('[data-action="deny"]'));
+      await until(() => record(local, item.id)?.state === 'rejected', 'the denial');
+      await until(() => !deep('dialog[data-approval]'), 'the dialog to close');
+      return out;
+    };
+    const owned = await view(await ask(call('owner-tool', tail)));
+    const huge = await view(await ask(call('guest-tool', 'f'.repeat(70_000))));
+    const short = await ask(call('owner-tool', 'ls docs'));
+    await until(() => model.approvals.list().some((approval) => approval.id === short.id), 'short');
+    const shortAlways = model.approvals.list().find((approval) => approval.id === short.id).always;
+    await model.approvals.decide(short.id, 'deny');
+    return { owned, huge, shortAlways };
+  });
+  const refused = "Always isn't offered for this request.";
+  assert.deepEqual(
+    {
+      summary: seen.owned.summary,
+      always: seen.owned.always,
+      tail: seen.owned.tail,
+      refused: seen.owned.refused,
+    },
+    { summary: '', always: false, tail: true, refused }
+  );
+  assert.ok(!seen.owned.actions.some((action) => action.startsWith('always')));
+  assert.equal(seen.huge.summary, '');
+  assert.equal(seen.huge.argsTruncated, true);
+  assert.equal(seen.huge.cut, true);
+  assert.ok(seen.huge.actions.includes('once:disabled'));
+  assert.ok(!seen.huge.actions.some((action) => action.startsWith('always')));
+  assert.equal(seen.huge.state, 'pending');
+  assert.equal(seen.huge.refused, refused);
+  assert.equal(seen.shortAlways, true);
+});

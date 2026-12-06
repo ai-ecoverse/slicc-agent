@@ -486,7 +486,11 @@ test('one routing table: the same verdicts route sudo and a guest’s tool call 
               agentId: 'cone',
               requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
               tier: 'agent',
-              detail: { tool: 'bash', summary: `${judge}-${at}` },
+              detail: {
+                tool: 'bash',
+                summary: `${judge}-${at}`,
+                arguments: JSON.stringify({ command: `${judge}-${at}` }),
+              },
             },
           };
           for (const [kind, draft] of Object.entries(drafts)) {
@@ -564,7 +568,7 @@ test('a guest call’s reason is its level’s plain sentence, built in code: no
       agentId: 'cone',
       requester: { kind: 'guest', name: 'Pat', seat: 'seat-1' },
       tier: 'user',
-      detail: { tool: 'bash', summary },
+      detail: { tool: 'bash', summary, arguments: JSON.stringify({ command: summary }) },
     });
     const find = (id) => async () => (await globalThis.t.items()).find((entry) => entry.id === id);
     const routine = await ask({ ...draft('routine'), tier: 'agent' });

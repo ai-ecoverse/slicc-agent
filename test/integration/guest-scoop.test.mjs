@@ -103,6 +103,13 @@ async function boot(page, { steps, ttl = null, models = [] }) {
           channel.port1.onmessage = ({ data }) => resolve(data);
           worker.postMessage({ served: channel.port2 }, [channel.port2]);
         });
+      r.stale = () =>
+        new Promise((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ staleReviews: channel.port2 }, [channel.port2]);
+        });
+      r.release = (name) => worker.postMessage({ gate: name });
       r.requests = () =>
         new Promise((resolve) => {
           const channel = new MessageChannel();
@@ -447,4 +454,38 @@ test('a guest message or tool call too long for a scoop to read whole is denied 
     ),
   ]);
   assert.equal(seen.reviews, 0);
+});
+
+test('a scoop review asked in an older form of the request is refused, not taken: the scoop’s approval is turned into a denial', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [
+      bash('touch /tmp/scoop-stale'),
+      { gate: 'review', ...decide('approve', 'Looks fine.') },
+      answer('After.'),
+    ],
+  });
+  const seen = await staged(page, 'a scoop review asked in an older form', async () => {
+    const { until, open, scoop, mint, join, send, said, results, settled, stale, release } =
+      globalThis.r;
+    await open();
+    await scoop();
+    const guest = await join(await mint({ messages: 'off', tools: 'scoop:helper' }));
+    await send(guest, 'Make a file.');
+    const made = await until(async () => (await stale()) > 0 && true, 'the review to start');
+    release('review');
+    await until(() => said().includes('After.'), 'the run');
+    const out = { made, items: await settled(1), results: results() };
+    await guest.close();
+    return out;
+  });
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [['guest-tool', 'rejected', 'host', 'scoop-stale']]
+  );
+  assert.deepEqual(seen.results, [
+    refused(
+      "A guest started this run, and the scoop helper was asked about it in an older form, so its answer wasn't taken."
+    ),
+  ]);
 });

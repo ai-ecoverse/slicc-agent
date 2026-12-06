@@ -13,7 +13,9 @@ import type {
 } from '@earendil-works/pi-ai';
 import type { Models } from '@earendil-works/pi-ai/models';
 import type { Conversation, ModelRef } from '@earendil-works/pi-durable';
-import { completeText, scrubbed } from '../titles/generate.ts';
+import { redactSecrets } from '../memory/format.ts';
+import { scrubText } from '../secrets/scrub.ts';
+import { completeText } from '../titles/generate.ts';
 import { spend } from '../titles/labels.ts';
 import {
   clears,
@@ -24,9 +26,10 @@ import {
   JUDGE_LOW,
   reaches,
 } from './aligned.ts';
-import { callText, SUMMARY_LENGTH } from './arguments.ts';
+import { argumentsOf, callText } from './arguments.ts';
 import {
   type Approval,
+  type ApprovalDraft,
   type ApprovalLevel,
   type ApprovalVerdict,
   approvable,
@@ -53,6 +56,8 @@ export const JUDGE_LATE = "the check didn't answer in time";
 export const NO_WORDS = "the request's words couldn't be scrubbed for the judge";
 export const TOO_LONG = 'the request is too long for the judge to read whole';
 export const TOO_LONG_COMMAND = 'the command is too long for the judge to read whole';
+export const UNREADABLE = "the call's arguments can't be read for the judge";
+export const NOT_SHOWN = "the request couldn't be shown to the judge whole";
 
 type SudoItem = Extract<Approval, { kind: 'sudo' }>;
 
@@ -328,37 +333,46 @@ function captureText(detail: CaptureDetail): string {
   ].join('\n');
 }
 
-function argumentsOf(detail: GuestToolDetail): Record<string, unknown> | undefined {
-  try {
-    const parsed: unknown = JSON.parse(detail.arguments ?? '');
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function callOf(detail: GuestToolDetail): string {
-  const args = argumentsOf(detail);
-  return `${detail.tool}: ${args ? callText(args) : detail.summary}`;
+  const args = argumentsOf(detail.arguments);
+  return `${detail.tool}: ${args ? callText(detail.tool, args) : detail.summary}`;
 }
 
-export function untrustedOf(item: Approval): string {
+type Readable = Approval | ApprovalDraft;
+
+export function untrustedOf(item: Readable): string {
   if (item.kind === 'guest-message') return item.detail.text;
   if (item.kind === 'guest-tool' || item.kind === 'owner-tool') return callOf(item.detail);
   if (item.kind === 'capture') return captureText(item.detail);
   return sudoText(item.detail);
 }
 
-const cutSummary = (item: Approval): boolean =>
-  (item.kind === 'guest-tool' || item.kind === 'owner-tool') &&
-  !argumentsOf(item.detail) &&
-  item.detail.summary.length >= SUMMARY_LENGTH &&
-  item.detail.summary.endsWith('…');
+export const RENDERING = 1;
 
-export const readWhole = (item: Approval): boolean =>
-  untrustedOf(item).length <= UNTRUSTED_LIMIT && !cutSummary(item);
+export function unreadOf(item: Readable): string | undefined {
+  if (
+    (item.kind === 'guest-tool' || item.kind === 'owner-tool') &&
+    !argumentsOf(item.detail.arguments)
+  )
+    return UNREADABLE;
+  if (item.kind === 'capture' && item.detail.clipped) return TOO_LONG;
+  if (untrustedOf(item).length <= UNTRUSTED_LIMIT) return undefined;
+  return item.kind === 'sudo' ? TOO_LONG_COMMAND : TOO_LONG;
+}
+
+export const readWhole = (item: Readable): boolean => unreadOf(item) === undefined;
+
+export async function chatInput(state: JsonObject): Promise<string | null> {
+  const redacted = redactSecrets(JSON.stringify(state, null, 2)).text;
+  const told = (state.request as { untrusted?: unknown } | undefined)?.untrusted;
+  if (typeof told !== 'string') return scrubText(redacted);
+  if (!redacted.includes(JSON.stringify(told))) return null;
+  const open = told.slice(0, told.indexOf('\n'));
+  const close = `</${open.slice(1)}`;
+  if (!/^<untrusted-\w+>$/.test(open) || !told.endsWith(`\n${close}`)) return null;
+  const input = await scrubText(redacted);
+  return input.includes(open) && input.includes(close) ? input : null;
+}
 
 export type CaptureFacts = {
   asks: string;
@@ -865,7 +879,8 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     questions: Record<string, ClassifierQuestion>,
     clock: Clock
   ): Promise<Classified> => {
-    const input = await scrubbed(JSON.stringify(state, null, 2), Number.POSITIVE_INFINITY);
+    const input = await chatInput(state);
+    if (input === null) return { error: NOT_SHOWN };
     const asked = await completeText(options.models, chat, `${prompt}\n\n${input}`, JUDGE_TOKENS, {
       signal: clock.signal,
     }).catch(() => undefined);
@@ -917,7 +932,8 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     ): Promise<Classified> => {
       const shown = await rendered(item, clock.signal);
       if (!shown) return { error: NO_WORDS };
-      if (!readWhole(shown)) return { error: shown.kind === 'sudo' ? TOO_LONG_COMMAND : TOO_LONG };
+      const unread = unreadOf(shown);
+      if (unread) return { error: unread };
       const state = build(shown);
       return classifier
         ? classify(item, classifier, state, only, clock)
