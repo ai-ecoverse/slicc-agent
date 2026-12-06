@@ -25,12 +25,12 @@ const suites = (files) => {
   return dir;
 };
 
-test('lint:suites passes on every integration suite here: none awaits at the top level after its first test, so no root after() closes its browser before a later test', () => {
+test('lint:suites passes on every integration suite here: none awaits at the top level after its first test, so no root after() closes its browser before a later test, and none builds a WebRTC peer of its own', () => {
   const run = gate(root);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(
     run.stdout,
-    /^check-suites: PASS \d+ suites register every test before a top-level await$/m
+    /^check-suites: PASS \d+ suites register every test before a top-level await and build every WebRTC peer through loopback\(\)$/m
   );
 });
 
@@ -70,4 +70,44 @@ test('lint:suites names the file and line of each top-level await after a suite 
     'check-suites: test/integration/late.test.mjs:9:',
   ]);
   assert.match(run.stderr, /after the first test \(line 4\)/);
+});
+
+test('lint:suites names the file and line of each WebRTC peer a suite builds itself, in a page function or at the top, and fails', () => {
+  const cwd = suites({
+    'own.test.mjs': [
+      "import { test } from 'node:test';",
+      'const top = new RTCPeerConnection();',
+      "test('one', async () => {",
+      '  await page(async () => {',
+      '    const a = new globalThis.RTCPeerConnection({});',
+      '    const b = new RTCPeerConnection(new RTCPeerConnection().getConfiguration());',
+      '    return [a, b, top];',
+      '  });',
+      '});',
+      '',
+    ].join('\n'),
+    'shared.test.mjs': [
+      "import { test } from 'node:test';",
+      "test('one', async () => {",
+      '  await page(async () => {',
+      '    const { near, far } = await loopback();',
+      "    const certificate = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });",
+      '    return [near, far, certificate, new RTCSessionDescription(), new RTCPeerConnectionIceEvent()];',
+      '  });',
+      '});',
+      '',
+    ].join('\n'),
+  });
+  const run = gate(cwd);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /^check-suites: FAIL 4 problems$/m);
+  const named = run.stderr.match(/^check-suites: \S+:\d+:/gm);
+  assert.deepEqual(named, [
+    'check-suites: test/integration/own.test.mjs:2:',
+    'check-suites: test/integration/own.test.mjs:5:',
+    'check-suites: test/integration/own.test.mjs:6:',
+    'check-suites: test/integration/own.test.mjs:6:',
+  ]);
+  assert.match(run.stderr, /Fingerprint provided but no identity available/);
+  assert.match(run.stderr, /loopback\(\)/);
 });

@@ -69,33 +69,12 @@ async function boot(page, { query = '', crash = null, judge = false, files = {} 
         channel.onmessage = ({ data }) => end.receive(new Uint8Array(data));
         channel.onclose = () => end.end();
       };
-      const loopback = async () => {
-        const a = new RTCPeerConnection();
-        const b = new RTCPeerConnection();
-        a.onicecandidate = ({ candidate }) => candidate && b.addIceCandidate(candidate);
-        b.onicecandidate = ({ candidate }) => candidate && a.addIceCandidate(candidate);
-        const ours = a.createDataChannel('pi', { ordered: true });
-        const theirs = new Promise((resolve) => {
-          b.ondatachannel = ({ channel }) => resolve(channel);
-        });
-        await a.setLocalDescription();
-        await b.setRemoteDescription(a.localDescription);
-        await b.setLocalDescription();
-        await a.setRemoteDescription(b.localDescription);
-        const other = await theirs;
-        for (const channel of [ours, other])
-          if (channel.readyState !== 'open')
-            await new Promise((resolve) =>
-              channel.addEventListener('open', resolve, { once: true })
-            );
-        return { owner: ours, guest: other };
-      };
       const join = async (seat, label = 'Anna') => {
-        const rtc = await loopback();
+        const { near, far } = await loopback();
         const port = await owner.port({ guest: { id: seat, label } });
-        pump(rtc.owner, bridgePort(port, sink(rtc.owner)));
-        const endpoint = linkEndpoint(sink(rtc.guest));
-        pump(rtc.guest, endpoint);
+        pump(near, bridgePort(port, sink(near)));
+        const endpoint = linkEndpoint(sink(far));
+        pump(far, endpoint);
         const connection = track(await connectGuest(endpoint));
         const model = createAgentModel(connection);
         await model.agent.ready();
