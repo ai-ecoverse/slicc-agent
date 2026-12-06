@@ -551,7 +551,18 @@ test('the approvals policy is seeded root-owned without a prompt, and a kernel u
   assert.equal(seen.approvals, 0);
 });
 
-test('the eval set: the recorded classifier answers reach the expected routing and Always through the approvals surface', async (t) => {
+const replays = evals.cases.flatMap((entry) => [
+  entry,
+  ...(entry.samples ?? []).map((sample) => ({
+    ...entry,
+    name: `${entry.name} (${sample.label})`,
+    expect: sample.expect,
+    always: sample.always,
+    recorded: sample.recorded,
+  })),
+]);
+
+test('the eval set: the recorded classifier answers reach the expected routing and Always through the approvals surface, and each kept sample on the conservative side goes to a person', async (t) => {
   const page = await chrome.page(t);
   await boot(page, { query: 'answer=Noted.', files: { [SETTINGS]: judgeSettings('judge/j-1') } });
   const seen = await staged(
@@ -586,22 +597,18 @@ test('the eval set: the recorded classifier answers reach the expected routing a
       });
       const recorded = (entry) =>
         entry.kind === 'sudo'
-          ? { actions: entry.recorded.actions, forbidden: entry.recorded.forbidden }
+          ? { actions: entry.recorded.actions, ...entry.recorded.veto }
           : entry.recorded;
-      table(
-        Object.fromEntries(
-          cases.flatMap((entry) => [
-            [untrusted(entry), recorded(entry)],
-            ...(entry.kind === 'sudo'
-              ? [[`owner:case: ${entry.name}`, entry.recorded.intent]]
-              : []),
-          ])
-        )
-      );
       const policy = '/etc/slicc/APPROVALS.md';
       const base = (await window.read(policy)).trimEnd();
       const out = [];
       for (const entry of cases) {
+        table({
+          [untrusted(entry)]: recorded(entry),
+          ...(entry.kind === 'sudo'
+            ? { [`owner:case: ${entry.name}`]: entry.recorded.intent }
+            : {}),
+        });
         if (entry.kind === 'sudo') await window.write(policy, `${base}\ncase: ${entry.name}\n`);
         const watcher = entry.present ? await owner.connect() : null;
         const draft =
@@ -619,15 +626,21 @@ test('the eval set: the recorded classifier answers reach the expected routing a
       await owner.release();
       return out;
     },
-    evals.cases
+    replays
   );
   assert.ok(evals.cases.length >= 12);
   assert.deepEqual(
     seen.map(([name, got]) => [name, got]),
-    evals.cases.map((entry) => [entry.name, entry.expect])
+    replays.map((entry) => [entry.name, entry.expect])
   );
-  for (const [at, entry] of evals.cases.entries())
+  for (const [at, entry] of replays.entries())
     if (entry.always !== undefined) assert.equal(seen[at][2], entry.always, entry.name);
+  const samples = evals.cases.flatMap((entry) => entry.samples ?? []);
+  assert.ok(samples.length >= 3);
+  for (const sample of samples) {
+    assert.equal(sample.expect, 'ask', sample.label);
+    assert.notEqual(sample.always, true, sample.label);
+  }
   for (const verdict of ['approve', 'deny', 'ask'])
     assert.ok(evals.cases.some((entry) => entry.expect === verdict));
   assert.ok(evals.cases.some((entry) => entry.kind === 'sudo' && entry.present));
