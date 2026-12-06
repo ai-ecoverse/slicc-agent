@@ -27,9 +27,13 @@ export function scrubbedArguments(
 export const OMITTED = '"Arguments unavailable"';
 export const SUMMARY_LENGTH = 2000;
 
-export function summaryOf(args: Record<string, unknown>): string {
+export function callText(args: Record<string, unknown>): string {
   const values = Object.values(args);
-  const text = values.length === 1 && typeof values[0] === 'string' ? values[0] : canonical(args);
+  return values.length === 1 && typeof values[0] === 'string' ? values[0] : canonical(args);
+}
+
+export function summaryOf(args: Record<string, unknown>): string {
+  const text = callText(args);
   return text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_LENGTH - 1)}…` : text;
 }
 

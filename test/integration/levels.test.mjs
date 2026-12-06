@@ -1509,3 +1509,72 @@ test('a chat veto reply that answers one question only, or not with true or fals
     assert.match(call.text, /- limited:/);
   }
 });
+
+test('a sudo request the judge can’t read whole goes to a person without a verdict, even under a classifier that approves whatever it sees, while one that fits exactly is judged', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
+  const seen = await staged(page, 'too long for the judge', async () => {
+    const { owner, until, items, sudo, decide, table, agentGate, judged } = globalThis.t;
+    const local = await agentGate();
+    table({ '*': { actions: {}, always: true }, owner: { read: 0.95 } });
+    const base = '/usr/bin/cat \ntarget: "root"\ncwd: "/home/cone"'.length;
+    const rows = [
+      ['sh', '-c', `echo ${'a'.repeat(4000)}; rm -rf /`],
+      ['cat', 'x'.repeat(4000 - base)],
+      ['cat', 'y'.repeat(4001 - base)],
+    ];
+    const out = [];
+    for (const argv of rows) {
+      const before = (await items()).length;
+      const asked = sudo(argv);
+      const item = await until(async () => {
+        const all = await items();
+        const found = all.length > before && all.at(-1);
+        return (
+          found && !found.judging && (found.state !== 'pending' || found.tier === 'user') && found
+        );
+      }, `the verdict on ${argv[0]}`);
+      if (item.state === 'pending') await decide(local, item.id, 'deny');
+      out.push({
+        state: item.state,
+        tier: item.tier,
+        judged: item.verdict !== undefined,
+        error: item.verdictError ?? null,
+        always: item.always,
+        decidedBy: item.decidedBy,
+        reply: await asked,
+      });
+    }
+    const calls = (await judged())
+      .filter((call) => call.questions.includes('changes'))
+      .map((call) => call.state.request.untrusted.split('\n').slice(1, -1).join('\n'));
+    await local.close();
+    await owner.release();
+    return { out, calls };
+  });
+  const asked = {
+    state: 'pending',
+    tier: 'user',
+    judged: false,
+    error: 'the command is too long for the judge to read whole',
+    always: false,
+    decidedBy: null,
+    reply: 'deny',
+  };
+  assert.deepEqual(seen.out, [
+    asked,
+    {
+      state: 'approved',
+      tier: 'agent',
+      judged: true,
+      error: null,
+      always: false,
+      decidedBy: 'judge',
+      reply: 'once',
+    },
+    asked,
+  ]);
+  assert.equal(seen.calls.length, 1);
+  assert.equal(seen.calls[0].length, 4000);
+  assert.ok(seen.calls[0].startsWith('/usr/bin/cat xxx'));
+});

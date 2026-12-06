@@ -14,5 +14,6 @@ export const REASONS = {
   scoopStopped: 'scoop-stopped',
   scoopAsked: 'scoop-asked',
   scoopUndecided: 'scoop-undecided',
+  tooLong: 'too-long',
   stopped: 'stopped',
 } as const;

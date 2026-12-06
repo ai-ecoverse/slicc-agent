@@ -400,3 +400,51 @@ test('the review turn runs on the scoop’s own model, not the cone’s', async 
   });
   assert.deepEqual(seen.served, ['faux-1', 'faux-2', 'faux-1']);
 });
+
+test('a guest message or tool call too long for a scoop to read whole is denied at once, saying why, without asking the scoop', async (t) => {
+  const page = await chrome.page(t);
+  const long = `echo ${'a'.repeat(4000)}; touch /tmp/scoop-too-long`;
+  await boot(page, { steps: [bash(long), answer('Done.')] });
+  const seen = await staged(
+    page,
+    'a guest request too long for a scoop',
+    async (text) => {
+      const { until, open, scoop, mint, join, send, said, results, settled, proposals, requests } =
+        globalThis.r;
+      await open();
+      await scoop();
+      const writer = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      await send(writer, text);
+      await until(() => proposals(writer).at(-1)?.state === 'rejected', 'the long message');
+      const runner = await join(await mint({ messages: 'off', tools: 'scoop:helper' }));
+      await send(runner, 'Run it.');
+      await until(() => said().includes('Done.'), 'the run');
+      const said0 = (message) =>
+        [message?.content ?? []]
+          .flat()
+          .map((block) => (typeof block === 'string' ? block : (block.text ?? '')))
+          .join('');
+      const reviews = (await requests()).filter((request) =>
+        said0(request.messages.at(-1)).startsWith('You are the scoop')
+      ).length;
+      const out = { items: await settled(2), results: results(), reviews };
+      await writer.close();
+      await runner.close();
+      return out;
+    },
+    'x'.repeat(4001)
+  );
+  assert.deepEqual(
+    seen.items.map(({ kind, state, decidedBy, reason }) => [kind, state, decidedBy, reason]),
+    [
+      ['guest-message', 'rejected', 'host', 'too-long'],
+      ['guest-tool', 'rejected', 'host', 'too-long'],
+    ]
+  );
+  assert.deepEqual(seen.results, [
+    refused(
+      'A guest started this run, and the request is too long for the scoop helper to read whole.'
+    ),
+  ]);
+  assert.equal(seen.reviews, 0);
+});

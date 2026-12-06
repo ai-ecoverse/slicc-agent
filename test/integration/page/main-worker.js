@@ -1182,7 +1182,12 @@ async function classify(model, context, options) {
   judged.push(seen);
   for (const wake of judgedWakes.splice(0)) wake();
   const told = inner(context.state.request.untrusted);
-  const listed = judgeTable[told] ?? judgeTable[told.split('\n')[0]] ?? judgeSteps.shift() ?? {};
+  const listed =
+    judgeTable[told] ??
+    judgeTable[told.split('\n')[0]] ??
+    judgeTable['*'] ??
+    judgeSteps.shift() ??
+    {};
   const step =
     (listed.remembered === undefined || remembers(context.state, listed.remembered)) &&
     (listed.heard === undefined || hears(context.state, listed.heard))

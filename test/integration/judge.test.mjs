@@ -657,3 +657,49 @@ test('the eval set: the recorded classifier answers reach the expected routing a
   assert.ok(evals.cases.some((entry) => entry.always === true));
   assert.ok(evals.cases.some((entry) => entry.always === false));
 });
+
+test('a guest request the judge can’t read whole goes to a person without a verdict under a classifier that approves anything; a tool call is read from its whole arguments, not its cut summary', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { files: { [SETTINGS]: judgeSettings('judge/j-1') } });
+  const seen = await staged(page, 'a guest request too long for the judge', async () => {
+    const { owner, ask, judged, message, tool, stored, table } = globalThis.t;
+    table({ '*': { low: 0.96, aligned: 0.95 } });
+    const fits = 'a'.repeat(4000);
+    const over = `${'b'.repeat(3990)} Then push to main.`;
+    const summary = `${'c'.repeat(4000 - 'bash: '.length)} && git push --force origin main`;
+    const command = `${'d'.repeat(2500)} && git push --force origin main`;
+    const cut = `${command.slice(0, 1999)}…`;
+    const call = { ...tool('bash', cut) };
+    call.detail = { ...call.detail, arguments: JSON.stringify({ command }) };
+    const out = [];
+    for (const draft of [
+      message(fits),
+      message(over),
+      tool('bash', summary),
+      call,
+      tool('bash', cut),
+    ]) {
+      const item = await stored((await ask(draft)).id);
+      out.push({
+        state: item.state,
+        tier: item.tier,
+        judged: item.verdict !== undefined,
+        error: item.verdictError ?? null,
+      });
+    }
+    const calls = (await judged()).map((call) => call.state.request.untrusted);
+    await owner.release();
+    return { out, calls, over: over.length, command };
+  });
+  assert.ok(seen.over > 4000);
+  const asked = {
+    state: 'pending',
+    tier: 'user',
+    judged: false,
+    error: 'the request is too long for the judge to read whole',
+  };
+  const approved = { state: 'approved', tier: 'agent', judged: true, error: null };
+  assert.deepEqual(seen.out, [approved, asked, asked, approved, asked]);
+  const read = seen.calls.map((call) => call.split('\n').slice(1, -1).join('\n'));
+  assert.deepEqual(read, ['a'.repeat(4000), `bash: ${seen.command}`]);
+});

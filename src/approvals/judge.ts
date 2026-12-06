@@ -24,12 +24,14 @@ import {
   JUDGE_LOW,
   reaches,
 } from './aligned.ts';
+import { callText, SUMMARY_LENGTH } from './arguments.ts';
 import {
   type Approval,
   type ApprovalLevel,
   type ApprovalVerdict,
   approvable,
   type CaptureDetail,
+  type GuestToolDetail,
   vetoed,
 } from './record.ts';
 import { commandOf, shownWords } from './words.ts';
@@ -49,6 +51,8 @@ export const JUDGE_TOKENS = 600;
 export const INTENTS_KEPT = 16;
 export const JUDGE_LATE = "the check didn't answer in time";
 export const NO_WORDS = "the request's words couldn't be scrubbed for the judge";
+export const TOO_LONG = 'the request is too long for the judge to read whole';
+export const TOO_LONG_COMMAND = 'the command is too long for the judge to read whole';
 
 type SudoItem = Extract<Approval, { kind: 'sudo' }>;
 
@@ -280,8 +284,7 @@ export function questionsOf(item: Approval): Record<string, ClassifierQuestion> 
 
 export function fenced(text: string, nonce: string): string {
   const tag = `untrusted-${nonce}`;
-  const clean = text.split(tag).join('').slice(0, UNTRUSTED_LIMIT);
-  return `<${tag}>\n${clean}\n</${tag}>`;
+  return `<${tag}>\n${text.split(tag).join('')}\n</${tag}>`;
 }
 
 function sudoText(detail: Extract<Approval, { kind: 'sudo' }>['detail']): string {
@@ -325,13 +328,37 @@ function captureText(detail: CaptureDetail): string {
   ].join('\n');
 }
 
+function argumentsOf(detail: GuestToolDetail): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(detail.arguments ?? '');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function callOf(detail: GuestToolDetail): string {
+  const args = argumentsOf(detail);
+  return `${detail.tool}: ${args ? callText(args) : detail.summary}`;
+}
+
 export function untrustedOf(item: Approval): string {
   if (item.kind === 'guest-message') return item.detail.text;
-  if (item.kind === 'guest-tool' || item.kind === 'owner-tool')
-    return `${item.detail.tool}: ${item.detail.summary}`;
+  if (item.kind === 'guest-tool' || item.kind === 'owner-tool') return callOf(item.detail);
   if (item.kind === 'capture') return captureText(item.detail);
   return sudoText(item.detail);
 }
+
+const cutSummary = (item: Approval): boolean =>
+  (item.kind === 'guest-tool' || item.kind === 'owner-tool') &&
+  !argumentsOf(item.detail) &&
+  item.detail.summary.length >= SUMMARY_LENGTH &&
+  item.detail.summary.endsWith('…');
+
+export const readWhole = (item: Approval): boolean =>
+  untrustedOf(item).length <= UNTRUSTED_LIMIT && !cutSummary(item);
 
 export type CaptureFacts = {
   asks: string;
@@ -890,6 +917,7 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     ): Promise<Classified> => {
       const shown = await rendered(item, clock.signal);
       if (!shown) return { error: NO_WORDS };
+      if (!readWhole(shown)) return { error: shown.kind === 'sudo' ? TOO_LONG_COMMAND : TOO_LONG };
       const state = build(shown);
       return classifier
         ? classify(item, classifier, state, only, clock)

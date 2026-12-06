@@ -16,7 +16,7 @@ import {
 import { lit, obj, str, union } from '@earendil-works/pi-schema';
 import { type AgentsState, live, type ScoopRecord } from '../agents.ts';
 import type { Approval, Approvals, ApprovalsState } from '../approvals/index.ts';
-import { judgeState, type OwnerIntent } from '../approvals/judge.ts';
+import { judgeState, type OwnerIntent, readWhole } from '../approvals/judge.ts';
 import { ApprovalsDoc, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
 import { taintsOf } from './guard.ts';
@@ -338,6 +338,7 @@ export function scoopReviews(): ScoopReviews {
       if (!reviewer) return deny(host, item, REASONS.noScoop);
       if (!live(reviewer.record)) return deny(host, item, REASONS.scoopStopped);
       if (askedOf(item, reviewer)) return deny(host, item, REASONS.scoopAsked);
+      if (!readWhole(item)) return deny(host, item, REASONS.tooLong);
       const assigned = await host.approvals.assign(item.id, reviewer.id, BACKGROUND_CONTEXT);
       if (assigned?.reviewer !== reviewer.id) return;
       await host.harness.commit(async (tx) => {
