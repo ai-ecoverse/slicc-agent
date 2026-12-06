@@ -516,7 +516,7 @@ export function deviceText(floor: Floor | undefined, refresh: () => void) {
     loose.reset();
     refresh();
   });
-  const identity = () => !scrubbing() || floor?.value.needed === false;
+  const identity = () => (floor ? floor.value.needed === false : !scrubbing());
   const reader =
     (waits?: Set<Promise<void>>): Reader =>
     (owner) =>

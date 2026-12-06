@@ -97,7 +97,7 @@ const helpers = () => {
     };
   };
 };
-async function open(t, query, hold = 'SEEDED-') {
+async function open(t, query, hold = 'SEEDED-', sealed = seeds) {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -107,7 +107,7 @@ async function open(t, query, hold = 'SEEDED-') {
     async (config) => {
       window.f = await window.startFailures(config);
     },
-    { seeds, query, hold }
+    { seeds: sealed, query, hold }
   );
   return page;
 }
@@ -1581,4 +1581,47 @@ test("an owner sees a guest's asked notice as waiting for the vault while its te
     result.seen.every((line) => !line.startsWith(' asked') && !line.includes('“”')),
     JSON.stringify(result.seen)
   );
+});
+
+test('with no secret sealed, a failure text is shown at once, and the first seal masks it on every device before showing the placeholder', async (t) => {
+  const fresh = 'FIRST-SEAL-1';
+  const page = await open(t, [step({ error: `Refused ${fresh}` })], null, []);
+  const result = await staged(
+    page,
+    'a first seal',
+    async ({ fresh, sealed }) => {
+      const { local, viewer, owner, vault, until, events, failures } = f;
+      await until(() => local.vault.value.needed === false, 'a vault that needs no scrubbing');
+      const shown = [];
+      const look = () => shown.push(failures(viewer)[0] ?? null);
+      viewer.transcript.subscribe(look);
+      await local.prompt('Try.').catch(() => undefined);
+      await until(() => failures(local).length === 1, 'the failure');
+      const plain = { local: failures(local)[0], first: shown.find((text) => text !== null) };
+      const cut = events.length;
+      vault.holdReplies(fresh);
+      vault.add(sealed);
+      vault.publish({ needed: true, version: vault.version });
+      await until(
+        () =>
+          local.vault.value.needed === true &&
+          vault.heldReplies &&
+          [local, viewer].every((c) => failures(c)[0] === ''),
+        'the held first scrub'
+      );
+      const masked = [failures(local)[0], failures(viewer)[0]];
+      vault.releaseReplies();
+      await until(
+        () => [local, viewer].every((c) => failures(c)[0]?.includes(sealed.placeholder)),
+        'the placeholder'
+      );
+      await owner.release();
+      return { plain, masked, after: events.slice(cut) };
+    },
+    { fresh, sealed: later('FIRSTSEAL', fresh, 819) }
+  );
+  assert.deepEqual(result.plain, { local: `Refused ${fresh}`, first: `Refused ${fresh}` });
+  assert.deepEqual(result.masked, ['', '']);
+  assert.ok(result.after.length > 0);
+  for (const text of result.after) assert.ok(!text.includes(fresh), text.slice(0, 300));
 });

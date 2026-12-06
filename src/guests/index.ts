@@ -461,7 +461,7 @@ function reviewPanel(floor: Floor | undefined, reviews: State<ReviewsState>, con
   let said = new Map<string, string>();
   let life = new AbortController();
   let stamp = '';
-  const plain = () => !scrubbing() || floor?.value.needed === false;
+  const plain = () => (floor ? floor.value.needed === false : !scrubbing());
   const settle = (generation: Map<string, string>, raw: string, text: string) => {
     if (generation !== said || !said.has(raw) || life.signal.aborted) return;
     said.set(raw, text);
