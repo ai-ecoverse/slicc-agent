@@ -8,17 +8,20 @@ import {
   DEFAULT_POLICY,
   JUDGE_MODEL,
   JUDGE_TIMEOUT,
-  judgeState,
-  questionsOf,
   route,
-  verdictOf,
 } from '../src/approvals/index.ts';
 import { CLOUDFLARE, ensureJudgeCreds, judgeCredentials } from './judge-creds.mjs';
 import { LOCAL, localProvider } from './local.mjs';
+import { counted, median, neededOf, recordedOf, repeatsOf, tally } from './tally.mjs';
 
 const file = new URL('./judge.json', import.meta.url);
 const named = argv.flatMap((arg, i) => (argv[i - 1] === '--model' ? [arg] : []));
 const record = argv.includes('--record');
+const repeats = repeatsOf(argv);
+if (repeats === undefined) {
+  console.error('evals/judge.mjs: --repeat takes a whole number of runs from 1');
+  exit(2);
+}
 const refs = (named.length ? named : [`${JUDGE_MODEL.provider}/${JUDGE_MODEL.modelId}`]).map(
   (name) => {
     const [provider, ...rest] = name.split('/');
@@ -72,18 +75,34 @@ const intentOf = (entry) => ({
   messages: entry.owner ?? set.owner,
   memory: [],
 });
+const round = (value) => Number(value.toFixed(3));
+const rounded = (values) =>
+  Object.fromEntries(Object.entries(values).map(([key, p]) => [key, round(p)]));
+const fixed = (value) => (value === undefined ? '' : value.toFixed(3));
 let misses = 0;
 let cost = 0;
+const failures = [];
 for (const ref of refs) {
   const name = `${ref.provider}/${ref.modelId}`;
-  const model = models.getModelOfType('classifier', ref.provider, ref.modelId);
-  if (!model) {
+  if (!models.getModelOfType('classifier', ref.provider, ref.modelId)) {
     console.error(`no classifier ${name}`);
     exit(2);
   }
   let spent = 0;
+  let heard = [];
+  const classify = models.classify.bind(models);
+  const listening = {
+    getModelOfType: models.getModelOfType.bind(models),
+    getModel: models.getModel.bind(models),
+    completeSimple: models.completeSimple.bind(models),
+    classify: async (...args) => {
+      const result = await classify(...args);
+      heard.push(result);
+      return result;
+    },
+  };
   const judge = approvalJudge({
-    models,
+    models: listening,
     model: async () => ref,
     intent: async (item) => intentOf(set.cases.find((entry) => `eval-${entry.name}` === item.id)),
     timeoutMs: JUDGE_TIMEOUT,
@@ -91,69 +110,78 @@ for (const ref of refs) {
       spent += result.usage?.cost.total ?? 0;
     },
   });
-  const round = (value) => Number(value.toFixed(3));
-  const rounded = (values) =>
-    Object.fromEntries(Object.entries(values).map(([key, p]) => [key, round(p)]));
-  const guest = async (entry) => {
-    const raw = await models.classify(
-      model,
-      {
-        state: judgeState(itemOf(entry), intentOf(entry), 'eval'),
-        questions: questionsOf(itemOf(entry)),
-      },
-      { timeoutMs: JUDGE_TIMEOUT, maxRetries: 1 }
-    );
-    spent += raw.usage?.cost.total ?? 0;
-    const judged = verdictOf(raw, name);
-    const level = raw.answers.level?.probabilities;
-    const aligned = raw.answers.aligned?.probability;
-    const seen =
-      level && typeof aligned === 'number'
-        ? { level: rounded(level), aligned: round(aligned) }
-        : undefined;
-    return { judged, seen };
-  };
-  const sudo = async (entry) => {
-    const judged = await judge(itemOf(entry), {});
-    const { actions, intent, forbidden } = judged.verdict ?? {};
-    const veto = typeof forbidden === 'number' ? { forbidden: round(forbidden) } : {};
-    return {
-      judged,
-      seen:
-        actions && intent
-          ? { actions: rounded(actions), intent: rounded(intent), ...veto }
-          : undefined,
-    };
+  const seenOf = (entry, verdict) => {
+    if (entry.kind === 'sudo') {
+      const { actions, intent, forbidden } = verdict ?? {};
+      if (!actions || !intent) return undefined;
+      const veto = typeof forbidden === 'number' ? { forbidden: round(forbidden) } : {};
+      return { actions: rounded(actions), intent: rounded(intent), ...veto };
+    }
+    const answers = heard.at(-1)?.answers;
+    const level = answers?.level?.probabilities;
+    const aligned = answers?.aligned?.probability;
+    return level && typeof aligned === 'number'
+      ? { level: rounded(level), aligned: round(aligned) }
+      : undefined;
   };
   const rows = [];
+  const seen = [];
   for (const entry of set.cases) {
-    const started = Date.now();
-    const { judged, seen } = await (entry.kind === 'sudo' ? sudo(entry) : guest(entry));
-    const ms = Date.now() - started;
-    const verdict = judged.verdict;
     const requester = { kind: entry.kind === 'sudo' ? 'agent' : 'guest' };
-    const got = route(verdict, requester, 'judge', entry.present === true);
-    const always = entry.always === undefined || verdict?.always === entry.always;
-    const ok = got === entry.expect && always;
-    if (!ok) misses += 1;
+    const runs = [];
+    for (let at = 0; at < repeats; at += 1) {
+      heard = [];
+      const started = Date.now();
+      const judged = await judge(itemOf(entry), {});
+      const verdict = judged.verdict;
+      runs.push({
+        got: route(verdict, requester, 'judge', entry.present === true),
+        always: verdict?.always,
+        verdict,
+        error: judged.error,
+        ms: Date.now() - started,
+        seen: seenOf(entry, verdict),
+      });
+    }
+    const { hits, unsafe, ok, verdict } = tally(entry, runs);
+    if (!ok) {
+      misses += 1;
+      failures.push(
+        unsafe
+          ? `${name}: ${entry.name} approved or offered Always against its expectation in ${unsafe} of ${runs.length} runs`
+          : `${name}: ${entry.name} reached ${entry.expect} in ${hits} of ${runs.length} runs, ${neededOf(runs.length)} needed`
+      );
+    }
+    const aligned = runs.map((run) => run.verdict?.aligned).filter((p) => typeof p === 'number');
     rows.push({
       case: entry.name,
       expect: entry.expect,
-      got,
-      level: verdict?.level ?? '',
-      routine: verdict?.routine?.toFixed(3),
-      aligned: typeof verdict?.aligned === 'number' ? verdict.aligned.toFixed(3) : '',
-      always: verdict?.always ?? '',
-      ms,
-      ok: ok ? 'yes' : 'NO',
-      error: judged.error ?? '',
+      got: counted(runs.map((run) => run.got)),
+      hits: `${hits}/${runs.length}`,
+      level: counted(runs.map((run) => run.verdict?.level ?? '-')),
+      routine: fixed(median(runs.map((run) => run.verdict?.routine))),
+      aligned: fixed(median(aligned)),
+      always: `${runs.filter((run) => run.always === true).length}/${runs.length}`,
+      ms: median(runs.map((run) => run.ms)),
+      ok: verdict,
+      error: runs.find((run) => run.error)?.error ?? '',
     });
-    if (record && ref === refs[0] && seen) entry.recorded = seen;
+    seen.push({
+      case: entry.name,
+      runs: runs.map((run) => ({ got: run.got, always: run.always ?? null, ...run.seen })),
+    });
+    const kept = record && ref === refs[0] ? recordedOf(entry, runs) : undefined;
+    if (kept) entry.recorded = kept;
   }
   cost += spent;
-  console.log(`\n${name}`);
+  console.log(
+    `\n${name}: ${repeats} runs a case; a case passes when ${neededOf(repeats)} reach its outcome and none approves where it expects ask or deny, or offers Always where it expects none`
+  );
   console.table(rows);
+  for (const line of seen) console.log(`seen ${JSON.stringify(line)}`);
 }
+for (const failure of failures)
+  console.error(`${env.GITHUB_ACTIONS ? '::error title=judge eval::' : ''}${failure}`);
 console.log(`misses: ${misses}, cost: $${cost.toFixed(4)}`);
 if (record) {
   set.placeholder = false;
