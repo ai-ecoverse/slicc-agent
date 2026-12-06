@@ -374,11 +374,18 @@ export const CONTROL_READS: readonly (keyof AgentControl & string)[] = [
   'entries',
 ];
 
+const others = (all: readonly string[], plain: readonly string[]) =>
+  all.filter((member) => !plain.includes(member));
+
 export const AgentControl: Contract = contract(
   'slicc.agent.control',
   {
-    control: { methods: CONTROL_METHODS },
-    view: { methods: [...CONTROL_READS, ...OWNER_DEVICE_METHODS] },
+    methods: CONTROL_METHODS,
+    ticks: {
+      drive: { gives: others(CONTROL_METHODS, [...CONTROL_READS, ...OWNER_DEVICE_METHODS]) },
+    },
+    seats: { owner: ['drive'], control: ['drive'], view: [] },
+    variants: { control: ['drive'], view: [] },
   },
   { added: { 2: ['changeAcceptHandle', 'changeRevertHandle'] } }
 );
@@ -447,7 +454,9 @@ export const transcriptMember = (name: (typeof TRANSCRIPT_STATES)[number]): stri
   name === 'state' ? TRANSCRIPT_MEMBER : name;
 
 export const AgentTranscript: Contract = contract('slicc.agent.transcript', {
-  transcript: { state: TRANSCRIPT_STATES.map(transcriptMember) },
+  state: TRANSCRIPT_STATES.map(transcriptMember),
+  seats: { owner: [], control: [], view: [] },
+  variants: { transcript: [] },
 });
 
 export const REMOTE_METHODS = keys<AgentRemote>({
@@ -499,13 +508,18 @@ export const GUEST_STATES = ['transcript', 'seat', 'proposals'] as const;
 export const GUEST_METHODS = ['propose', 'guestOpen', 'guestRevoke'] as const;
 
 export const AgentGuestService: Contract = contract('slicc.agent.guest', {
-  guest: { state: GUEST_STATES, methods: GUEST_METHODS },
-  none: {},
+  state: GUEST_STATES,
+  methods: GUEST_METHODS,
+  ticks: { guestSeat: { gives: [...GUEST_STATES, ...GUEST_METHODS] } },
+  seats: { owner: [], control: [], view: [], guest: ['guestSeat'] },
+  variants: { guest: ['guestSeat'], none: [] },
 });
 
 export const AgentRemoteService: Contract = contract('slicc.agent.remote', {
-  remote: { methods: REMOTE_METHODS },
-  watch: { methods: REMOTE_READS },
+  methods: REMOTE_METHODS,
+  ticks: { drive: { gives: others(REMOTE_METHODS, REMOTE_READS) } },
+  seats: { owner: ['drive'], control: ['drive'], view: [] },
+  variants: { remote: ['drive'], watch: [] },
 });
 
 export const PAGE_METHODS = keys<AgentPages>({
@@ -517,8 +531,10 @@ export const PAGE_METHODS = keys<AgentPages>({
 });
 
 export const AgentPagesService: Contract = contract('slicc.agent.pages', {
-  pages: { methods: PAGE_METHODS },
-  none: {},
+  methods: PAGE_METHODS,
+  ticks: { panels: { gives: PAGE_METHODS } },
+  seats: { owner: ['panels'], control: [], view: [] },
+  variants: { pages: ['panels'], none: [] },
 });
 
 export const SUDO_METHODS = keys<Omit<AgentSudo, 'approvals'>>({
@@ -528,8 +544,11 @@ export const SUDO_METHODS = keys<Omit<AgentSudo, 'approvals'>>({
 });
 
 export const AgentSudoService: Contract = contract('slicc.agent.sudo', {
-  sudo: { state: ['approvals'], methods: SUDO_METHODS },
-  none: {},
+  state: ['approvals'],
+  methods: SUDO_METHODS,
+  ticks: { sudo: { gives: ['approvals', ...SUDO_METHODS] } },
+  seats: { owner: ['sudo'], control: [], view: [] },
+  variants: { sudo: ['sudo'], none: [] },
 });
 
 export interface ModelChoice {
@@ -692,9 +711,14 @@ export const OWNER_SETTINGS_METHODS: readonly (keyof Omit<AgentSettings, 'state'
 export const SETTINGS_MEMBER = 'settings';
 
 export const AgentSettings: Contract = contract('slicc.agent.settings', {
-  owner: { state: [SETTINGS_MEMBER], methods: OWNER_SETTINGS_METHODS },
-  settings: { state: [SETTINGS_MEMBER], methods: SETTINGS_METHODS },
-  view: { state: [SETTINGS_MEMBER] },
+  state: [SETTINGS_MEMBER],
+  methods: OWNER_SETTINGS_METHODS,
+  ticks: {
+    accounts: { gives: SETTINGS_METHODS },
+    servers: { gives: ['addServer', 'removeServer', 'refusals', 'accounts'] },
+  },
+  seats: { owner: ['servers'], control: ['accounts'], view: [] },
+  variants: { owner: ['servers'], settings: ['accounts'], view: [] },
 });
 
 export type InventoryStatus = 'running' | 'queued' | 'waiting' | 'error' | 'idle';
@@ -741,8 +765,10 @@ export interface AgentInventory {
 }
 
 export const AgentInventoryService: Contract = contract('slicc.agent.inventory', {
-  owner: { state: ['inventory'] },
-  none: {},
+  state: ['inventory'],
+  ticks: { listing: { gives: ['inventory'] } },
+  seats: { owner: ['listing'], control: [], view: [] },
+  variants: { owner: ['listing'], none: [] },
 });
 
 export const CONTRACTS: readonly Contract[] = [

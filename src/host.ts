@@ -73,21 +73,11 @@ import {
   AgentSettings,
   AgentSudoService,
   AgentTranscript,
-  CONTROL_METHODS,
-  CONTROL_READS,
   type Command,
-  GUEST_METHODS,
   helloOf,
   type InventoryState,
-  OWNER_DEVICE_METHODS,
-  OWNER_SETTINGS_METHODS,
-  PAGE_METHODS,
   type PrivateRevision,
-  REMOTE_METHODS,
-  REMOTE_READS,
   SETTINGS_MEMBER,
-  SETTINGS_METHODS,
-  SUDO_METHODS,
   TRANSCRIPT_STATES,
   transcriptMember,
 } from './services.ts';
@@ -95,8 +85,10 @@ import {
   Agent as AgentAddress,
   type AgentPrincipal,
   acceptsOf,
+  admittedOf,
   following,
   type GuestPrincipal,
+  methodsOf,
   principalKey,
   SELF,
   type Seat,
@@ -634,11 +626,11 @@ interface Served {
   transcript: Record<keyof AgentTranscript, State<unknown>>;
   viewMonitor: State<unknown>;
   viewApprovals: State<unknown>;
-  sudo?: AgentSudo;
+  sudo: AgentSudo;
   settings: AgentSettings;
   remote: Omit<AgentRemote, 'decide'>;
   pages: Pages;
-  inventory?: State<InventoryState>;
+  inventory: State<InventoryState>;
   guest?: (principal: GuestPrincipal) => { value: AgentGuest; dispose(): void } | undefined;
   decide: (by: Decider) => AgentControl['decide'];
   runs: (runner: Runner) => Pick<AgentControl, 'approvalRun' | 'approvalRunStop'>;
@@ -649,25 +641,23 @@ export const CLOSED_TO_GUESTS = 'a guest seat has only its transcript and propos
 
 export const LIMITS = { part: MAX_FRAME, decoded: MAX_FRAME };
 
-type Factory = (params: unknown, principal: AgentPrincipal, self: Self<AgentPrincipal>) => unknown;
+type Factory = (
+  params: unknown,
+  principal: AgentPrincipal,
+  admitted: { readonly granted: ReadonlySet<string> },
+  self: Self<AgentPrincipal>
+) => Record<string, unknown>;
 
-const opened = new WeakSet<object>();
-
-export const openToGuests = <F extends Factory>(factory: F): F => {
-  opened.add(factory);
-  return factory;
-};
-
-export function closedToGuests(host: FacetHost<AgentPrincipal>) {
+export function bySeat(host: FacetHost<AgentPrincipal>) {
   return (type: Contract, factory: Factory): void =>
     host.serve(
       type,
-      (opened.has(factory)
-        ? factory
-        : (params: unknown, principal: AgentPrincipal, self: Self<AgentPrincipal>) => {
-            if (principal.kind === 'guest') throw forbidden(CLOSED_TO_GUESTS);
-            return factory(params, principal, self);
-          }) as never,
+      ((params: unknown, principal: AgentPrincipal, self: Self<AgentPrincipal>) => {
+        const admitted = admittedOf(type, principal);
+        if (!admitted) throw forbidden(CLOSED_TO_GUESTS);
+        const { variant, granted } = admitted;
+        return { variant, members: factory(params, principal, { granted }, self) };
+      }) as never,
       { accepts: acceptsOf(type) }
     );
 }
@@ -687,21 +677,11 @@ const seated = (serving: Served, principal: AgentPrincipal): AgentControl => {
   };
 };
 
-const VIEW_METHODS = [...CONTROL_READS, ...OWNER_DEVICE_METHODS];
-
-export function settingsFor(serving: Pick<Served, 'settings'>) {
-  return (_params: unknown, principal: AgentPrincipal, self: Self<AgentPrincipal>) => {
-    const members = { [SETTINGS_MEMBER]: self.follow(following(() => serving.settings.state)) };
-    if (principal.kind === 'view') return { variant: 'view', members };
-    const owner = principal.kind === 'owner';
-    return {
-      variant: owner ? 'owner' : 'settings',
-      members: {
-        ...members,
-        ...served(() => serving.settings, owner ? OWNER_SETTINGS_METHODS : SETTINGS_METHODS),
-      },
-    };
-  };
+export function settingsFor(serving: Pick<Served, 'settings'>): Factory {
+  return (_params, _principal, { granted }, self) => ({
+    [SETTINGS_MEMBER]: self.follow(following(() => serving.settings.state)),
+    ...served(() => serving.settings, methodsOf(AgentSettings, granted)),
+  });
 }
 
 const quiet = (error: HostError) =>
@@ -720,8 +700,8 @@ function facetOf(serving: Served) {
     approvals: serving.viewApprovals,
   };
   return defineFacet<AgentPrincipal>((facetHost) => {
-    const serve = closedToGuests(facetHost);
-    serve(AgentControl, (_params, principal, self) => {
+    const serve = bySeat(facetHost);
+    serve(AgentControl, (_params, principal, { granted }, self) => {
       const control = seated(serving, principal);
       const owners = serving.owners;
       if (owners && principal.kind !== 'host' && principal.kind !== 'guest')
@@ -729,89 +709,75 @@ function facetOf(serving: Served) {
           async () => owners.attend(),
           (leave) => leave()
         );
-      return principal.kind === 'view'
-        ? { variant: 'view', members: served(() => control, VIEW_METHODS) }
-        : { variant: 'control', members: served(() => control, CONTROL_METHODS) };
+      return served(() => control, methodsOf(AgentControl, granted));
     });
-    serve(AgentTranscript, (_params, principal, self) => {
+    serve(AgentTranscript, (_params, principal, _admitted, self) => {
       const states = principal.kind === 'view' ? viewing : serving.transcript;
-      return {
-        variant: 'transcript',
-        members: Object.fromEntries(
-          TRANSCRIPT_STATES.map((name) => [
-            transcriptMember(name),
-            self.follow(following(() => states[name])),
-          ])
-        ),
-      };
+      return Object.fromEntries(
+        TRANSCRIPT_STATES.map((name) => [
+          transcriptMember(name),
+          self.follow(following(() => states[name])),
+        ])
+      );
     });
     serve(AgentSettings, settingsFor(serving));
-    serve(AgentRemoteService, (_params, principal) => {
-      if (principal.kind !== 'view') {
+    serve(AgentRemoteService, (_params, principal, { granted }) => {
+      const methods = methodsOf(AgentRemoteService, granted);
+      if (granted.has('drive')) {
         const remote: AgentRemote = {
           ...serving.remote,
           decide: linkDecide(serving.decide, deviceOf(principal)),
         };
-        return { variant: 'remote', members: served(() => remote, REMOTE_METHODS) };
+        return served(() => remote, methods);
       }
       const scoped = viewRemote(serving.remote);
-      return { variant: 'watch', members: served(() => scoped, REMOTE_READS) };
+      return served(() => scoped, methods);
     });
-    serve(AgentPagesService, (_params, principal, self) => {
-      if (principal.kind !== 'owner') return { variant: 'none', members: {} };
+    serve(AgentPagesService, (_params, _principal, { granted }, self) => {
+      if (!granted.has('panels')) return {};
       const mine = self.open(
         async () => ownedPages(serving.pages),
         (owned) => owned.release()
       );
-      return { variant: 'pages', members: served(() => mine.value, PAGE_METHODS) };
+      return served(() => mine.value, methodsOf(AgentPagesService, granted));
     });
-    serve(
-      AgentGuestService,
-      openToGuests((_params, principal, self) => {
-        if (principal.kind !== 'guest') return { variant: 'none', members: {} };
-        const guest = principal.guest;
-        const seat = self.open(
-          async () => {
-            const opening = serving.guest?.(guest);
-            if (!opening) throw broken(forbidden(CLOSED_TO_GUESTS));
-            return opening;
-          },
-          (made) => made.dispose()
-        );
-        const later = (name: 'transcript' | 'seat' | 'proposals') =>
-          self.follow(following(() => seat.value.value[name] as State<unknown>));
-        return {
-          variant: 'guest',
-          members: {
-            transcript: later('transcript'),
-            seat: later('seat'),
-            proposals: later('proposals'),
-            ...limited(
-              served(() => seat.value.value, GUEST_METHODS),
-              principal.calls
-            ),
-          },
-        };
-      })
-    );
-    serve(AgentInventoryService, (_params, principal, self) => {
-      const inventory = serving.inventory;
-      if (principal.kind !== 'owner' || !inventory) return { variant: 'none', members: {} };
-      return { variant: 'owner', members: { inventory: self.follow(following(() => inventory)) } };
+    serve(AgentGuestService, (_params, principal, { granted }, self) => {
+      if (principal.kind !== 'guest' || !granted.has('guestSeat')) return {};
+      const guest = principal.guest;
+      const seat = self.open(
+        async () => {
+          const opening = serving.guest?.(guest);
+          if (!opening) throw broken(forbidden(CLOSED_TO_GUESTS));
+          return opening;
+        },
+        (made) => made.dispose()
+      );
+      const later = (name: 'transcript' | 'seat' | 'proposals') =>
+        self.follow(following(() => seat.value.value[name] as State<unknown>));
+      return {
+        transcript: later('transcript'),
+        seat: later('seat'),
+        proposals: later('proposals'),
+        ...limited(
+          served(() => seat.value.value, methodsOf(AgentGuestService, granted)),
+          principal.calls
+        ),
+      };
     });
-    serve(AgentSudoService, (_params, principal, self) => {
+    serve(AgentInventoryService, (_params, _principal, { granted }, self) => {
+      if (!granted.has('listing')) return {};
+      return { inventory: self.follow(following(() => serving.inventory)) };
+    });
+    serve(AgentSudoService, (_params, _principal, { granted }, self) => {
+      if (!granted.has('sudo')) return {};
       const sudo = serving.sudo;
-      if (principal.kind !== 'owner' || !sudo) return { variant: 'none', members: {} };
       const mine = self.open(
         async () => ownedSudo(sudo),
         (owned) => owned.release()
       );
       return {
-        variant: 'sudo',
-        members: {
-          approvals: self.follow(following(() => sudo.approvals)),
-          ...served(() => mine.value, SUDO_METHODS),
-        },
+        approvals: self.follow(following(() => sudo.approvals)),
+        ...served(() => mine.value, methodsOf(AgentSudoService, granted)),
       };
     });
   });

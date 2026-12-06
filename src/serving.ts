@@ -56,15 +56,42 @@ export interface Members {
 
 export type Variants = Record<string, Members>;
 
+export interface Tick {
+  readonly gives: readonly string[];
+}
+
+type Seats = Readonly<Partial<Record<Seat, readonly string[]>>>;
+
+export interface Declaration {
+  readonly state?: readonly string[];
+  readonly methods?: readonly string[];
+  readonly ticks?: Readonly<Record<string, Tick>>;
+  readonly seats: Seats;
+  readonly variants: Readonly<Record<string, readonly string[]>>;
+}
+
 export interface History {
   since?: number;
   added?: Readonly<Record<number, readonly string[]>>;
 }
 
+export interface Admitted {
+  readonly variant: string;
+  readonly granted: ReadonlySet<string>;
+}
+
+interface Step {
+  readonly variants: Variants;
+  readonly methods: readonly string[];
+  readonly plain: ReadonlySet<string>;
+  readonly grants: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly seats: ReadonlyMap<Seat, string>;
+}
+
 const Args = arr(unknown());
 const Value = unknown();
 
-const shapes = new WeakMap<Contract, Variants>();
+const steps = new WeakMap<Contract, Step>();
 const histories = new WeakMap<Contract, readonly Contract[]>();
 
 interface Editor {
@@ -77,51 +104,112 @@ const evolved = evolve as unknown as (
   edit: (editor: Editor) => Editor
 ) => Contract;
 
-const without = (variants: Variants, later: ReadonlySet<string>): Variants =>
-  Object.fromEntries(
-    Object.entries(variants).map(([variant, members]) => [
-      variant,
-      {
-        state: (members.state ?? []).filter((member) => !later.has(member)),
-        methods: (members.methods ?? []).filter((member) => !later.has(member)),
-      },
+const grantOf = (ticks: Readonly<Record<string, Tick>>, names: readonly string[]): Set<string> => {
+  const granted = new Set<string>();
+  const visit = (name: string) => {
+    if (granted.has(name)) return;
+    granted.add(name);
+    for (const given of ticks[name]?.gives ?? []) visit(given);
+  };
+  for (const name of names) visit(name);
+  return granted;
+};
+
+const grantKey = (ticks: Readonly<Record<string, Tick>>, names: readonly string[]): string =>
+  [...grantOf(ticks, names)].sort().join(' ');
+
+function checked(name: string, declared: Declaration): ReadonlyMap<Seat, string> {
+  const fail = (problem: string): never => {
+    throw new Error(`${name}: ${problem}`);
+  };
+  const ticks = declared.ticks ?? {};
+  const members = new Set([...(declared.state ?? []), ...(declared.methods ?? [])]);
+  for (const [tick, { gives }] of Object.entries(ticks)) {
+    if (members.has(tick)) fail(`tick ${tick} is also a member`);
+    for (const given of gives)
+      if (!members.has(given) && !(given in ticks))
+        fail(`tick ${tick} gives ${given}, which is no member or tick`);
+  }
+  const granting = [
+    ...Object.entries(declared.variants).map(([variant, names]) => ({
+      by: `variant ${variant}`,
+      names,
+    })),
+    ...Object.entries(declared.seats).map(([seat, names]) => ({ by: `seat ${seat}`, names })),
+  ];
+  for (const { by, names } of granting)
+    for (const tick of names) if (!(tick in ticks)) fail(`${by} grants ${tick}, which is no tick`);
+  const byGrant = new Map<string, string>();
+  for (const [variant, names] of Object.entries(declared.variants)) {
+    const key = grantKey(ticks, names);
+    const same = byGrant.get(key);
+    if (same !== undefined) fail(`variants ${same} and ${variant} grant the same ticks`);
+    byGrant.set(key, variant);
+  }
+  return new Map(
+    Object.entries(declared.seats).map(([seat, names]) => [
+      seat as Seat,
+      byGrant.get(grantKey(ticks, names)) ?? fail(`seat ${seat} grants what no variant does`),
     ])
   );
+}
 
-function steps(name: string, variants: Variants, since: number, history: History) {
+function stepOf(
+  declared: Declaration,
+  seats: ReadonlyMap<Seat, string>,
+  later: ReadonlySet<string>
+): Step {
+  const ticks = declared.ticks ?? {};
+  const given = new Set(Object.values(ticks).flatMap((tick) => tick.gives));
+  const present = (member: string) => !later.has(member);
+  const state = (declared.state ?? []).filter(present);
+  const methods = (declared.methods ?? []).filter(present);
+  const plain = new Set([...state, ...methods].filter((member) => !given.has(member)));
+  const grants = new Map(
+    Object.entries(declared.variants).map(([variant, names]) => [
+      variant,
+      new Set([...grantOf(ticks, names)].filter(present)),
+    ])
+  );
+  const variants = Object.fromEntries(
+    [...grants].map(([variant, granted]) => {
+      const has = (member: string) => plain.has(member) || granted.has(member);
+      return [variant, { state: state.filter(has), methods: methods.filter(has) }];
+    })
+  );
+  return { variants, methods, plain, grants, seats };
+}
+
+function addedOf(name: string, declared: Declaration, since: number, history: History) {
   const added = Object.entries(history.added ?? {})
     .map(([version, members]) => [Number(version), members] as const)
     .sort(([one], [other]) => one - other);
-  const known = new Set(
-    Object.values(variants).flatMap((members) => [
-      ...(members.methods ?? []),
-      ...(members.state ?? []),
-    ])
-  );
+  const known = new Set([...(declared.state ?? []), ...(declared.methods ?? [])]);
   const seen = new Set<string>();
   added.forEach(([version, members], index) => {
     if (version !== since + index + 1)
       throw new Error(`${name}: added versions must follow v${since} one by one`);
     for (const member of members) {
       if (!known.has(member) || seen.has(member))
-        throw new Error(`${name} v${version}: ${member} is not a new member of a variant`);
+        throw new Error(`${name} v${version}: ${member} is not a new member`);
       seen.add(member);
     }
   });
   return { added, later: seen };
 }
 
-export function contract(name: string, variants: Variants, history: History = {}): Contract {
+export function contract(name: string, declared: Declaration, history: History = {}): Contract {
   const since = history.since ?? 1;
-  const { added, later } = steps(name, variants, since, history);
+  const seats = checked(name, declared);
+  const { added, later } = addedOf(name, declared, since, history);
   const pending = new Set(later);
-  const base = without(variants, pending);
+  const first = stepOf(declared, seats, pending);
   let made = remote(name, {
     version: since,
     params: {},
     hostAddress: () => Agent(),
     variants: Object.fromEntries(
-      Object.entries(base).map(([variant, members]) => [
+      Object.entries(first.variants).map(([variant, members]) => [
         variant,
         {
           state: Object.fromEntries((members.state ?? []).map((member) => [member, Value])),
@@ -132,26 +220,43 @@ export function contract(name: string, variants: Variants, history: History = {}
       ])
     ),
   } as never) as Contract;
-  shapes.set(made, base);
+  steps.set(made, first);
+  const whole = stepOf(declared, seats, new Set());
   const chain = [made];
   for (const [, members] of added) {
     made = evolved(made, (editor) => {
       for (const member of members)
-        for (const [variant, shape] of Object.entries(variants)) {
+        for (const [variant, shape] of Object.entries(whole.variants)) {
           if (shape.methods?.includes(member)) editor.addMethod(variant, member, Args, Value);
           if (shape.state?.includes(member)) editor.addState(variant, member, Value);
         }
       return editor;
     });
     for (const member of members) pending.delete(member);
-    shapes.set(made, without(variants, pending));
+    steps.set(made, stepOf(declared, seats, pending));
     chain.push(made);
   }
   histories.set(made, chain);
   return made;
 }
 
-export const variantsOf = (made: Contract): Variants | undefined => shapes.get(made);
+export const variantsOf = (made: Contract): Variants | undefined => steps.get(made)?.variants;
+
+const seatFor = (principal: AgentPrincipal): Seat =>
+  principal.kind === 'host' ? 'control' : principal.kind;
+
+export function admittedOf(made: Contract, principal: AgentPrincipal): Admitted | undefined {
+  const step = steps.get(made) as Step;
+  const variant = step.seats.get(seatFor(principal));
+  return variant === undefined
+    ? undefined
+    : { variant, granted: step.grants.get(variant) as ReadonlySet<string> };
+}
+
+export function methodsOf(made: Contract, granted: ReadonlySet<string>): readonly string[] {
+  const step = steps.get(made) as Step;
+  return step.methods.filter((member) => step.plain.has(member) || granted.has(member));
+}
 
 export const historyOf = (made: Contract): readonly Contract[] => histories.get(made) ?? [made];
 
@@ -260,7 +365,7 @@ export const bindAt = (handle: Remote, made: Contract): Remote => {
 };
 
 const membersOf = (made: Contract | undefined, variant: string | undefined): readonly string[] => {
-  const shape = made && variant !== undefined ? shapes.get(made)?.[variant] : undefined;
+  const shape = made && variant !== undefined ? variantsOf(made)?.[variant] : undefined;
   return [...(shape?.methods ?? []), ...(shape?.state ?? [])];
 };
 
@@ -271,7 +376,7 @@ const lacking = (handle: Remote, name: string): Error | undefined => {
   if (handle.refused) return handle.refused;
   const made = boundAt.get(handle);
   if (!made) return undefined;
-  const variants = Object.keys(shapes.get(made) ?? {});
+  const variants = Object.keys(variantsOf(made) ?? {});
   return variants.some((variant) => membersOf(made, variant).includes(name))
     ? undefined
     : otherService(serviceOf(made));
