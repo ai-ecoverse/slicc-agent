@@ -33,6 +33,7 @@ jobs:
         test/integration/main-guard.test.mjs
         test/integration/node-version.test.mjs
         test/integration/reach.test.mjs
+        test/integration/suites.test.mjs
         test/integration/verdict.test.mjs
       shards: 4
       timeout-minutes: 30

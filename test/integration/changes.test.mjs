@@ -8,6 +8,20 @@ after(() => chrome.close());
 
 const fakeGit = await readFile('test/integration/fixtures/changes/fake-git.sh', 'utf8');
 
+const WASM_GIT = 'node_modules/@ai-ecoverse/wasm-git/';
+const templates = await readdir(`${WASM_GIT}share/git-core/templates`, {
+  recursive: true,
+  withFileTypes: true,
+});
+const gitFiles = [
+  'package.json',
+  'bin/git',
+  'bin/git.wasm',
+  ...templates
+    .filter((entry) => entry.isFile())
+    .map((entry) => `${entry.parentPath.slice(WASM_GIT.length)}/${entry.name}`),
+];
+
 test('changes from git in the production worker: the empty state, a repo, accept and revert', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
@@ -115,20 +129,6 @@ test('changes from git in the production worker: the empty state, a repo, accept
   assert.equal(seen.restored, 'one\n');
   assert.equal(seen.answer, 'Done.');
 });
-
-const WASM_GIT = 'node_modules/@ai-ecoverse/wasm-git/';
-const templates = await readdir(`${WASM_GIT}share/git-core/templates`, {
-  recursive: true,
-  withFileTypes: true,
-});
-const gitFiles = [
-  'package.json',
-  'bin/git',
-  'bin/git.wasm',
-  ...templates
-    .filter((entry) => entry.isFile())
-    .map((entry) => `${entry.parentPath.slice(WASM_GIT.length)}/${entry.name}`),
-];
 
 test('changes with the real wasm-git: a local repo with a modified, an added and a deleted file, accept and revert', async (t) => {
   const page = await chrome.page(t);
