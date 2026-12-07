@@ -101,7 +101,7 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "@ai-ecoverse/pi-durable-extras": "1.0.0",
+    "@ai-ecoverse/pi-durable-extras": "1.1.0",
     "@aws-sdk/middleware-websocket": "^3.972.54",
     "@earendil-works/chord": "1.6.1",
     "@earendil-works/pi-ai": "1.6.1",
