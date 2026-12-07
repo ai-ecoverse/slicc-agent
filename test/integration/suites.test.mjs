@@ -16,6 +16,13 @@ const gate = (cwd) =>
     { cwd, encoding: 'utf8' }
   );
 
+const shared = (cwd) =>
+  spawnSync(
+    process.execPath,
+    [join(root, 'node_modules/@ai-ecoverse/slicc-shared-web/bin/slicc-lint-suites.mjs')],
+    { cwd, encoding: 'utf8' }
+  );
+
 const suites = (files) => {
   const dir = mkdtempSync(join(scratch, 'tree-'));
   mkdirSync(join(dir, 'test/integration'), { recursive: true });
@@ -25,16 +32,22 @@ const suites = (files) => {
   return dir;
 };
 
-test('lint:suites passes on every integration suite here: none awaits at the top level after its first test, so no root after() closes its browser before a later test, and none builds a WebRTC peer of its own', () => {
+test('slicc-lint-suites and lint:suites pass on every integration suite here: none awaits at the top level after its first test, so no root after() closes its browser before a later test, and none builds a WebRTC peer of its own', () => {
+  const awaits = shared(root);
+  assert.equal(awaits.status, 0, awaits.stdout + awaits.stderr);
+  assert.match(
+    awaits.stdout,
+    /^slicc-lint-suites: PASS \d+ suites register every test before a top-level await$/m
+  );
   const run = gate(root);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(
     run.stdout,
-    /^check-suites: PASS \d+ suites register every test before a top-level await and build every WebRTC peer through loopback\(\)$/m
+    /^check-suites: PASS \d+ suites build every WebRTC peer through loopback\(\)$/m
   );
 });
 
-test('lint:suites names the file and line of each top-level await after a suite first registers a test, and fails', () => {
+test('slicc-lint-suites names the file and line of each top-level await after a suite first registers a test, and fails, while lint:suites leaves awaits to it', () => {
   const cwd = suites({
     'late.test.mjs': [
       "import { after, test } from 'node:test';",
@@ -61,15 +74,21 @@ test('lint:suites names the file and line of each top-level await after a suite 
     ].join('\n'),
     'notes.md': 'await nothing',
   });
-  const run = gate(cwd);
+  const run = shared(cwd);
   assert.equal(run.status, 1, run.stdout + run.stderr);
-  assert.match(run.stdout, /^check-suites: FAIL 2 problems$/m);
-  const named = run.stderr.match(/^check-suites: \S+:\d+:/gm);
+  assert.match(run.stderr, /^slicc-lint-suites: FAIL 2 problems$/m);
+  const named = run.stderr.match(/^slicc-lint-suites: \S+:\d+:/gm);
   assert.deepEqual(named, [
-    'check-suites: test/integration/late.test.mjs:7:',
-    'check-suites: test/integration/late.test.mjs:9:',
+    'slicc-lint-suites: test/integration/late.test.mjs:7:',
+    'slicc-lint-suites: test/integration/late.test.mjs:9:',
   ]);
   assert.match(run.stderr, /after the first test \(line 4\)/);
+  const local = gate(cwd);
+  assert.equal(local.status, 0, local.stdout + local.stderr);
+  assert.match(
+    local.stdout,
+    /^check-suites: PASS 2 suites build every WebRTC peer through loopback\(\)$/m
+  );
 });
 
 test('lint:suites names the file and line of each WebRTC peer a suite builds itself, in a page function or at the top, and fails', () => {
