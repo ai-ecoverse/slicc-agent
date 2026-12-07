@@ -1539,6 +1539,10 @@ async function interruptedCall(t, how, change = {}) {
       setQuery(query);
       if (how === 'received') {
         await owner.release();
+        await until(
+          () => runs.some((seen) => seen.gone === tag),
+          'the kernel to see the worker gone'
+        );
         new BroadcastChannel('held-sudo-run').postMessage('go');
         await until(async () => (await tagged(tag)).length > 0, 'the kernel to take the call');
       }
