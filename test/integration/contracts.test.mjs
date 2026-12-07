@@ -329,3 +329,81 @@ test('lint:contracts passes with a note outside git and fails in CI without a ba
   const ref = lint(repo, { CI: 'true', GITHUB_BASE_REF: 'main' });
   assert.equal(ref.status, 0, ref.out);
 });
+
+const TICKED_SERVING = `export const historyOf = (made) => [made];
+export const declaredOf = (made) => made.declared;
+`;
+
+const ticked = (lock) =>
+  Object.entries(lock).map(([name, versions], index) => ({
+    name,
+    version: Math.max(...Object.keys(versions).map(Number)) + 1,
+    fingerprint: `${index}`.padStart(16, 'a'),
+    declared:
+      name === 'slicc.agent.control'
+        ? {
+            state: [],
+            methods: ['wait', 'send', 'abort'],
+            ticks: { drive: { gives: ['send', 'abort'] } },
+          }
+        : { state: ['value'], methods: [], ticks: {} },
+  }));
+
+test('a src that declares plain members and ticks without variants records each new history as members and ticks, and keeps every variant version below it as history', () => {
+  const dir = tree('ticked', { lock: actual, base: actual });
+  writeFileSync(join(dir, 'src/serving.ts'), TICKED_SERVING);
+  writeFileSync(
+    join(dir, 'src/services.ts'),
+    `export const CONTRACTS = ${JSON.stringify(ticked(JSON.parse(actual)))};\n`
+  );
+  const unwritten = lint(dir);
+  assert.notEqual(unwritten.status, 0, unwritten.out);
+  assert.match(
+    unwritten.out,
+    /slicc\.agent\.control v3 is not in contracts\.lock\.json: run node scripts\/check-contracts\.mjs --write/
+  );
+  const written = lint(dir, '--write');
+  assert.equal(written.status, 0, written.out);
+  const lock = lockOf(dir);
+  const was = JSON.parse(actual);
+  for (const [name, versions] of Object.entries(was))
+    for (const [version, entry] of Object.entries(versions))
+      assert.deepEqual(lock[name][version], entry, `${name} v${version}`);
+  assert.deepEqual(lock['slicc.agent.control']['3'], {
+    fingerprint: 'aaaaaaaaaaaaaaa0',
+    methods: ['abort', 'send', 'wait'],
+    ticks: { drive: ['abort', 'send'] },
+  });
+  assert.deepEqual(Object.keys(lock['slicc.agent.transcript']), ['1', '2']);
+  assert.deepEqual(lock['slicc.agent.transcript']['2'].state, ['value']);
+  const passed = lint(dir);
+  assert.equal(passed.status, 0, passed.out);
+  assert.match(passed.out, /^check-contracts: PASS 8 contracts$/m);
+  const text = readFileSync(join(dir, LOCK), 'utf8');
+  const biome = spawnSync(
+    join(root, 'node_modules/.bin/biome'),
+    ['format', `--stdin-file-path=${LOCK}`],
+    { cwd: root, input: text, encoding: 'utf8' }
+  );
+  assert.equal(biome.status, 0, biome.stderr);
+  assert.equal(biome.stdout, text, 'a lock with both shapes is formatted as biome formats it');
+  commit(dir, 'ticked');
+  const edited = lockOf(dir);
+  edited['slicc.agent.control']['3'].ticks.drive.push('wait');
+  edited['slicc.agent.control']['2'].variants.view.methods.push('send');
+  writeFileSync(join(dir, LOCK), JSON.stringify(edited));
+  const run = lint(dir);
+  assert.notEqual(run.status, 0, run.out);
+  assert.match(
+    run.out,
+    /slicc\.agent\.control v3 has other members in contracts\.lock\.json than on HEAD \(\+ticks\.drive\.wait\): a recorded version is never edited/
+  );
+  assert.match(
+    run.out,
+    /slicc\.agent\.control v3 has other members in contracts\.lock\.json than in src \(\+ticks\.drive\.wait\)/
+  );
+  assert.match(
+    run.out,
+    /slicc\.agent\.control v2 has other members in contracts\.lock\.json than on HEAD \(\+view\.methods\.send\)/
+  );
+});

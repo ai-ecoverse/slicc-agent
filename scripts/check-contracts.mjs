@@ -9,21 +9,41 @@ const WRITE = 'node scripts/check-contracts.mjs --write';
 
 const sorted = (list) => [...list].sort();
 
+const KINDS = ['methods', 'state'];
+
+const kindShapeOf = (members) =>
+  Object.fromEntries(
+    KINDS.filter((kind) => (members?.[kind] ?? []).length > 0).map((kind) => [
+      kind,
+      sorted(members[kind]),
+    ])
+  );
+
 const shapeOf = (variants) =>
   Object.fromEntries(
     Object.entries(variants ?? {})
       .sort(([one], [other]) => one.localeCompare(other))
-      .map(([variant, members]) => [
-        variant,
-        Object.fromEntries(
-          ['methods', 'state']
-            .filter((kind) => (members[kind] ?? []).length > 0)
-            .map((kind) => [kind, sorted(members[kind])])
-        ),
-      ])
+      .map(([variant, members]) => [variant, kindShapeOf(members)])
   );
 
-export function printsOf(contracts, historyOf, variantsOf) {
+const tickShapeOf = (declared) => {
+  const ticks = Object.entries(declared?.ticks ?? {})
+    .sort(([one], [other]) => one.localeCompare(other))
+    .map(([tick, { gives }]) => [tick, sorted(gives)]);
+  return {
+    ...kindShapeOf(declared),
+    ...(ticks.length > 0 ? { ticks: Object.fromEntries(ticks) } : {}),
+  };
+};
+
+const entryOf = (step, variantsOf, declaredOf) => {
+  const variants = variantsOf?.(step);
+  return variants
+    ? { fingerprint: step.fingerprint, variants: shapeOf(variants) }
+    : { fingerprint: step.fingerprint, ...tickShapeOf(declaredOf?.(step)) };
+};
+
+export function printsOf(contracts, historyOf, variantsOf, declaredOf) {
   return Object.fromEntries(
     contracts
       .map((made) => [
@@ -31,7 +51,7 @@ export function printsOf(contracts, historyOf, variantsOf) {
         Object.fromEntries(
           historyOf(made).map((step) => [
             String(step.version),
-            { fingerprint: step.fingerprint, variants: shapeOf(variantsOf(step)) },
+            entryOf(step, variantsOf, declaredOf),
           ])
         ),
       ])
@@ -41,12 +61,20 @@ export function printsOf(contracts, historyOf, variantsOf) {
 
 const numbers = (versions) => Object.keys(versions).map(Number);
 
-const membersOf = (entry) =>
-  Object.entries(entry?.variants ?? {}).flatMap(([variant, members]) =>
-    Object.entries(members ?? {}).flatMap(([kind, names]) =>
-      (Array.isArray(names) ? names : []).map((name) => `${variant}.${kind}.${name}`)
-    )
-  );
+const listed = (names, prefix) =>
+  (Array.isArray(names) ? names : []).map((name) => `${prefix}.${name}`);
+
+const kindsOf = (members, prefix) =>
+  Object.entries(members ?? {}).flatMap(([kind, names]) => listed(names, `${prefix}${kind}`));
+
+const membersOf = (entry) => [
+  ...Object.entries(entry?.variants ?? {}).flatMap(([variant, members]) =>
+    kindsOf(members, `${variant}.`)
+  ),
+  ...kindsOf(Object.fromEntries(KINDS.map((kind) => [kind, entry?.[kind]])), ''),
+  ...Object.keys(entry?.ticks ?? {}).map((tick) => `ticks.${tick}`),
+  ...kindsOf(entry?.ticks, 'ticks.'),
+];
 
 const changes = (was, now) => {
   const before = new Set(membersOf(was));
@@ -213,10 +241,10 @@ function recorded(root, env) {
 
 export async function run(root, write, env = process.env) {
   const { CONTRACTS } = await import(join(root, 'src/services.ts'));
-  const { historyOf, variantsOf } = await import(join(root, 'src/serving.ts'));
+  const { historyOf, variantsOf, declaredOf } = await import(join(root, 'src/serving.ts'));
   const path = join(root, LOCK);
   const lock = JSON.parse(readFileSync(path, 'utf8'));
-  const prints = printsOf(CONTRACTS, historyOf, variantsOf);
+  const prints = printsOf(CONTRACTS, historyOf, variantsOf, declaredOf);
   const base = recorded(root, env);
   const notes = base.note ? [base.note] : [];
   const edited = base.lock ? immutable(base.lock, lock, base.label) : [];
