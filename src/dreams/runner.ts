@@ -1,0 +1,226 @@
+import { type Dreams, dreamRequest } from '@ai-ecoverse/pi-durable-extras/dream';
+import type { Context } from '@earendil-works/chord/context';
+import {
+  type ConversationId,
+  defineTask,
+  type JsonObject,
+  type SubmissionId,
+  type Task,
+  type TaskId,
+  type TaskRuntime,
+  type Tx,
+} from '@earendil-works/pi-durable';
+import { textHash } from '../memory/origin.ts';
+import type { Host } from '../memory/prompt.ts';
+import { type Place, placeOf } from '../memory/store.ts';
+import type { DreamInput, Job } from './prompts.ts';
+import { linesSince, restoreBundle, stageBundle } from './stage.ts';
+import {
+  type DreamAttach,
+  DreamsDoc,
+  type DreamsState,
+  type Outcome,
+  offReason,
+  problemLick,
+  targetOf,
+} from './state.ts';
+
+export const DREAM_RUN = 'slicc.dream-run';
+
+export type RunState =
+  | { phase: 'prepare' }
+  | { phase: 'dream'; input: DreamInput; owner?: string; memory?: string }
+  | { phase: 'finish'; outcome: Outcome; input?: DreamInput; owner?: string; memory?: string };
+
+type Runtime = TaskRuntime<Job, RunState, Outcome, object>;
+
+export type RunnerDeps = {
+  ready: Promise<Host>;
+  attached(): DreamAttach | undefined;
+  dreaming: Pick<Dreams<DreamInput & JsonObject>, 'start' | 'state'>;
+};
+
+const background = (conversation: number) => ({
+  ownership: { kind: 'conversation' as const },
+  conversationId: conversation as ConversationId,
+  background: true,
+});
+
+type Next = (tx: Tx, doc: DreamsState) => Promise<void>;
+
+const ahead = (runtime: Runtime, checkpoint: RunState, context: Context) =>
+  runtime.commit(() => ({ status: 'running' as const, checkpoint }), context);
+
+const ending = (runtime: Runtime, outcome: Outcome, context: Context) =>
+  ahead(runtime, { phase: 'finish', outcome }, context);
+
+async function memoryText(host: Host, place: Place, context: Context): Promise<string> {
+  return (await host.files.read(place.file, context))?.text ?? '';
+}
+
+async function prepareKb(
+  deps: RunnerDeps,
+  runtime: Runtime,
+  staging: { job: Job; host: Host; place: Place; memory: string; hash: string },
+  context: Context
+) {
+  const { job, hash, memory } = staging;
+  const attached = deps.attached();
+  const off = offReason(attached?.kernel);
+  if (off)
+    return ending(
+      runtime,
+      { state: 'skipped', note: `knowledge-base dreams don't run: ${off}` },
+      context
+    );
+  const cursor = (await runtime.snapshot(DreamsDoc, context))?.cursors[targetOf(job)];
+  const from = cursor?.conversation === job.conversation ? cursor.tail : 0;
+  const lines = await linesSince(staging.host, job, from, context);
+  const same = cursor ? cursor.memory === hash : !memory.trim();
+  if (job.by === 'idle' && !lines.length && same)
+    return ending(runtime, { state: 'skipped', note: 'nothing new since its last dream' }, context);
+  const staged = await stageBundle(
+    attached?.kernel as NonNullable<DreamAttach['kernel']>,
+    { ...staging, from, lines },
+    context
+  ).catch((error: Error) => ({ problem: error.message }));
+  if ('problem' in staged) {
+    await attached?.licks
+      ?.deliver(problemLick(job, staged.problem), context)
+      .catch(() => undefined);
+    return ending(runtime, { state: 'failed', note: staged.problem }, context);
+  }
+  return ahead(
+    runtime,
+    { phase: 'dream', input: staged.input, owner: staged.owner, memory: hash },
+    context
+  );
+}
+
+async function prepare(deps: RunnerDeps, job: Job, runtime: Runtime, context: Context) {
+  const host = await deps.ready;
+  if (!host.agents.state().cones[job.cone])
+    return ending(runtime, { state: 'skipped', note: 'the cone is gone' }, context);
+  const place = placeOf(host.home, job.cone) as Place;
+  const memory = await memoryText(host, place, context);
+  const hash = await textHash(memory);
+  if (job.kind === 'kb')
+    return prepareKb(deps, runtime, { job, host, place, memory, hash }, context);
+  if (!memory.trim())
+    return ending(runtime, { state: 'skipped', note: 'its memory is empty' }, context);
+  const known = (await runtime.snapshot(DreamsDoc, context))?.memory[job.cone];
+  if (job.by === 'idle' && known === hash)
+    return ending(
+      runtime,
+      { state: 'skipped', note: 'its memory is unchanged since its last dream' },
+      context
+    );
+  return ahead(runtime, { phase: 'dream', input: { ...job } }, context);
+}
+
+async function dream(
+  deps: RunnerDeps,
+  checkpoint: Extract<RunState, { phase: 'dream' }>,
+  runtime: Runtime,
+  context: Context
+) {
+  const host = await deps.ready;
+  const { input } = checkpoint;
+  const started = await deps.dreaming.start(
+    host.harness,
+    { id: input.id, input: input as DreamInput & JsonObject },
+    context
+  );
+  const record = await host.harness.commit(
+    (tx) => tx.submissionByRequest(started.conversationId, dreamRequest(input.id)),
+    context
+  );
+  if (record)
+    await (await host.harness.submission(record.id as SubmissionId, context))?.wait(context);
+  const state = await deps.dreaming.state(host.harness, input.id, context);
+  const outcome: Outcome =
+    state.state === 'settled'
+      ? { state: state.status, note: state.note }
+      : { state: 'failed', note: `the dream is ${state.state}` };
+  return ahead(runtime, { ...checkpoint, phase: 'finish', outcome }, context);
+}
+
+async function finish(
+  deps: RunnerDeps,
+  task: { id: TaskId; input: Job; checkpoint: Extract<RunState, { phase: 'finish' }> },
+  runtime: Runtime,
+  next: Next,
+  context: Context
+) {
+  const host = await deps.ready;
+  const job = task.input;
+  const { outcome, input, owner, memory } = task.checkpoint;
+  await restoreBundle(deps.attached()?.kernel, input, owner);
+  const dreamt = job.kind === 'memory' && outcome.state === 'done';
+  const place = placeOf(host.home, job.cone) as Place;
+  const after = dreamt ? await textHash(await memoryText(host, place, context)) : '';
+  if (dreamt) await host.changed(context).catch(() => undefined);
+  return runtime.commit(async (tx) => {
+    const doc = await tx.doc(DreamsDoc);
+    if (doc.running?.task === Number(task.id)) doc.running = null;
+    doc.last[targetOf(job)] = { id: job.id, at: runtime.now(), ...outcome };
+    if (dreamt) doc.memory[job.cone] = after;
+    if (job.kind === 'kb' && outcome.state === 'done')
+      doc.cursors[targetOf(job)] = {
+        conversation: job.conversation,
+        tail: job.tail,
+        memory: memory as string,
+      };
+    await next(tx, doc);
+    return { status: 'terminal', outcome: { status: 'completed', result: outcome } };
+  }, context);
+}
+
+export function dreamRunner(deps: RunnerDeps) {
+  const next: Next = async (tx, doc) => {
+    if (doc.running) {
+      const known = await tx.task(doc.running.task as TaskId);
+      if (known && known.state.status !== 'terminal') return;
+      doc.running = null;
+    }
+    const job = doc.queue.shift();
+    if (!job) return;
+    const id = await tx.createTask(runner, job, background(job.conversation));
+    doc.running = { job, task: Number(id) };
+  };
+  const runner: Task<Job, RunState, Outcome, object> = defineTask<Job, RunState, Outcome>({
+    name: DREAM_RUN,
+    version: 1,
+    initial: () => ({ phase: 'prepare' }),
+    phases: {
+      prepare: (task, runtime, context) => prepare(deps, task.input, runtime, context),
+      dream: (task, runtime, context) => dream(deps, task.state.checkpoint, runtime, context),
+      finish: (task, runtime, context) =>
+        finish(
+          deps,
+          { id: task.id, input: task.input, checkpoint: task.state.checkpoint },
+          runtime,
+          next,
+          context
+        ),
+    },
+    abort: async (task, runtime, context) => {
+      const checkpoint = task.state.checkpoint;
+      if (checkpoint.phase !== 'prepare')
+        await restoreBundle(deps.attached()?.kernel, checkpoint.input, checkpoint.owner);
+      return runtime.commit(async (tx) => {
+        const doc = await tx.doc(DreamsDoc);
+        if (doc.running?.task === Number(task.id)) doc.running = null;
+        doc.last[targetOf(task.input)] = {
+          id: task.input.id,
+          at: runtime.now(),
+          state: 'aborted',
+          note: null,
+        };
+        await next(tx, doc);
+        return { status: 'terminal', outcome: { status: 'aborted' } };
+      }, context);
+    },
+  });
+  return { runner, next };
+}

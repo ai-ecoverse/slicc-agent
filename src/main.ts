@@ -36,6 +36,7 @@ import {
 } from './codemode/index.ts';
 import { codexFetch } from './codex.ts';
 import { COPILOT, COPILOT_BASES, copilotFetch } from './copilot.ts';
+import { dreamKernel } from './dreams/kernel.ts';
 import { type PiExtensions, setupPiExtensions } from './extensions/index.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
@@ -569,6 +570,16 @@ function attachSprinkles(
   );
 }
 
+function dreamsOf(
+  client: KernelClient,
+  home: SliccKernelEnv,
+  users: UserClients | undefined,
+  people: AgentUsers | undefined,
+  licks: Licks
+) {
+  return { kernel: dreamKernel({ mode: modeOf(client), root: home, pool: users, people }), licks };
+}
+
 const NO_EXTENSIONS: PiExtensions = {
   activate: async () => undefined,
   attach: async () => undefined,
@@ -610,7 +621,6 @@ export async function start(
   options: AgentWorkerOptions,
   vault: Vault
 ): Promise<AgentHost> {
-  const worker = options as WorkerStartOptions;
   const serverId = crypto.randomUUID();
   const { client, users, home, at, wiped, stored } = await attached(ports, options, serverId);
   const ready = await prepare(scope, { client, home, vault, stored }, options);
@@ -621,7 +631,7 @@ export async function start(
   const chosen = await codemodeTools(client, options, native, mcp.codemode, at.agentDir);
   const codemode = chosen.tools;
   const intents = await installCoding(registry, coding, codemode, chosen, client, at.agentDir);
-  const lease = bootLease(scope, (await ports).lease, worker.holdLease, registry);
+  const lease = bootLease(scope, (await ports).lease, options, registry);
   const licks = setupLicks(registry, transport);
   licks.licks.triage(lickTriage(models));
   const scoops = setupScoops(registry, licks.licks, [...coding, ...codemode, ...memory.tools]);
@@ -639,7 +649,7 @@ export async function start(
     identify: identity(() => opened?.agents, model),
     scrub: vault,
     spawn: shellGrants(names),
-    ...(people ? { route: people.route } : {}),
+    route: memory.route(people),
     ...(modeOf(client) === 'off' ? {} : { tagOf: runTag(() => opened?.harness) }),
   });
   const agent = await openUnfrozen(options, scoops, ready, { model, env: environment });
@@ -702,6 +712,7 @@ export async function start(
       reloadMs: RELOAD_MS,
       roles: async (using) => roles?.roles(using),
       floor: vault.state,
+      dreams: dreamsOf(client, home, users, people, licks.licks),
     },
     BACKGROUND_CONTEXT
   );
@@ -796,10 +807,10 @@ async function installCoding(
 function bootLease(
   scope: AgentWorkerScope,
   leasePort: MessagePort | undefined,
-  holdLease: WorkerStartOptions['holdLease'],
+  options: AgentWorkerOptions,
   registry: { install(extension: unknown): void }
 ) {
-  const lease = createWorkerLease(leasePort, scope, holdLease);
+  const lease = createWorkerLease(leasePort, scope, (options as WorkerStartOptions).holdLease);
   installWorkerLease(registry, lease);
   return lease;
 }

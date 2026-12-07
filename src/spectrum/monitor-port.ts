@@ -90,6 +90,8 @@ const KINDS: Record<string, string> = {
   'slicc.memory-extract': 'memory extraction',
   'slicc.memory-idle': 'memory idle watch',
   'slicc.compact-idle': 'compaction idle watch',
+  'slicc.dream-idle': 'dream idle watch',
+  'slicc.dream-run': 'dream',
   'slicc.title-idle': 'title idle watch',
   'slicc.sudo-run': 'sudo run now',
 };
