@@ -5,14 +5,16 @@ import {
   type Registry,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
+import { coneCompaction } from '../compaction.ts';
 import {
   compactionHook,
   extractTask,
   idleTask,
-  idleWatch,
   retryOwed,
   scheduler,
   settingsReader,
+  settingsText,
+  watchCones,
 } from './extract.ts';
 import { contextSection, type Host, memorySection, memoryWriteTool } from './prompt.ts';
 import { attachMemory, type MemoryAttach, type MemoryRuntime } from './runtime.ts';
@@ -38,14 +40,16 @@ export function setupMemory(registry: Registry): MemorySetup {
   const task = extractTask(ready, settings);
   const schedule = scheduler(ready, task, settings);
   const idle = idleTask(ready, schedule, settings);
+  const compaction = coneCompaction(ready, settingsText(ready));
   const extension = defineExtension({
     name: 'slicc-memory',
     sections: [contextSection(ready), memorySection(ready)],
     tools: [tool],
-    tasks: [task, idle],
+    tasks: [task, idle.task],
     hooks: [compactionHook(schedule)],
   });
   registry.install(extension);
+  registry.install(compaction.extension);
   return {
     extension,
     tools: [tool],
@@ -53,7 +57,7 @@ export function setupMemory(registry: Registry): MemorySetup {
     async attach(options, context) {
       const runtime = await attachMemory(options, connect, context);
       const host = await ready;
-      const stop = idleWatch(host, idle, context);
+      const stop = watchCones(host, [idle, compaction], context);
       void retryOwed(host, schedule, context).catch(() => undefined);
       return {
         ...runtime,

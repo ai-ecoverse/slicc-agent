@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { launch, staged } from './chrome.mjs';
 
@@ -468,4 +469,93 @@ test('memory: a turn that ends while the idle watch sleeps is extracted one idle
   assert.match(seen.answer, /The user likes teal/);
   assert.equal(seen.sent, 0);
   assert.equal(seen.early, false);
+});
+
+test('memory: a memory idle watch an earlier slicc-agent left sleeping resumes under this one, extracts the turn and gets no second watch', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const fixture = readFileSync(
+    new URL('./fixtures/memory-idle-session.sqlite.gz', import.meta.url)
+  ).toString('base64');
+  const seen = await staged(
+    page,
+    'the stored idle watch',
+    async (bytes64) => {
+      const directory = '/.slicc/legacy-idle';
+      await window.write(
+        '/home/.pi/agent/settings.json',
+        JSON.stringify({ memory: { idleMinutes: 30, extractModel: 'faux/faux-1' } })
+      );
+      const { bootKernel } = await import('/kernel.js');
+      await import('/dist-test/page.js');
+      stage('import the fixture');
+      const imported = await new Promise((resolve) => {
+        const worker = new Worker(
+          `/dist-test/upgrade-worker.js?mode=import&directory=${directory}`,
+          { type: 'module' }
+        );
+        worker.onmessage = ({ data }) => {
+          worker.terminate();
+          resolve(data);
+        };
+        worker.postMessage({ fixture: Uint8Array.from(atob(bytes64), (c) => c.charCodeAt(0)) });
+      });
+      if (imported.error) return imported;
+      const kernel = await bootKernel();
+      const extracted = JSON.stringify([
+        { section: 'Preferences', title: 'Colour', body: 'The user likes teal.', tag: 'user' },
+      ]);
+      const params = new URLSearchParams([
+        ['persist', directory],
+        ['answer', extracted],
+        ['answer', extracted],
+        ['answer', extracted],
+      ]);
+      const owner = await startTracked({
+        worker: () => new Worker(`/dist-test/clock-main-worker.js?${params}`, { type: 'module' }),
+        kernel: { connect: () => kernel.connect() },
+      });
+      const connection = await owner.connect();
+      const model = createAgentModel(connection, { storage: localStorage });
+      const off = model.monitor.on('snapshot', () => {});
+      const sources = [connection.monitor, heard(model.monitor, 'snapshot')];
+      const asleep = (after) =>
+        when(
+          sources,
+          () => {
+            const rows = (connection.monitor.value?.tasks ?? []).filter(
+              (row) => row.kind === 'slicc.memory-idle'
+            );
+            return rows.length &&
+              rows.every((row) => row.status === 'sleeping' && row.until > after)
+              ? rows
+              : undefined;
+          },
+          `the idle watch asleep past ${after}`
+        );
+      const stored = await asleep(0);
+      stage('the extracted memory');
+      new BroadcastChannel('slicc-test-clock').postMessage({ now: Date.now() + 31 * 60_000 });
+      await when(
+        [changed, every(100)],
+        () => model.memory.list().some((item) => item.title.toLowerCase() === 'colour'),
+        'the extracted entry'
+      );
+      const watches = await asleep(Date.now() + 31 * 60_000);
+      const entry = model.memory.list().find((item) => item.title.toLowerCase() === 'colour');
+      off();
+      await owner.release();
+      return {
+        stored: stored.map((row) => [row.id, row.agentId]),
+        watches: watches.map((row) => [row.id, row.agentId]),
+        body: entry.body,
+      };
+    },
+    fixture
+  );
+  assert.equal(seen.error, undefined, seen.error);
+  assert.deepEqual(seen.stored, [['17', 'cone']]);
+  assert.deepEqual(seen.watches, [['17', 'cone']]);
+  assert.equal(seen.body, 'The user likes teal.');
 });
