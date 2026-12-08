@@ -82,7 +82,7 @@
     "@ai-ecoverse/slicc-jsh": "0.64.18",
     "@ai-ecoverse/slicc-kernel": "1.204.0",
     "@ai-ecoverse/slicc-scrub": "1.1.1",
-    "@ai-ecoverse/slicc-shared-web": "3.9.1",
+    "@ai-ecoverse/slicc-shared-web": "3.9.3",
     "@ai-ecoverse/slicc-spectrum": "2.26.0",
     "@ai-ecoverse/slicc-vault": "1.30.12",
     "@ai-ecoverse/wasi-fnox": "1.50.0-1",
