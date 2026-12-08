@@ -143,6 +143,20 @@ export function grantScript(bundle: Bundle, root: string): string {
   return `chgrp -hR -- ${quote(bundle.user)} ${quote(root)} && chmod -R g+rwX -- ${quote(root)}`;
 }
 
+export function coneProblem(root: string, owner: string, cone: string): string | null {
+  if (!root.startsWith(`/home/${cone}/`))
+    return `${root} is outside cone ${cone}'s home: a bundle elsewhere must be one the owner lists in dream.bundles`;
+  if (owner !== cone) return `${root} belongs to ${owner}, not to cone ${cone}`;
+  return null;
+}
+
+export function coneGrantScripts(bundle: Bundle, root: string, cone: string) {
+  return {
+    root: `chown -hR --from=${quote(cone)} -- ${quote(`:${bundle.user}`)} ${quote(root)}`,
+    cone: `chmod -R g+rwX -- ${quote(root)} 2>/dev/null; exit 0`,
+  };
+}
+
 export function restoreScript(bundle: Bundle, root: string, owner: string): string {
   return `crontab -r -u ${quote(bundle.user)} 2>/dev/null; rm -rf -- ${quote(`${bundle.home}/${SOURCES}`)}; chown -hR --from=${quote(bundle.user)} -- ${quote(owner)} ${quote(root)}`;
 }

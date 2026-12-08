@@ -290,3 +290,107 @@ test("dreams: without users: 'enforce' a cone with a knowledge base is told once
   assert.doesNotMatch(seen.listed, /\tkb /);
   assert.match(seen.listed, /^(done|skipped)\tcone\tmemory\t/m);
 });
+
+const WIKI = '#!/bin/bash\n[ "$*" = "config get root" ] && cat "$HOME/.config/wiki/root"\n';
+
+const OWN_DREAM = [
+  'id -un > who.txt',
+  'cat mine.md > copy.md',
+  'echo more >> roots.md; echo $? > status.txt',
+].join('; ');
+
+test("dreams: a root the cone names in its wiki config is refused unless it is the cone's own folder in its home, and then only what the cone owns is granted", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const settings = JSON.stringify({ ...QUIET, dream: { idleMinutes: 0, memory: false } });
+  const prepare = [
+    'mkdir -p /etc/slicc/agent /srv/secret /usr/local/bin',
+    `printf '%s' '${settings}' > /etc/slicc/agent/settings.json`,
+    `printf '%s' '${WIKI}' > /usr/local/bin/wiki && chmod 755 /usr/local/bin/wiki`,
+    'echo topsecret > /srv/secret/s.txt && chmod 600 /srv/secret/s.txt && chmod 700 /srv/secret',
+  ].join(' && ');
+  const steps = [
+    { answer: 'Noted the first.' },
+    { answer: 'Noted the second.' },
+    tool('bash', { command: OWN_DREAM }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the cone-chosen roots',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      const point = (root) =>
+        window.sh(`mkdir -p ~/.config/wiki && echo ${root} > ~/.config/wiki/root`, 'cone');
+      const answered = (text) =>
+        when(
+          [changed, every(200)],
+          () =>
+            window.agent
+              .messages()
+              .some(
+                (message) => message.role === 'assistant' && JSON.stringify(message).includes(text)
+              ),
+          text
+        );
+      const out = async (command, user) => (await window.sh(command, user)).stdout;
+      await point('/srv/secret');
+      const outside = await window.sh('memory dream', 'cone');
+      await window.dreamt('^failed\tcone\tkb /srv/secret\t');
+      await answered('Noted the first.');
+      await window.sh('mkdir -p /home/cone/theirs');
+      await point('/home/cone/theirs');
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^failed\tcone\tkb /home/cone/theirs\t');
+      await answered('Noted the second.');
+      const refused = await window.dreams();
+      const licks = window.licks();
+      const secret = await out(
+        'stat -c "%U %G %a" /srv/secret /srv/secret/s.txt /home/cone/theirs'
+      );
+      const users = await window.sh('ls -d /home/dream-*');
+      await window.sh('mkdir -p ~/kb && echo mine > ~/kb/mine.md', 'cone');
+      await window.sh('echo root > /home/cone/kb/roots.md');
+      await point('/home/cone/kb');
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+      const files = {};
+      for (const name of ['who.txt', 'copy.md', 'status.txt'])
+        files[name] = await out(`cat /home/cone/kb/${name}`);
+      const modes = await out(
+        'stat -c "%n %U %G %a" /home/cone/kb/mine.md /home/cone/kb/roots.md /home/cone/kb/copy.md'
+      );
+      await window.owner.release();
+      return { outside: outside.status, refused, licks, secret, users: users.status, files, modes };
+    },
+    { steps, prepare }
+  );
+  assert.equal(seen.outside, 0);
+  assert.match(
+    seen.refused,
+    /^failed\tcone\tkb \/srv\/secret\t\S+\t\/srv\/secret is outside cone cone's home: a bundle elsewhere must be one the owner lists in dream\.bundles$/m
+  );
+  assert.match(
+    seen.refused,
+    /^failed\tcone\tkb \/home\/cone\/theirs\t\S+\t\/home\/cone\/theirs belongs to root, not to cone cone$/m
+  );
+  assert.deepEqual(seen.licks, [
+    "A knowledge-base dream can't run: /srv/secret",
+    "A knowledge-base dream can't run: /home/cone/theirs",
+  ]);
+  assert.equal(seen.secret, 'root root 700\nroot root 600\nroot root 755\n');
+  assert.notEqual(seen.users, 0);
+  assert.match(seen.files['who.txt'], /^dream-[0-9a-f]{10}\n$/);
+  assert.equal(seen.files['copy.md'], 'mine\n');
+  assert.equal(seen.files['status.txt'], '1\n');
+  const [mine, roots, copy] = seen.modes.trim().split('\n');
+  assert.match(mine, /^\/home\/cone\/kb\/mine\.md cone dream-[0-9a-f]{10} 660$/);
+  assert.equal(roots, '/home/cone/kb/roots.md root root 644');
+  assert.match(copy, /^\/home\/cone\/kb\/copy\.md cone dream-[0-9a-f]{10} 6[0-7]{2}$/);
+});

@@ -6,12 +6,17 @@ import { MemoryOriginDoc } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import type { Place } from '../memory/store.ts';
 import {
+  type Bundle,
   bundleOf,
+  coneGrantScripts,
+  coneProblem,
   type DreamKernel,
   grantScript,
+  type Ran,
   reach,
   restoreScript,
   run,
+  type Shell,
   SOURCES,
 } from './kernel.ts';
 import type { DreamInput, Job } from './prompts.ts';
@@ -51,6 +56,19 @@ async function sourcesOf(staging: Staging, context: Context): Promise<string[]> 
   return cleaned([await originsMarked(memory, place.scope, origins), transcriptOf(lines)]);
 }
 
+async function grant(
+  kernel: DreamKernel,
+  shell: Shell,
+  target: { bundle: Bundle; root: string; job: Job },
+  context: Context
+): Promise<Ran> {
+  const { bundle, root, job } = target;
+  if (job.chosen === 'owner') return run(kernel.root, grantScript(bundle, root), context);
+  const scripts = coneGrantScripts(bundle, root, job.cone);
+  const grouped = await run(kernel.root, scripts.root, context);
+  return grouped.code === 0 ? run(shell, scripts.cone, context) : grouped;
+}
+
 export async function stageBundle(
   kernel: DreamKernel,
   staging: Staging,
@@ -58,10 +76,15 @@ export async function stageBundle(
 ): Promise<Staged> {
   const { job } = staging;
   const bundle = await bundleOf(job.root as string);
-  const reached = await reach(kernel.root, bundle.root, context);
+  const owned = job.chosen === 'owner';
+  const shell = owned ? kernel.root : await kernel.coneEnv(job.cone);
+  if (!shell) return { problem: `cone ${job.name}'s environment can't be resolved` };
+  const reached = await reach(shell, bundle.root, context);
   if ('problem' in reached) return reached;
+  const theirs = owned ? null : coneProblem(reached.root, reached.owner, job.cone);
+  if (theirs) return { problem: theirs };
   const env = await kernel.user(bundle, reached.groups);
-  const granted = await run(kernel.root, grantScript(bundle, reached.root), context);
+  const granted = await grant(kernel, shell, { bundle, root: reached.root, job }, context);
   if (granted.code !== 0)
     return { problem: `the dream's user couldn't be given ${reached.root}: ${granted.err.trim()}` };
   const [marked = '', turns = ''] = await sourcesOf(staging, context);

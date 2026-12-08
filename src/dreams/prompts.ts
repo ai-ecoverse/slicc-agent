@@ -16,6 +16,7 @@ export type Job = {
   tail: number;
   idleMinutes: number;
   root?: string;
+  chosen?: 'owner' | 'cone';
   model?: ModelRef;
   thinkingLevel?: string;
 };

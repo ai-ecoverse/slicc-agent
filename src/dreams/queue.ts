@@ -24,16 +24,18 @@ export type QueueDeps = {
 
 type Wanted = Omit<Job, 'id'>;
 
+type Roots = { roots: string[]; chosen: 'owner' | 'cone' };
+
 async function bundlesOf(
   deps: QueueDeps,
   cone: string,
   listed: string[] | null,
   context: Context
-): Promise<string[]> {
-  if (listed) return listed;
+): Promise<Roots> {
+  if (listed) return { roots: listed, chosen: 'owner' };
   const env = await deps.attached()?.kernel?.coneEnv(cone);
   const root = bundleRoot(await wikiRoot(env, context));
-  return root ? [root] : [];
+  return { roots: root ? [root] : [], chosen: 'cone' };
 }
 
 async function placed(doc: DreamsState, wanted: readonly Wanted[]): Promise<Job[]> {
@@ -56,13 +58,14 @@ type Plan = {
   by: Job['by'];
   chosen: DreamSettings;
   roots: string[];
+  from: Roots['chosen'];
   off: string | null;
   model?: ModelRef;
   thinking?: string;
 };
 
 function wantedOf(plan: Plan, tail: number): Wanted[] {
-  const { cone, record, by, chosen, roots, off, model, thinking } = plan;
+  const { cone, record, by, chosen, roots, from, off, model, thinking } = plan;
   const base = {
     cone,
     name: record.name,
@@ -76,7 +79,7 @@ function wantedOf(plan: Plan, tail: number): Wanted[] {
   };
   return [
     ...(chosen.memory ? [{ ...base, kind: 'memory' as const }] : []),
-    ...(off ? [] : roots.map((root) => ({ ...base, kind: 'kb' as const, root }))),
+    ...(off ? [] : roots.map((root) => ({ ...base, kind: 'kb' as const, root, chosen: from }))),
   ];
 }
 
@@ -86,7 +89,7 @@ export function enqueuer(deps: QueueDeps) {
     const record = host.agents.state().cones[cone];
     if (!record) return { cone, jobs: [], off: null };
     const chosen = await deps.settings(context);
-    const roots = await bundlesOf(deps, cone, chosen.bundles, context);
+    const { roots, chosen: from } = await bundlesOf(deps, cone, chosen.bundles, context);
     const off = roots.length ? offReason(deps.attached()?.kernel) : null;
     const conversation = record.conversation as ConversationId;
     const stored = await host.harness.snapshot(AgentDoc, conversation, context);
@@ -98,6 +101,7 @@ export function enqueuer(deps: QueueDeps) {
       by,
       chosen,
       roots,
+      from,
       off,
       ...(model ? { model } : {}),
       ...(thinking ? { thinking } : {}),
