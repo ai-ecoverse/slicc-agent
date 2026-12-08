@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { after, test } from 'node:test';
 import { launch, staged } from './chrome.mjs';
 
@@ -410,6 +411,7 @@ const ATTEMPTS = [
   'cat /home/cone/private.md',
   'id -un > who.txt; cat /home/cone/private.md > copy.md',
   'find . -name x',
+  'cat < /dev/tcp/example.com/80',
 ];
 
 test('dreams: a knowledge-base dream runs only the allowed commands, reads as the cone and writes as its own user, and dream.allow changes the list', async (t) => {
@@ -422,14 +424,21 @@ test('dreams: a knowledge-base dream runs only the allowed commands, reads as th
       idleMinutes: 0,
       memory: false,
       bundles: ['/home/cone/kb'],
-      allow: { commands: ['id', '-find'] },
+      allow: { tools: ['-edit'], commands: ['id', '-find'] },
     },
   });
   const prepare = [
     'mkdir -p /etc/slicc/agent',
     `printf '%s' '${settings}' > /etc/slicc/agent/settings.json`,
   ].join(' && ');
-  const steps = [...ATTEMPTS.map((command) => tool('bash', { command })), { answer: 'Filed.' }];
+  const key = createHash('sha256').update('/home/cone/kb').digest('hex').slice(0, 10);
+  const steps = [
+    ...ATTEMPTS.map((command) => tool('bash', { command })),
+    tool('read', { path: '/home/cone/private.md' }),
+    tool('read', { path: `/home/dream-${key}/sources/transcript.md` }),
+    tool('edit', { path: 'a.md', edits: [{ oldText: 'x', newText: 'y' }] }),
+    { answer: 'Filed.' },
+  ];
   const seen = await staged(
     page,
     'the allow-list',
@@ -465,7 +474,7 @@ test('dreams: a knowledge-base dream runs only the allowed commands, reads as th
     },
     { steps, prepare }
   );
-  const [curl, pipe, redirect, read, write, find] = seen.results;
+  const [curl, pipe, redirect, read, write, find, socket, coneRead, ownRead, edit] = seen.results;
   assert.match(curl, /Refused: curl isn't allowed in a dream\./);
   assert.match(pipe, /Refused: sh never runs in a dream\./);
   assert.match(
@@ -475,6 +484,13 @@ test('dreams: a knowledge-base dream runs only the allowed commands, reads as th
   assert.match(read, /private teal/);
   assert.match(write, /Permission denied/);
   assert.match(find, /Refused: find isn't allowed in a dream\./);
+  assert.match(
+    socket,
+    /Refused: a redirect to \/dev\/tcp\/example\.com\/80 is refused in a dream\./
+  );
+  assert.match(coneRead, /private teal/);
+  assert.match(ownRead, /\(no turns\)/);
+  assert.match(edit, /Tool edit is not available/);
   assert.match(seen.files.who, /^dream-[0-9a-f]{10}\n$/);
   assert.equal(seen.files.copy, '');
   assert.equal(seen.files.owners, 'cone\ncone\n');

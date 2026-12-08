@@ -172,6 +172,8 @@ const OUTPUTS = new Set(['>', '>>', '>|', '&>', '&>>', '<>']);
 
 const DUPLICATES = new Set(['<&', '>&']);
 
+const NULL = '/dev/null';
+
 function words(entry: string): string[] {
   return entry.split(/\s+/).filter(Boolean);
 }
@@ -260,9 +262,10 @@ function writeArgs(name: string, args: readonly Shape[], place: Place): string |
       continue;
     }
     const option = !ended && arg.value.startsWith('-') && arg.value !== '-';
-    if (option && arg.value.startsWith('--') && !flags.long.includes(arg.value))
+    const long = option && arg.value.startsWith('--');
+    if (long && !flags.long.includes(arg.value))
       return `${name} ${arg.value} is refused in a dream`;
-    if (option && ![...arg.value.slice(1)].every((flag) => flags.short.includes(flag)))
+    if (option && !long && ![...arg.value.slice(1)].every((flag) => flags.short.includes(flag)))
       return `${name} ${arg.value} is refused in a dream`;
     if (!option && outside(arg, place))
       return `${name} writes only inside ${place.root} in a dream, not ${arg.value}`;
@@ -280,9 +283,12 @@ function redirects(list: readonly Redirection[], place: Place): { refused: strin
     if (redirect.type !== 'Redirect' || !redirect.target) continue;
     const target = shape(redirect.target);
     if (DUPLICATES.has(redirect.operator) && /^(\d+|-)$/.test(target.value)) continue;
+    const path = resolved(target.value, place.root, place.home);
+    if (path !== NULL && within(path, '/dev'))
+      return { refused: `a redirect to ${target.value} is refused in a dream` };
     const output = OUTPUTS.has(redirect.operator) || DUPLICATES.has(redirect.operator);
     if (!output) dream ||= sourced([target], place);
-    if (!output || target.value === '/dev/null') continue;
+    if (!output || path === NULL) continue;
     if (outside(target, place))
       return {
         refused: `a redirect writes only inside ${place.root} in a dream, not ${target.value}`,
