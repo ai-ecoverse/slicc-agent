@@ -1,0 +1,177 @@
+import { dreams } from '@ai-ecoverse/pi-durable-extras/dream';
+import { type IdleWatcher, idleWatch } from '@ai-ecoverse/pi-durable-extras/idle';
+import type { Context } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
+import type {
+  AgentChange,
+  ConversationId,
+  DocumentReader,
+  Harness,
+  JsonObject,
+  ToolRegistration,
+} from '@earendil-works/pi-durable';
+import { CodingTools } from '@earendil-works/pi-durable/tools';
+import { type AgentsState, ranked } from '../agents.ts';
+import type { EnvRoute, EnvTargetLike } from '../kernel/env.ts';
+import type { Host } from '../memory/prompt.ts';
+import { whoIs } from '../memory/prompt.ts';
+import { USAGE } from '../memory/runtime.ts';
+import { dreamPin } from './pin.ts';
+import { type DreamInput, type DreamKind, promptOf } from './prompts.ts';
+import { enqueuer } from './queue.ts';
+import { dreamRunner } from './runner.ts';
+import { DEFAULT_DREAM_IDLE_MINUTES, dreamSettings } from './settings.ts';
+import {
+  CONE_CALLER,
+  type DreamAttach,
+  DreamsDoc,
+  listed,
+  offReason,
+  queuedText,
+} from './state.ts';
+
+export const DREAM = 'slicc.dream';
+export const DREAM_IDLE = 'slicc.dream-idle';
+export const MEMORY_TURNS = 40;
+export const KB_TURNS = 150;
+export const CODING = ['bash', 'read', 'write', 'edit'];
+
+export type DreamOf = { cone: string; kind: DreamKind };
+
+type Input = DreamInput & JsonObject;
+
+export function dreamAgent(
+  input: DreamInput,
+  tools: { memory: ToolRegistration; coding: readonly ToolRegistration[] }
+): AgentChange {
+  const kb = input.kind === 'kb';
+  return {
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel as ModelThinkingLevel } : {}),
+    tools: kb ? tools.coding : [tools.memory],
+    maxTurns: kb ? KB_TURNS : MEMORY_TURNS,
+    ...(kb && input.real ? { cwd: input.real } : {}),
+  };
+}
+
+export function idleCone(
+  state: Readonly<AgentsState>,
+  conversationId: number,
+  minutes: number
+): string | undefined {
+  const who = whoIs(state, conversationId);
+  return who.kind === 'cone' && minutes > 0 ? who.id : undefined;
+}
+
+export function coneOf(host: Pick<Host, 'agents'>, caller: string | null): string {
+  if (caller?.startsWith(CONE_CALLER)) return caller.slice(CONE_CALLER.length);
+  return (
+    (caller ? host.agents.state().scoops[caller]?.cone : undefined) ?? host.agents.activeCone()
+  );
+}
+
+export function setupDreams(
+  ready: Promise<Host>,
+  text: (context: Context) => Promise<string | undefined>,
+  memory: ToolRegistration
+) {
+  let attached: DreamAttach | undefined;
+  const { promise: bound, resolve: attach } = Promise.withResolvers<DreamAttach>();
+  let known: DocumentReader | undefined;
+  void ready.then((host) => {
+    known = host.harness;
+  });
+  const settings = async (context: Context) => dreamSettings(await text(context));
+  const coding = (CodingTools.tools as readonly ToolRegistration[]).filter((tool) =>
+    CODING.includes(tool.name)
+  );
+  const dreaming = dreams<Input>({
+    name: DREAM,
+    prompt: ({ input }) => promptOf(input),
+    pin: (call, dream) => dreamPin(call, dream.input),
+    agent: ({ input }) => dreamAgent(input, { memory, coding }),
+  });
+  const { runner, next } = dreamRunner({ ready, attached: () => attached, dreaming });
+  const enqueue = enqueuer({ ready, attached: () => attached, settings, next });
+
+  const idle: IdleWatcher = idleWatch({
+    name: DREAM_IDLE,
+    async idleMs({ conversationId }, context) {
+      const host = await ready;
+      if (whoIs(host.agents.state(), conversationId).kind !== 'cone') return undefined;
+      const { idleMinutes } = await settings(context);
+      return (idleMinutes > 0 ? idleMinutes : DEFAULT_DREAM_IDLE_MINUTES) * 60_000;
+    },
+    async onIdle({ conversationId, first }, context) {
+      const host = await ready;
+      const minutes = (await settings(context)).idleMinutes;
+      const cone = first ? idleCone(host.agents.state(), conversationId, minutes) : undefined;
+      if (cone) await enqueue(cone, 'idle', context);
+    },
+  });
+
+  const dreamOf = async (
+    conversationId: number,
+    context: Context
+  ): Promise<DreamOf | undefined> => {
+    const host = await ready;
+    const found = await dreaming.of(host.harness, conversationId as ConversationId, context);
+    return found ? { cone: found.input.cone, kind: found.input.kind } : undefined;
+  };
+
+  const route =
+    (fallback: (target: EnvTargetLike) => Promise<EnvRoute | undefined>) =>
+    async (target: EnvTargetLike): Promise<EnvRoute | undefined> => {
+      const reader = (target.read as DocumentReader | undefined) ?? known;
+      const found =
+        reader && target.conversationId !== undefined
+          ? await dreaming.of(
+              reader as Harness,
+              target.conversationId as ConversationId,
+              BACKGROUND_CONTEXT
+            )
+          : undefined;
+      if (found?.input.kind !== 'kb') return fallback(target);
+      const kernel = (await bound).kernel;
+      if (!found.input.bundle || !kernel || offReason(kernel))
+        throw new Error(
+          "A knowledge-base dream runs only as its own kernel user, which this SLICC can't give it."
+        );
+      return kernel.route(found.input.bundle);
+    };
+
+  const command = async (
+    argv: readonly string[],
+    caller: string | null,
+    context: Context
+  ): Promise<{ code: number; out: string }> => {
+    const host = await ready;
+    if (argv[0] === 'dreams')
+      return { code: 0, out: listed(await host.harness.snapshot(DreamsDoc, context)) };
+    const flags = argv.slice(1);
+    if (flags.some((flag) => flag !== '--all')) return { code: 2, out: USAGE };
+    const cones = flags.length ? ranked(host.agents.state()) : [coneOf(host, caller)];
+    const lines: string[] = [];
+    for (const cone of cones) lines.push(queuedText(await enqueue(cone, 'hand', context)));
+    return { code: 0, out: `${lines.join('\n')}\n` };
+  };
+
+  return {
+    dreaming,
+    runner,
+    idle,
+    tasks: [runner, idle.task],
+    extension: dreaming.extension,
+    enqueue,
+    command,
+    dreamOf,
+    route,
+    attach(value: DreamAttach) {
+      attached = value;
+      attach(value);
+    },
+  };
+}
+
+export type DreamSetup = ReturnType<typeof setupDreams>;

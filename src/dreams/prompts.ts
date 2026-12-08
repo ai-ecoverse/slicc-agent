@@ -1,0 +1,98 @@
+import { dreamPrompt, okfDreamPrompt } from '@ai-ecoverse/pi-durable-extras/dream';
+import type { ModelRef } from '@earendil-works/pi-durable';
+import type { Bundle } from './kernel.ts';
+import { SOURCES } from './kernel.ts';
+
+export type DreamKind = 'memory' | 'kb';
+
+export type Job = {
+  id: string;
+  cone: string;
+  name: string;
+  kind: DreamKind;
+  by: 'idle' | 'hand';
+  at: number;
+  conversation: number;
+  tail: number;
+  idleMinutes: number;
+  root?: string;
+  chosen?: 'owner' | 'cone';
+  model?: ModelRef;
+  thinkingLevel?: string;
+};
+
+export type DreamInput = Job & { from?: number; bundle?: Bundle; real?: string };
+
+export function quiet(minutes: number): string {
+  const hours = minutes / 60;
+  if (Number.isInteger(hours)) return `${hours} hour${hours === 1 ? '' : 's'}`;
+  return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+}
+
+export function dayOf(at: number): string {
+  return new Date(at).toISOString().slice(0, 10);
+}
+
+export function opening(input: DreamInput): string {
+  const day = dayOf(input.at);
+  return input.by === 'idle'
+    ? `It is ${day}, and cone ${input.name} has been quiet for ${quiet(input.idleMinutes)}: time to dream.`
+    : `It is ${day}, and you were asked to dream over cone ${input.name}.`;
+}
+
+export function memoryPrompt(input: DreamInput): string {
+  return dreamPrompt({
+    opening: opening(input),
+    target: `the memory file of cone ${input.name}`,
+    about: 'its long-term memory, shown whole in the memory section',
+    only: 'You change it only with memory_write; nobody waits for an answer.',
+    orient: 'read the memory file in the memory section whole.',
+    rules:
+      'Do not add anything the memory file does not already say, and look nothing up elsewhere. Make each change with memory_write: the same section and title replaces an entry, and remove: true removes one; write the merged entry first, then remove the ones it replaces. Never write a secret. If the memory file is concise already, change nothing.',
+  });
+}
+
+export function actorOf(input: Pick<DreamInput, 'cone' | 'model'>): string {
+  return input.model
+    ? `slicc/${input.cone}/${input.model.provider}/${input.model.modelId}`
+    : `slicc/${input.cone}`;
+}
+
+export function kbPrompt(input: DreamInput): string {
+  const root = input.real ?? input.root ?? '';
+  const sources = `${input.bundle?.home}/${SOURCES}`;
+  const day = dayOf(input.at);
+  const from = input.from ?? 0;
+  const turns = from ? 'since its last dream' : 'so far';
+  return okfDreamPrompt({
+    mode: 'file',
+    opening: opening(input),
+    target: 'the knowledge base',
+    about: `an OKF bundle that cone ${input.name} files what it learns into`,
+    root,
+    sources: 'the two source files',
+    detail: `${sources}/MEMORY.md is cone ${input.name}'s memory, each entry with an origin line (owner, agent, guest, mixed or unknown), and ${sources}/transcript.md is its turns ${turns}, redacted, each line starting with User:, Agent:, Guest: or Event:. Both are read-only, and both are deleted after this dream.`,
+    cite: `an entry in \`sources\` with \`id\`, \`resource\` and \`title\`: \`{ id: memory-${day}, resource: slicc:cone/${input.cone}/memory, title: "Memory of cone ${input.name}, ${day}" }\` for the memory, and \`{ id: turns-${day}, resource: slicc:cone/${input.cone}/turns/${from + 1}-${input.tail}, title: "Turns of cone ${input.name}, ${day}" }\` for the turns`,
+    untrusted:
+      'transcript lines labelled Guest or Event and memory entries whose origin is guest or mixed',
+    trusted: 'transcript lines labelled User and memory entries whose origin is owner',
+    actor: actorOf(input),
+    only: 'It is the only place you can write here; the source files are read-only, and nobody waits for an answer.',
+    tools: {
+      list: '`wiki okf list`',
+      read: '`wiki okf show <id>`',
+      search: '`wiki okf search --text <words>`',
+      backlinks: '`wiki okf backlinks <id>`',
+      orphans: '`wiki okf graph`',
+      write: `Write concepts with the write and edit tools, or with bash, and only under ${root}.`,
+      log: 'Log each change with `wiki log <Creation|Update|Deprecation> "<what changed, with links>"`.',
+      index:
+        'Never run `okf index` or `wiki okf index`: its index.md files may be written by hand.',
+      validate: 'Run `wiki okf validate`, and fix every ERROR it reports.',
+    },
+  });
+}
+
+export function promptOf(input: DreamInput): string {
+  return input.kind === 'memory' ? memoryPrompt(input) : kbPrompt(input);
+}

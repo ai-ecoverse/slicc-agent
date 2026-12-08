@@ -1,0 +1,396 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { launch, staged } from './chrome.mjs';
+
+const chrome = await launch();
+after(() => chrome.close());
+
+const helpers = () => {
+  const dir = async (parts, create) => {
+    let handle = await navigator.storage.getDirectory();
+    for (const part of parts) handle = await handle.getDirectoryHandle(part, { create });
+    return handle;
+  };
+  window.write = async (path, text) => {
+    const parts = path.split('/').filter(Boolean);
+    const name = parts.pop();
+    const writable = await (
+      await (await dir(parts, true)).getFileHandle(name, { create: true })
+    ).createWritable();
+    await writable.write(text);
+    await writable.close();
+  };
+  window.read = async (path) => {
+    const parts = path.split('/').filter(Boolean);
+    const name = parts.pop();
+    try {
+      return await (await (await dir(parts, false)).getFileHandle(name))
+        .getFile()
+        .then((file) => file.text());
+    } catch {
+      return null;
+    }
+  };
+  window.boot = async (steps, users, prepare) => {
+    const { bootKernel } = await import('/kernel.js');
+    await import('/dist-test/page.js');
+    const kernel = await bootKernel({}, users ? { users } : {});
+    window.kernel = kernel;
+    window.sh = (command, user) => kernel.run(['bash', '-c', command], user ? { user } : {});
+    if (prepare) await window.sh(prepare);
+    const params = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
+    window.owner = await startTracked({
+      worker: () => new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' }),
+      kernel: users
+        ? {
+            connect: (options) =>
+              kernel.connect(options?.user ? { user: options.user } : undefined),
+            users: kernel.users,
+          }
+        : { connect: () => kernel.connect() },
+    });
+    window.connection = await window.owner.connect();
+    window.model = createAgentModel(window.connection, { storage: localStorage });
+    window.agent = window.model.agent;
+    await window.agent.ready();
+  };
+  window.dreams = async () => (await window.sh('memory dreams')).stdout;
+  window.dreamt = (pattern) => {
+    const until = Date.now() + 30000;
+    return when(
+      [every(200)],
+      async () => {
+        const shown = await window.dreams();
+        if (new RegExp(pattern, 'm').test(shown)) return true;
+        if (Date.now() > until) throw new Error(`no ${pattern} in memory dreams:\n${shown}`);
+        return false;
+      },
+      pattern
+    );
+  };
+  window.licks = () =>
+    window.agent
+      .messages()
+      .filter((message) => message.role === 'lick')
+      .map(({ title }) => title);
+};
+
+const QUIET = { memory: { extract: false }, compaction: { idleMinutes: 0 } };
+
+const MEMORY = [
+  '## Preferences',
+  '',
+  '### Colour',
+  'tag: user',
+  '',
+  'The user likes teal.',
+  '',
+  '### Favourite colour',
+  'tag: user',
+  '',
+  "Teal is the user's favourite colour.",
+  '',
+].join('\n');
+
+const tool = (name, args) => ({ tool: { name, args } });
+
+test('dreams: memory dream consolidates the cone memory through memory_write, refuses the global memory, and runs by hand', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const steps = [
+    tool('memory_write', {
+      section: 'Preferences',
+      title: 'Colour',
+      body: "The user likes teal; it is the user's favourite colour.",
+      tag: 'user',
+    }),
+    tool('memory_write', { section: 'Preferences', title: 'Favourite colour', remove: true }),
+    tool('memory_write', { section: 'Preferences', title: 'Leak', body: 'x', scope: 'global' }),
+    { answer: 'Merged Favourite colour into Colour.' },
+  ];
+  const seen = await staged(
+    page,
+    'the memory dream',
+    async (given) => {
+      await window.write(
+        '/home/.pi/agent/settings.json',
+        JSON.stringify({ ...given.quiet, dream: { idleMinutes: 0 } })
+      );
+      await window.write('/home/.pi/agent/memory/cone/MEMORY.md', given.memory);
+      await window.boot(given.steps);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/in')).status === 0,
+        'the agent command'
+      );
+      const before = await window.dreams();
+      const queued = await window.sh('memory dream');
+      await window.dreamt('^done\tcone\tmemory\t');
+      const listed = await window.dreams();
+      const file = await window.read('/home/.pi/agent/memory/cone/MEMORY.md');
+      const global = await window.read('/home/.pi/agent/memory/MEMORY.md');
+      const usage = await window.sh('memory dream --everything');
+      await window.owner.release();
+      return { before, queued, listed, file, global, usage };
+    },
+    { steps, memory: MEMORY, quiet: QUIET }
+  );
+  assert.equal(seen.before, 'no dreams yet\n');
+  assert.equal(seen.queued.status, 0);
+  assert.match(
+    seen.queued.stdout,
+    /^cone cone \(.+\): queued its memory dream \(memory:cone:1\)\n$/
+  );
+  assert.match(seen.listed, /^done\tcone\tmemory\t\S+\tMerged Favourite colour into Colour\.\n$/);
+  assert.match(
+    seen.file,
+    /### Colour\ntag: user\n\nThe user likes teal; it is the user's favourite colour\./
+  );
+  assert.doesNotMatch(seen.file, /Favourite colour/);
+  assert.equal(seen.global, null);
+  assert.equal(seen.usage.status, 2);
+  assert.match(`${seen.usage.stdout}${seen.usage.stderr}`, /memory dream \[--all\]/);
+});
+
+const KB_DREAM = [
+  'id -un > who.txt',
+  'cp ~/sources/transcript.md seen.md',
+  'cp ~/sources/MEMORY.md memory.md',
+  'cat ~/.config/wiki/config.json > config.txt',
+  'echo new > new.md',
+  'echo out > /home/cone/out.md; echo $? > status.txt',
+].join('; ');
+
+test('dreams: a quiet cone files into its knowledge base as a kernel user of its own that writes only the bundle', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const settings = JSON.stringify({
+    ...QUIET,
+    dream: { idleMinutes: 0.03, bundles: ['/home/cone/kb'] },
+  });
+  const prepare = [
+    'mkdir -p /etc/slicc/agent /root/.pi/agent/memory/cone',
+    `printf '%s' '${settings}' > /etc/slicc/agent/settings.json`,
+  ].join(' && ');
+  const memory = `printf '%s\\n' '## Preferences' '' '### Colour' 'tag: user' '' 'The user likes teal.' > /root/.pi/agent/memory/cone/MEMORY.md`;
+  const steps = [
+    { answer: 'Noted.' },
+    { answer: 'The memory is concise already.' },
+    tool('bash', { command: KB_DREAM }),
+    tool('write', { path: '/home/cone/elsewhere.md', content: 'x' }),
+    { answer: 'Filed one concept.' },
+  ];
+  const seen = await staged(
+    page,
+    'the knowledge-base dream',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      await window.sh(
+        "mkdir -p /home/cone/kb && printf -- '---\\ntype: Note\\n---\\nOld.\\n' > /home/cone/kb/old.md",
+        'cone'
+      );
+      await window.dreamt('^skipped\tcone\tkb /home/cone/kb\t');
+      const empty = await window.dreams();
+      await window.sh(given.memory);
+      const answer = await window.connection.prompt('I like teal.');
+      await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+      const listed = await window.dreams();
+      const out = async (command) => (await window.sh(command)).stdout;
+      const files = {};
+      for (const name of ['who.txt', 'seen.md', 'memory.md', 'config.txt', 'status.txt'])
+        files[name] = await out(`cat /home/cone/kb/${name}`);
+      const owners = await out('stat -c %U /home/cone/kb/new.md /home/cone/kb/old.md');
+      const outside = await window.sh('ls /home/cone/out.md /home/cone/elsewhere.md');
+      const sources = await window.sh('ls -d /home/dream-*/sources');
+      await window.owner.release();
+      return {
+        empty,
+        answer,
+        listed,
+        files,
+        owners,
+        outside: outside.status,
+        sources: sources.status,
+      };
+    },
+    { steps, prepare, memory }
+  );
+  assert.match(seen.empty, /^skipped\tcone\tmemory\t\S+\tits memory is empty$/m);
+  assert.match(
+    seen.empty,
+    /^skipped\tcone\tkb \/home\/cone\/kb\t\S+\tnothing new since its last dream$/m
+  );
+  assert.equal(seen.answer, 'Noted.');
+  assert.match(seen.listed, /^done\tcone\tmemory\t\S+\tThe memory is concise already\.$/m);
+  assert.match(seen.listed, /^done\tcone\tkb \/home\/cone\/kb\t\S+\tFiled one concept\.$/m);
+  assert.match(seen.files['who.txt'], /^dream-[0-9a-f]{10}\n$/);
+  assert.match(seen.files['seen.md'], /^User: I like teal\.\n\nAgent: Noted\.\n$/);
+  assert.match(
+    seen.files['memory.md'],
+    /### Colour\ntag: user\n\norigin: unknown\n\nThe user likes teal\./
+  );
+  assert.deepEqual(JSON.parse(seen.files['config.txt']), { root: '/home/cone/kb' });
+  assert.equal(seen.files['status.txt'], '1\n');
+  assert.equal(seen.owners, 'cone\ncone\n');
+  assert.notEqual(seen.outside, 0);
+  assert.notEqual(seen.sources, 0);
+});
+
+test("dreams: without users: 'enforce' a cone with a knowledge base is told once why its knowledge-base dreams don't run, and its memory dream still runs", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const steps = [{ answer: 'Done.' }, { answer: 'Done.' }];
+  const seen = await staged(
+    page,
+    'the knowledge-base notice',
+    async (given) => {
+      await window.write(
+        '/home/.pi/agent/settings.json',
+        JSON.stringify({ ...given.quiet, dream: { idleMinutes: 0.03, bundles: ['/home/kb/'] } })
+      );
+      await window.write('/home/.pi/agent/memory/cone/MEMORY.md', given.memory);
+      await window.boot(given.steps);
+      await window.dreamt('^done\tcone\tmemory\t');
+      await when([changed, every(200)], () => window.licks().length > 0, 'the notice');
+      await when(
+        [changed, every(200)],
+        () =>
+          window.agent
+            .messages()
+            .some(
+              (message) => message.role === 'assistant' && /Done/.test(JSON.stringify(message))
+            ),
+        'the answer to the notice'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      const licks = window.licks();
+      const notice = JSON.stringify(
+        window.agent.messages().find((message) => message.role === 'lick')
+      );
+      const listed = await window.dreams();
+      await window.owner.release();
+      return { licks, notice, listed };
+    },
+    { steps, memory: MEMORY, quiet: QUIET }
+  );
+  assert.deepEqual(seen.licks, ["Knowledge-base dreams don't run"]);
+  assert.match(
+    seen.notice,
+    /would file what it learns into \/home\/kb when it dreams, but this SLICC runs without kernel users/
+  );
+  assert.match(seen.notice, /users: 'enforce'/);
+  assert.doesNotMatch(seen.listed, /\tkb /);
+  assert.match(seen.listed, /^(done|skipped)\tcone\tmemory\t/m);
+});
+
+const WIKI = '#!/bin/bash\n[ "$*" = "config get root" ] && cat "$HOME/.config/wiki/root"\n';
+
+const OWN_DREAM = [
+  'id -un > who.txt',
+  'cat mine.md > copy.md',
+  'echo more >> roots.md; echo $? > status.txt',
+].join('; ');
+
+test("dreams: a root the cone names in its wiki config is refused unless it is the cone's own folder in its home, and then only what the cone owns is granted", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const settings = JSON.stringify({ ...QUIET, dream: { idleMinutes: 0, memory: false } });
+  const prepare = [
+    'mkdir -p /etc/slicc/agent /srv/secret /usr/local/bin',
+    `printf '%s' '${settings}' > /etc/slicc/agent/settings.json`,
+    `printf '%s' '${WIKI}' > /usr/local/bin/wiki && chmod 755 /usr/local/bin/wiki`,
+    'echo topsecret > /srv/secret/s.txt && chmod 600 /srv/secret/s.txt && chmod 700 /srv/secret',
+  ].join(' && ');
+  const steps = [
+    { answer: 'Noted the first.' },
+    { answer: 'Noted the second.' },
+    tool('bash', { command: OWN_DREAM }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the cone-chosen roots',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      const point = (root) =>
+        window.sh(`mkdir -p ~/.config/wiki && echo ${root} > ~/.config/wiki/root`, 'cone');
+      const answered = (text) =>
+        when(
+          [changed, every(200)],
+          () =>
+            window.agent
+              .messages()
+              .some(
+                (message) => message.role === 'assistant' && JSON.stringify(message).includes(text)
+              ),
+          text
+        );
+      const out = async (command, user) => (await window.sh(command, user)).stdout;
+      await point('/srv/secret');
+      const outside = await window.sh('memory dream', 'cone');
+      await window.dreamt('^failed\tcone\tkb /srv/secret\t');
+      await answered('Noted the first.');
+      await window.sh('mkdir -p /home/cone/theirs');
+      await point('/home/cone/theirs');
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^failed\tcone\tkb /home/cone/theirs\t');
+      await answered('Noted the second.');
+      const refused = await window.dreams();
+      const licks = window.licks();
+      const secret = await out(
+        'stat -c "%U %G %a" /srv/secret /srv/secret/s.txt /home/cone/theirs'
+      );
+      const users = await window.sh('ls -d /home/dream-*');
+      await window.sh('mkdir -p ~/kb && echo mine > ~/kb/mine.md', 'cone');
+      await window.sh('echo root > /home/cone/kb/roots.md');
+      await point('/home/cone/kb');
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+      const files = {};
+      for (const name of ['who.txt', 'copy.md', 'status.txt'])
+        files[name] = await out(`cat /home/cone/kb/${name}`);
+      const modes = await out(
+        'stat -c "%n %U %G %a" /home/cone/kb/mine.md /home/cone/kb/roots.md /home/cone/kb/copy.md'
+      );
+      await window.owner.release();
+      return { outside: outside.status, refused, licks, secret, users: users.status, files, modes };
+    },
+    { steps, prepare }
+  );
+  assert.equal(seen.outside, 0);
+  assert.match(
+    seen.refused,
+    /^failed\tcone\tkb \/srv\/secret\t\S+\t\/srv\/secret is outside cone cone's home: a bundle elsewhere must be one the owner lists in dream\.bundles$/m
+  );
+  assert.match(
+    seen.refused,
+    /^failed\tcone\tkb \/home\/cone\/theirs\t\S+\t\/home\/cone\/theirs belongs to root, not to cone cone$/m
+  );
+  assert.deepEqual(seen.licks, [
+    "A knowledge-base dream can't run: /srv/secret",
+    "A knowledge-base dream can't run: /home/cone/theirs",
+  ]);
+  assert.equal(seen.secret, 'root root 700\nroot root 600\nroot root 755\n');
+  assert.notEqual(seen.users, 0);
+  assert.match(seen.files['who.txt'], /^dream-[0-9a-f]{10}\n$/);
+  assert.equal(seen.files['copy.md'], 'mine\n');
+  assert.equal(seen.files['status.txt'], '1\n');
+  const [mine, roots, copy] = seen.modes.trim().split('\n');
+  assert.match(mine, /^\/home\/cone\/kb\/mine\.md cone dream-[0-9a-f]{10} 660$/);
+  assert.equal(roots, '/home/cone/kb/roots.md root root 644');
+  assert.match(copy, /^\/home\/cone\/kb\/copy\.md cone dream-[0-9a-f]{10} 6[0-7]{2}$/);
+});

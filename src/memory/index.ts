@@ -6,6 +6,11 @@ import {
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
 import { coneCompaction } from '../compaction.ts';
+import { setupDreams } from '../dreams/index.ts';
+import type { DreamAttach } from '../dreams/state.ts';
+import type { EnvRoute, EnvTargetLike } from '../kernel/env.ts';
+import { displayError } from '../secrets/projection.ts';
+import { scrubText } from '../secrets/scrub.ts';
 import {
   compactionHook,
   extractTask,
@@ -27,8 +32,19 @@ export interface MemorySetup {
   extension: Extension;
   tools: readonly ToolRegistration[];
   extract(conversation: number, tail: number, context: Context, cone?: string): Promise<boolean>;
-  attach(options: MemoryAttach, context: Context): Promise<MemoryRuntime>;
+  route(people: Routes | undefined): (target: EnvTargetLike) => Promise<EnvRoute | undefined>;
+  attach(
+    options: MemoryAttach & { dreams?: DreamAttach },
+    context: Context
+  ): Promise<MemoryRuntime>;
 }
+
+export const DREAM_VERBS = new Set(['dream', 'dreams']);
+
+export type Routes = { route(target: EnvTargetLike): Promise<EnvRoute | undefined> };
+
+export const routed = (people: Routes | undefined) => async (target: EnvTargetLike) =>
+  people ? people.route(target) : undefined;
 
 export function setupMemory(registry: Registry): MemorySetup {
   let connect: (host: Host) => void = () => undefined;
@@ -41,26 +57,43 @@ export function setupMemory(registry: Registry): MemorySetup {
   const schedule = scheduler(ready, task, settings);
   const idle = idleTask(ready, schedule, settings);
   const compaction = coneCompaction(ready, settingsText(ready));
+  const dreaming = setupDreams(ready, settingsText(ready), tool);
   const extension = defineExtension({
     name: 'slicc-memory',
     sections: [contextSection(ready), memorySection(ready)],
     tools: [tool],
-    tasks: [task, idle.task],
+    tasks: [task, idle.task, ...dreaming.tasks],
     hooks: [compactionHook(schedule)],
   });
   registry.install(extension);
   registry.install(compaction.extension);
+  registry.install(dreaming.extension);
   return {
     extension,
     tools: [tool],
     extract: schedule,
-    async attach(options, context) {
-      const runtime = await attachMemory(options, connect, context);
+    route: (people) => dreaming.route(routed(people)),
+    async attach({ dreams, ...options }, context) {
+      const runtime = await attachMemory(
+        options,
+        (host) => connect({ ...host, dreamOf: dreaming.dreamOf }),
+        context
+      );
+      dreaming.attach(dreams ?? {});
       const host = await ready;
-      const stop = watchCones(host, [idle, compaction], context);
+      const stop = watchCones(host, [idle, compaction, dreaming.idle], context);
       void retryOwed(host, schedule, context).catch(() => undefined);
       return {
         ...runtime,
+        async command(argv, caller, using) {
+          if (!DREAM_VERBS.has(argv[0] ?? '')) return runtime.command(argv, caller, using);
+          try {
+            const result = await dreaming.command(argv, caller, using);
+            return { ...result, out: await scrubText(result.out, { signal: using.abortSignal }) };
+          } catch (error) {
+            return { code: 1, out: `${(await displayError(error)).message}\n` };
+          }
+        },
         async close(using) {
           stop();
           await runtime.close(using);

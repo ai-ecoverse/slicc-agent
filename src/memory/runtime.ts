@@ -67,6 +67,8 @@ export interface MemoryAttach {
 export const USAGE = `usage:
   memory show [<scope>]   print a memory file (yours by default)
   memory scopes           every memory scope, its entries and its file
+  memory dream [--all]    dream now: your cone, or every cone with --all
+  memory dreams           the dreams running, queued and done
 
 Scopes: global (everyone), a cone's id, or role:<path> for a role's memory.
 Agents write memory with the ${MEMORY_WRITE} tool; the files are plain markdown you can edit.
