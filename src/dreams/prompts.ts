@@ -1,5 +1,6 @@
 import { dreamPrompt, okfDreamPrompt } from '@ai-ecoverse/pi-durable-extras/dream';
 import type { ModelRef } from '@earendil-works/pi-durable';
+import { type Allow, allowedText, allowOf } from './allow.ts';
 import type { Bundle } from './kernel.ts';
 import { SOURCES } from './kernel.ts';
 
@@ -17,11 +18,12 @@ export type Job = {
   idleMinutes: number;
   root?: string;
   chosen?: 'owner' | 'cone';
+  allow?: Allow;
   model?: ModelRef;
   thinkingLevel?: string;
 };
 
-export type DreamInput = Job & { from?: number; bundle?: Bundle; real?: string };
+export type DreamInput = Job & { from?: number; bundle?: Bundle; real?: string; reads?: boolean };
 
 export function quiet(minutes: number): string {
   const hours = minutes / 60;
@@ -84,7 +86,7 @@ export function kbPrompt(input: DreamInput): string {
       search: '`wiki okf search --text <words>`',
       backlinks: '`wiki okf backlinks <id>`',
       orphans: '`wiki okf graph`',
-      write: `Write concepts with the write and edit tools, or with bash, and only under ${root}.`,
+      write: `Read what you need with the read tool or bash, as far as cone ${input.name} can read. Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(input.allow ?? allowOf(undefined))}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.`,
       log: 'Log each change with `wiki log <Creation|Update|Deprecation> "<what changed, with links>"`.',
       index:
         'Never run `okf index` or `wiki okf index`: its index.md files may be written by hand.',

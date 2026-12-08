@@ -37,6 +37,7 @@ import {
 import { codexFetch } from './codex.ts';
 import { COPILOT, COPILOT_BASES, copilotFetch } from './copilot.ts';
 import { dreamKernel } from './dreams/kernel.ts';
+import type { DreamEnv } from './dreams/state.ts';
 import { type PiExtensions, setupPiExtensions } from './extensions/index.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
@@ -575,9 +576,12 @@ function dreamsOf(
   home: SliccKernelEnv,
   users: UserClients | undefined,
   people: AgentUsers | undefined,
-  licks: Licks
+  more: { licks: Licks; env: DreamEnv }
 ) {
-  return { kernel: dreamKernel({ mode: modeOf(client), root: home, pool: users, people }), licks };
+  return {
+    kernel: dreamKernel({ mode: modeOf(client), root: home, pool: users, people }),
+    ...more,
+  };
 }
 
 const NO_EXTENSIONS: PiExtensions = {
@@ -712,7 +716,7 @@ export async function start(
       reloadMs: RELOAD_MS,
       roles: async (using) => roles?.roles(using),
       floor: vault.state,
-      dreams: dreamsOf(client, home, users, people, licks.licks),
+      dreams: dreamsOf(client, home, users, people, { licks: licks.licks, env: environment }),
     },
     BACKGROUND_CONTEXT
   );

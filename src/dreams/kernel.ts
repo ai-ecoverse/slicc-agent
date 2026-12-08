@@ -29,6 +29,7 @@ export interface DreamKernel {
     groups: readonly string[]
   ): Promise<Pick<ExecutionEnv, 'createDir' | 'writeFile'>>;
   route(bundle: Bundle): Promise<EnvRoute>;
+  coneRoute(cone: string): Promise<EnvRoute>;
   drop(bundle: Bundle): Promise<void>;
 }
 
@@ -199,6 +200,10 @@ export function dreamKernel(options: {
     },
     async route(bundle) {
       return { client: await client(bundle), home: bundle.home };
+    },
+    async coneRoute(cone) {
+      if (!pool) throw new Error('this SLICC has no kernel users');
+      return { client: await pool.client(`cone:${cone}`, cone), home: `/home/${cone}` };
     },
     async drop(bundle) {
       await pool?.drop(bundle.agentId);

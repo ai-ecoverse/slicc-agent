@@ -3,13 +3,14 @@ import { type IdleWatcher, idleWatch } from '@ai-ecoverse/pi-durable-extras/idle
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
-import type {
-  AgentChange,
-  ConversationId,
-  DocumentReader,
-  Harness,
-  JsonObject,
-  ToolRegistration,
+import {
+  type AgentChange,
+  type ConversationId,
+  type DocumentReader,
+  defineExtension,
+  type Harness,
+  type JsonObject,
+  type ToolRegistration,
 } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { type AgentsState, ranked } from '../agents.ts';
@@ -17,6 +18,8 @@ import type { EnvRoute, EnvTargetLike } from '../kernel/env.ts';
 import type { Host } from '../memory/prompt.ts';
 import { whoIs } from '../memory/prompt.ts';
 import { USAGE } from '../memory/runtime.ts';
+import { allowOf } from './allow.ts';
+import { DREAM_ENV, dreamWraps } from './env.ts';
 import { dreamPin } from './pin.ts';
 import { type DreamInput, type DreamKind, promptOf } from './prompts.ts';
 import { enqueuer } from './queue.ts';
@@ -46,10 +49,11 @@ export function dreamAgent(
   tools: { memory: ToolRegistration; coding: readonly ToolRegistration[] }
 ): AgentChange {
   const kb = input.kind === 'kb';
+  const allowed = (input.allow ?? allowOf(undefined)).tools;
   return {
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel as ModelThinkingLevel } : {}),
-    tools: kb ? tools.coding : [tools.memory],
+    tools: kb ? tools.coding.filter((tool) => allowed.includes(tool.name)) : [tools.memory],
     maxTurns: kb ? KB_TURNS : MEMORY_TURNS,
     ...(kb && input.real ? { cwd: input.real } : {}),
   };
@@ -133,13 +137,27 @@ export function setupDreams(
             )
           : undefined;
       if (found?.input.kind !== 'kb') return fallback(target);
-      const kernel = (await bound).kernel;
+      await bound;
+      const kernel = attached?.kernel;
       if (!found.input.bundle || !kernel || offReason(kernel))
         throw new Error(
           "A knowledge-base dream runs only as its own kernel user, which this SLICC can't give it."
         );
-      return kernel.route(found.input.bundle);
+      return target.reads ? kernel.coneRoute(found.input.cone) : kernel.route(found.input.bundle);
     };
+
+  const inputOf = async (conversationId: ConversationId, context: Context) => {
+    const host = await ready;
+    return (await dreaming.of(host.harness, conversationId, context))?.input;
+  };
+  const reads = async (conversationId: ConversationId, cwd: string, context: Context) => {
+    await bound;
+    return attached?.env?.({ conversationId, cwd, reads: true }, context);
+  };
+  const envExtension = defineExtension({
+    name: DREAM_ENV,
+    wraps: dreamWraps({ input: inputOf, reads }, coding),
+  });
 
   const command = async (
     argv: readonly string[],
@@ -163,6 +181,7 @@ export function setupDreams(
     idle,
     tasks: [runner, idle.task],
     extension: dreaming.extension,
+    envExtension,
     enqueue,
     command,
     dreamOf,

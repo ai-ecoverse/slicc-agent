@@ -1,6 +1,8 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineDoc } from '@earendil-works/pi-durable';
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { boundedDeltas } from '../checkpoints.ts';
+import type { EnvTargetLike } from '../kernel/env.ts';
 import type { LickEvent } from '../licks/licks.ts';
 import type { DreamKernel } from './kernel.ts';
 import type { DreamKind, Job } from './prompts.ts';
@@ -42,7 +44,12 @@ export const DreamsDoc = defineDoc<DreamsState>({
 
 export type DreamLicks = { deliver(event: LickEvent, context: Context): Promise<void> };
 
-export type DreamAttach = { kernel?: DreamKernel; licks?: DreamLicks };
+export type DreamEnv = (
+  target: EnvTargetLike,
+  context: Context
+) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>;
+
+export type DreamAttach = { kernel?: DreamKernel; licks?: DreamLicks; env?: DreamEnv };
 
 export type Queued = { cone: string; name?: string; jobs: Job[]; off: string | null };
 

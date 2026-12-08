@@ -476,7 +476,12 @@ export class SliccKernelEnv implements ExecutionEnv {
 
 export const HOME = '/home';
 
-export type EnvTargetLike = { cwd?: string; conversationId?: number; read?: unknown };
+export type EnvTargetLike = {
+  cwd?: string;
+  conversationId?: number;
+  read?: unknown;
+  reads?: boolean;
+};
 
 export type EnvRoute = { client: KernelClient; home: string; cwd?: string };
 
