@@ -319,6 +319,138 @@ test('only shtml, shtml=composer and shtml=toolbar take a place, read with escap
   assert.deepEqual(page.errors, []);
 });
 
+test("spectrum shows a composer fence and then an inline one as dips 0 and 1, and a real click on each licks the worker's block at that index", async (t) => {
+  const page = await chrome.page(t);
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width: 1200,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await page.goto('/');
+  const text = [
+    'Where should it go?',
+    '',
+    '```shtml=composer',
+    '<title>Deploy target</title>',
+    `<button data-action="deploy" data-action-data='{"target":"staging"}' style="display:block;width:100%;height:120px">Staging</button>`,
+    '```',
+    '',
+    'Or pick a color:',
+    '',
+    '```shtml',
+    '<title>Pick a color</title>',
+    `<button data-action="pick" data-action-data='{"color":"red"}' style="display:block;width:100%;height:120px">Red</button>`,
+    '```',
+  ].join('\n');
+  const shown = await staged(
+    page,
+    'mixed dips in spectrum',
+    async (text) => {
+      const spectrum = '/node_modules/@ai-ecoverse/slicc-spectrum/dist';
+      await import(`${spectrum}/slicc-ui.js`);
+      const { createDummyModel } = await import(`${spectrum}/slicc-dummy.js`);
+      const { bootKernel } = await import('/kernel.js');
+      await import('/dist-test/page.js');
+      const kernel = await bootKernel();
+      const answers = [text, 'Noted.', 'Noted.']
+        .map((answer) => `answer=${encodeURIComponent(answer)}`)
+        .join('&');
+      const owner = await startTracked({
+        worker: () => new Worker(`/dist-test/main-worker.js?${answers}`, { type: 'module' }),
+        kernel: { connect: () => kernel.connect() },
+      });
+      const model = createAgentModel(await owner.connect(), { storage: localStorage });
+      const app = document.createElement('slicc-app');
+      app.style.cssText = 'display:block;width:1200px;height:800px';
+      document.body.style.margin = '0';
+      document.body.append(app);
+      app.model = { ...createDummyModel({ storage: localStorage }), ...model };
+      await customElements.whenDefined('slicc-app');
+      await model.agent.ready();
+      const all = (root, selector) => [
+        ...root.querySelectorAll(selector),
+        ...[...root.querySelectorAll('*')].flatMap((node) =>
+          node.shadowRoot ? all(node.shadowRoot, selector) : []
+        ),
+      ];
+      const dips = () =>
+        all(document, 'slicc-dip').filter(
+          (dip) => dip.shadowRoot?.querySelector('iframe') && dip.height > 0
+        );
+      const agentId = model.agent.active();
+      const heard = () =>
+        model.agent
+          .messages(agentId)
+          .filter(
+            (message) =>
+              message.role === 'lick' || (message.role === 'system' && message.kind === 'notice')
+          )
+          .map(({ role, title, text, body }) =>
+            role === 'lick' ? { title, action: text, body } : { notice: text }
+          );
+      globalThis.mixed = { owner, model, agentId, dips, heard };
+      await model.agent.send(agentId, 'Go on.');
+      await when([every(100)], () => dips().length >= 2, 'both dips drawn');
+      return dips()
+        .map(({ surface, index, agent, message }) => ({ surface, index, agent, message }))
+        .sort((a, b) => a.index - b.index);
+    },
+    text
+  );
+  const click = async (surface, count) => {
+    await page.until((surface) => {
+      const dip = globalThis.mixed.dips().find((found) => found.surface === surface);
+      dip?.scrollIntoView({ block: 'center' });
+      return !!dip;
+    }, surface);
+    const box = await page.until((surface) => {
+      const dip = globalThis.mixed.dips().find((found) => found.surface === surface);
+      const rect = dip.shadowRoot.querySelector('iframe').getBoundingClientRect();
+      const now = [rect.x, rect.y, rect.width, rect.height].join();
+      globalThis.steady = globalThis.rect === now ? (globalThis.steady ?? 0) + 1 : 0;
+      globalThis.rect = now;
+      return globalThis.steady >= 4 && { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    }, surface);
+    for (const type of ['mousePressed', 'mouseReleased'])
+      await page.send('Input.dispatchMouseEvent', { type, ...box, button: 'left', clickCount: 1 });
+    await page.until((count) => globalThis.mixed.heard().length >= count, count);
+  };
+  await click('composer', 1);
+  await click('inline', 2);
+  const heard = await staged(page, 'mixed dips in spectrum', async () => {
+    const { owner, model, agentId, heard } = globalThis.mixed;
+    await when(
+      [changed, every(100)],
+      () => {
+        const last = model.agent
+          .messages(agentId)
+          .filter((message) => message.role !== 'system')
+          .at(-1);
+        return last?.role === 'assistant' && last.id !== 'live' && !model.agent.busy(agentId);
+      },
+      'the answers to the licks'
+    );
+    await owner.release();
+    return heard();
+  });
+  const [{ agent, message }] = shown;
+  assert.match(message, /^e\d+$/);
+  assert.deepEqual(shown, [
+    { surface: 'composer', index: 0, agent, message },
+    { surface: 'inline', index: 1, agent, message },
+  ]);
+  assert.deepEqual(heard, [
+    {
+      title: 'Deploy target',
+      action: 'deploy',
+      body: JSON.stringify({ target: 'staging' }, null, 2),
+    },
+    { title: 'Pick a color', action: 'pick', body: JSON.stringify({ color: 'red' }, null, 2) },
+  ]);
+  assert.deepEqual(page.errors, []);
+});
+
 test("the worker finds the same live dips as spectrum in each case of spectrum's dip-fences corpus", async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
