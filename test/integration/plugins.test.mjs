@@ -264,7 +264,7 @@ test('the fal vendor plugin end to end: its skills are in <available_skills>, it
   );
 });
 
-test('signing in to the fal plugin server on the faux OAuth server turns it on and connects it, and its tools reach the agent', async (t) => {
+test('turning the fal plugin server on through the spectrum adapter, then signing in on the faux OAuth server, connects it, and its tools reach the agent', async (t) => {
   const page = await boot(
     t,
     { [`${PLUGINS}/fal-ai`]: FAL_PLUGIN },
@@ -279,6 +279,9 @@ test('signing in to the fal plugin server on the faux OAuth server turns it on a
     ),
     []
   );
+  await page.evaluate(() => window.model.settings.connect('mcp:fal'));
+  await page.within(60000, () => window.row('mcp:fal')?.state === 'needs-auth');
+  assert.equal(await page.evaluate(() => window.opens.length), 0);
   await page.evaluate(() => window.signIn('mcp:fal'));
   await page.within(60000, () => window.opens.at(-1)?.location.href.includes('/authorize'));
   assert.equal(await page.evaluate(() => window.signedIn()), 'ok');
@@ -287,7 +290,7 @@ test('signing in to the fal plugin server on the faux OAuth server turns it on a
   assert.equal((await page.evaluate(() => window.row('mcp:fal'))).plugin, 'fal-ai');
 });
 
-test('Settings shows an installed plugin server as Disabled without a sign-in, and connect with no secret on the spectrum adapter still turns it on', async (t) => {
+test('Settings shows an installed plugin server as Disabled without a sign-in; connect with no secret on the spectrum adapter turns it on without starting one, and disconnect turns it off', async (t) => {
   const page = await boot(
     t,
     { [`${PLUGINS}/fal-ai`]: FAL_PLUGIN },
@@ -301,6 +304,7 @@ test('Settings shows an installed plugin server as Disabled without a sign-in, a
     const view = document.createElement('slicc-settings');
     view.model = window.model;
     document.body.append(view);
+    window.account = () => window.model.settings.accounts().find(({ id }) => id === 'mcp:fal');
     window.shown = () => {
       const row = window.find(view.shadowRoot, '.account[data-id="mcp:fal"]');
       return (
@@ -312,26 +316,45 @@ test('Settings shows an installed plugin server as Disabled without a sign-in, a
     };
   });
   await page.within(60000, () => window.shown()?.state);
-  const before = await page.evaluate(() => ({
-    account: window.model.settings.accounts().find(({ id }) => id === 'mcp:fal'),
+  const off = await page.evaluate(() => ({ account: window.account(), shown: window.shown() }));
+  assert.equal(off.account.state, 'disabled');
+  assert.equal(off.account.status, 'disconnected');
+  assert.deepEqual(off.shown, { state: 'Disabled', actions: ['remove-server'] });
+  await page.evaluate(() => window.model.settings.connect('mcp:fal'));
+  await page.within(60000, () => window.shown()?.state === 'Needs sign-in');
+  const on = await page.evaluate(async () => ({
+    row: window.row('mcp:fal'),
+    account: window.account(),
     shown: window.shown(),
+    opens: window.opens.length,
+    state: JSON.parse(await window.cat('/home/.pi/agent/mcp-plugins.json')),
   }));
-  assert.equal(before.account.state, 'disabled');
-  assert.equal(before.account.status, 'disconnected');
-  assert.equal(before.shown.state, 'Disabled');
-  assert.deepEqual(before.shown.actions, ['remove-server']);
+  assert.equal(on.row.state, 'needs-auth');
+  assert.equal(on.account.status, 'disconnected');
+  assert.equal(on.opens, 0);
+  assert.deepEqual(on.shown, { state: 'Needs sign-in', actions: ['connect', 'remove-server'] });
+  assert.deepEqual(
+    on.state.on.map(({ plugin, server }) => [plugin, server]),
+    [['fal-ai', 'fal']]
+  );
   await page.evaluate(() => window.signIn('mcp:fal'));
   await page.within(60000, () => window.opens.at(-1)?.location.href.includes('/authorize'));
   assert.equal(await page.evaluate(() => window.signedIn()), 'ok');
-  await page.within(60000, () => window.row('mcp:fal')?.state === 'connected');
   await page.within(60000, () => window.shown()?.state === 'Connected');
-  const after = await page.evaluate(() =>
-    window.model.settings.accounts().find(({ id }) => id === 'mcp:fal')
-  );
+  await page.evaluate(() => window.model.settings.disconnect('mcp:fal'));
+  await page.within(60000, () => window.shown()?.state === 'Disabled');
+  const after = await page.evaluate(async () => ({
+    row: window.row('mcp:fal'),
+    account: window.account(),
+    shown: window.shown(),
+    state: JSON.parse(await window.cat('/home/.pi/agent/mcp-plugins.json')),
+  }));
   assert.deepEqual(
-    { state: after.state, status: after.status, plugin: after.plugin },
-    { state: 'connected', status: 'connected', plugin: 'fal-ai' }
+    { state: after.row.state, status: after.account.status, plugin: after.row.plugin },
+    { state: 'off', status: 'disconnected', plugin: 'fal-ai' }
   );
+  assert.deepEqual(after.shown, { state: 'Disabled', actions: ['remove-server'] });
+  assert.deepEqual(after.state.on, []);
 });
 
 test("a plugin server whose name mcp.json also has is skipped with a problem lick, and mcp.json's server is the one listed", async (t) => {

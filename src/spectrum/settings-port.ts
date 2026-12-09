@@ -233,11 +233,15 @@ export class SettingsAdapter extends Emitter<Events> implements SettingsPort {
     fields?: Record<string, string>,
     options?: ConnectOptions
   ): Promise<void> {
-    const account =
-      this.#state().accounts.find((candidate) => candidate.id === id) ?? this.#offer(id);
+    const listed = this.#state().accounts.find((candidate) => candidate.id === id);
+    const account = listed ?? this.#offer(id);
     const mcp = account?.group === 'mcp';
     if (mcp && account?.auth === 'local') throw new Error(NOTHING_TO_CONNECT);
     const given = fields ? { ...fields } : null;
+    if (listed?.state === 'off' && secret === undefined) {
+      await this.#settings.connect(id, null, given, BACKGROUND_CONTEXT);
+      return;
+    }
     const keyed = options?.method === 'key';
     if (account?.auth === 'oauth' && DEVICE_SIGN_INS.has(id) && secret === undefined && !keyed)
       return this.#device(id, given);
