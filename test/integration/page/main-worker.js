@@ -671,6 +671,16 @@ const fake = relayed
       sse: params.has('sse'),
       getStream: true,
       ...(params.has('oauth') ? { oauth: JSON.parse(params.get('oauth')) } : {}),
+      ...(params.has('mcp-tools')
+        ? {
+            tools: JSON.parse(params.get('mcp-tools')).map((name) => ({
+              name,
+              description: `The ${name} tool`,
+              inputSchema: { type: 'object' },
+            })),
+            call: (name) => ({ content: [{ type: 'text', text: `${name} ran` }] }),
+          }
+        : {}),
     })
   : undefined;
 self.mcpRequests = () => fake?.state.requests ?? [];

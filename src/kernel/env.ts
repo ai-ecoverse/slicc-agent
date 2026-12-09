@@ -20,7 +20,7 @@ import { mimeOf } from '../images/index.ts';
 import type { Scrub } from '../secrets/scrub.ts';
 import type { Activity } from './activity.ts';
 import type { KernelClient, KernelProcess } from './client.ts';
-import { type ExecHooks, execute } from './exec.ts';
+import { type ExecHooks, execute, TMP } from './exec.ts';
 import { attempt, info, KernelDirReader, SnapshotLines, SnapshotReader } from './files.ts';
 import type { ProcessGroups } from './groups.ts';
 import type { Jobs } from './jobs.ts';
@@ -41,6 +41,7 @@ import {
 export interface KernelEnvOptions {
   cwd: string;
   id?: string;
+  tmp?: string;
   watch?: PollOptions;
   activity?: Activity;
   groups?: ProcessGroups;
@@ -95,6 +96,7 @@ type FileResult<T> = Promise<Result<T, FileError>>;
 
 export class SliccKernelEnv implements ExecutionEnv {
   readonly id: string;
+  readonly tmp: string;
   cwd: string;
   readonly #client: KernelClient;
   readonly #watchers = new Set<FileWatcher>();
@@ -111,6 +113,7 @@ export class SliccKernelEnv implements ExecutionEnv {
     this.#client = client;
     this.cwd = options.cwd;
     this.id = options.id ?? 'slicc-kernel';
+    this.tmp = options.tmp ?? TMP;
     this.#poll = options.watch ?? {};
     this.#activity = options.activity;
     this.#groups = options.groups;
@@ -126,6 +129,7 @@ export class SliccKernelEnv implements ExecutionEnv {
       ...(scrub ? { scrub: () => scrub.stream() } : {}),
       ...(options.spawn ? { spawn: options.spawn } : {}),
       ...(options.tag ? { tag: options.tag } : {}),
+      ...(options.tmp ? { tmp: options.tmp } : {}),
     };
     if (abandon) hooks.abandonOnAbort = true;
     this.#hooks = hooks;
@@ -384,7 +388,7 @@ export class SliccKernelEnv implements ExecutionEnv {
   }
 
   async createTempDir(prefix: string | undefined, context: Context): FileResult<string> {
-    const path = `/tmp/${prefix ?? 'tmp-'}${crypto.randomUUID()}`;
+    const path = `${this.tmp}/${prefix ?? 'tmp-'}${crypto.randomUUID()}`;
     return attempt(context, path, async () => {
       await this.#fs.mkdir(path);
       return path;
@@ -476,9 +480,14 @@ export class SliccKernelEnv implements ExecutionEnv {
 
 export const HOME = '/home';
 
-export type EnvTargetLike = { cwd?: string; conversationId?: number; read?: unknown };
+export type EnvTargetLike = {
+  cwd?: string;
+  conversationId?: number;
+  read?: unknown;
+  reads?: boolean;
+};
 
-export type EnvRoute = { client: KernelClient; home: string; cwd?: string };
+export type EnvRoute = { client: KernelClient; home: string; cwd?: string; tmp?: string };
 
 export function kernelEnvironment(
   client: KernelClient,
@@ -494,6 +503,7 @@ export function kernelEnvironment(
     return new SliccKernelEnv(routed?.client ?? client, {
       ...rest,
       cwd: routed?.cwd ?? target.cwd ?? routed?.home ?? HOME,
+      ...(routed?.tmp ? { tmp: routed.tmp } : {}),
       ...(owner === undefined ? {} : { owner }),
       ...(owner !== undefined && tagOf ? { tag: (context: Context) => tagOf(owner, context) } : {}),
       ...(exports ? { exports } : {}),

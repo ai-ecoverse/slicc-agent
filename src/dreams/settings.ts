@@ -1,12 +1,16 @@
 import type { ModelRef } from '@earendil-works/pi-durable';
+import { type Allow, allowOf } from './allow.ts';
 
 export const DEFAULT_DREAM_IDLE_MINUTES = 480;
+
+export type AllowChanges = { tools?: unknown; commands?: unknown };
 
 export type DreamSettings = {
   idleMinutes: number;
   model: ModelRef | null;
   memory: boolean;
   bundles: string[] | null;
+  allow: Allow;
 };
 
 export function bundleRoot(value: unknown): string | null {
@@ -47,5 +51,8 @@ export function dreamSettings(text: string | undefined): DreamSettings {
     model: modelRef(dream.model),
     memory: dream.memory !== false,
     bundles,
+    allow: allowOf(
+      dream.allow && typeof dream.allow === 'object' ? (dream.allow as AllowChanges) : undefined
+    ),
   };
 }

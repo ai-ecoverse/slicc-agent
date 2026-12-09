@@ -12,6 +12,7 @@ import {
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
 import type { McpRequestOptions, Tool as McpTool } from '@earendil-works/pi-mcp';
+import { tmpOf } from '../kernel/exec.ts';
 import { scrubbedOutput } from '../secrets/scrub.ts';
 import type { McpExposure } from './config.ts';
 import { errorMessage, type McpServerConnection } from './connection.ts';
@@ -79,7 +80,8 @@ export function apiSaver(api: ToolExecutionApi, prefix: string, context: Context
   return spiller(
     async (path, data, using) => (await api.env?.writeFile(path, data, using))?.ok === true,
     () => `${api.callId}-${prefix}${++counter}`,
-    context
+    context,
+    tmpOf(api.env)
   );
 }
 

@@ -79,7 +79,15 @@ function wantedOf(plan: Plan, tail: number): Wanted[] {
   };
   return [
     ...(chosen.memory ? [{ ...base, kind: 'memory' as const }] : []),
-    ...(off ? [] : roots.map((root) => ({ ...base, kind: 'kb' as const, root, chosen: from }))),
+    ...(off
+      ? []
+      : roots.map((root) => ({
+          ...base,
+          kind: 'kb' as const,
+          root,
+          chosen: from,
+          allow: chosen.allow,
+        }))),
   ];
 }
 

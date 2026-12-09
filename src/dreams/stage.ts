@@ -1,6 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ConversationId } from '@earendil-works/pi-durable';
+import { quote } from '../kernel/env.ts';
 import type { Line } from '../memory/extract.ts';
 import { MemoryOriginDoc } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
@@ -18,6 +19,7 @@ import {
   run,
   type Shell,
   SOURCES,
+  TEMP,
 } from './kernel.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
@@ -91,6 +93,7 @@ export async function stageBundle(
   const dir = `${bundle.home}/${SOURCES}`;
   const config = `${bundle.home}/.config/wiki`;
   await written(env.createDir(dir, { recursive: true }, context));
+  await written(env.createDir(`${bundle.home}/${TEMP}`, { recursive: true }, context));
   await written(env.writeFile(`${dir}/MEMORY.md`, marked || '(empty)\n', context));
   await written(
     env.writeFile(`${dir}/transcript.md`, turns ? `${turns}\n` : '(no turns)\n', context)
@@ -99,10 +102,24 @@ export async function stageBundle(
   await written(
     env.writeFile(`${config}/config.json`, `${JSON.stringify({ root: reached.root })}\n`, context)
   );
+  const reads = await coneReads(kernel, job, owned ? undefined : shell, reached.root, context);
   return {
-    input: { ...job, from: staging.from, bundle, real: reached.root },
+    input: { ...job, from: staging.from, bundle, real: reached.root, reads },
     owner: reached.owner,
   };
+}
+
+async function coneReads(
+  kernel: DreamKernel,
+  job: Job,
+  shell: Shell | undefined,
+  root: string,
+  context: Context
+): Promise<boolean> {
+  const cone = shell ?? (await kernel.coneEnv(job.cone));
+  if (!cone) return false;
+  const tested = await run(cone, `test -r ${quote(root)} && test -x ${quote(root)}`, context);
+  return tested.code === 0;
 }
 
 export async function restoreBundle(

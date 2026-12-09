@@ -26,16 +26,26 @@ export interface ExecHooks {
   spawn?: (argv: readonly string[]) => readonly string[];
   tag?: (context: Context) => Promise<string | undefined>;
   abandonOnAbort?: boolean;
+  tmp?: string;
+}
+
+export const TMP = '/tmp';
+
+export function tmpOf(env: unknown): string {
+  const tmp = (env as { tmp?: unknown } | undefined)?.tmp;
+  return typeof tmp === 'string' && tmp ? tmp : TMP;
 }
 
 class Spill {
   readonly #chunks: Uint8Array[] = [];
   readonly #limit: { afterBytes: number; afterLines: number } | undefined;
+  readonly #dir: string;
   #bytes = 0;
   #lines = 0;
 
-  constructor(limit: ShellExecOptions['spill']) {
+  constructor(limit: ShellExecOptions['spill'], dir = TMP) {
     this.#limit = limit;
+    this.#dir = dir;
   }
 
   add(chunk: Uint8Array): void {
@@ -54,14 +64,14 @@ class Spill {
 
   async write(client: KernelClient): Promise<string | undefined> {
     if (!this.over) return undefined;
-    const path = `/tmp/slicc-agent-output-${crypto.randomUUID()}.log`;
+    const path = `${this.#dir}/slicc-agent-output-${crypto.randomUUID()}.log`;
     const all = new Uint8Array(this.#bytes);
     let offset = 0;
     for (const chunk of this.#chunks) {
       all.set(chunk, offset);
       offset += chunk.length;
     }
-    await client.fs.mkdir('/tmp');
+    await client.fs.mkdir(this.#dir);
     await client.fs.writeFile(path, all);
     return path;
   }
@@ -281,7 +291,7 @@ export async function execute(
   const argv = hooks.spawn ? [...hooks.spawn(given)] : given;
   if (context.abortSignal?.aborted)
     return err(new ExecutionError('aborted', 'The command was aborted'));
-  const spill = new Spill(options?.spill);
+  const spill = new Spill(options?.spill, hooks.tmp);
   let held = 0;
   let overflowed = false;
   let over = () => {

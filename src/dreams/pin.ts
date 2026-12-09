@@ -1,41 +1,29 @@
 import type { ToolHookCall } from '@earendil-works/pi-durable';
 import { MEMORY_WRITE } from '../memory/prompt.ts';
-import { SOURCES } from './kernel.ts';
+import { allowOf, judge, type Place, toolAllowed } from './allow.ts';
+import { resolved, within } from './paths.ts';
 import type { DreamInput } from './prompts.ts';
 
-export function resolved(path: string, cwd: string, home: string): string {
-  const absolute = path.startsWith('~/')
-    ? `${home}/${path.slice(2)}`
-    : path === '~'
-      ? home
-      : path.startsWith('/')
-        ? path
-        : `${cwd}/${path}`;
-  const parts: string[] = [];
-  for (const part of absolute.split('/')) {
-    if (!part || part === '.') continue;
-    if (part === '..') parts.pop();
-    else parts.push(part);
-  }
-  return `/${parts.join('/')}`;
-}
-
-export function within(path: string, dir: string): boolean {
-  return path === dir || path.startsWith(`${dir}/`);
+export function placeIn(input: DreamInput): Place {
+  return { root: input.real ?? input.root ?? '/', home: input.bundle?.home ?? '/' };
 }
 
 export function dreamPin(call: ToolHookCall, input: DreamInput): true | string {
-  const args = (call.arguments ?? {}) as { path?: unknown; scope?: unknown };
+  const args = (call.arguments ?? {}) as { path?: unknown; scope?: unknown; command?: unknown };
   if (input.kind === 'memory')
     return call.name === MEMORY_WRITE && args.scope !== 'global'
       ? true
       : `This dream changes only the memory of cone ${input.name}, with ${MEMORY_WRITE}.`;
-  if (call.name === 'bash') return true;
-  const root = input.real ?? input.root ?? '/';
-  const home = input.bundle?.home ?? '/';
-  const sources = `${home}/${SOURCES}`;
-  const path = typeof args.path === 'string' ? resolved(args.path, root, home) : undefined;
-  if (path && (call.name === 'write' || call.name === 'edit') && within(path, root)) return true;
-  if (path && call.name === 'read' && (within(path, root) || within(path, sources))) return true;
-  return `This dream writes only under ${root}, and reads only there and in ${sources}.`;
+  const allow = input.allow ?? allowOf(undefined);
+  const place = placeIn(input);
+  if (!toolAllowed(allow, call.name)) return `${call.name} isn't allowed in a dream.`;
+  if (call.name === 'bash') {
+    const judged = judge(typeof args.command === 'string' ? args.command : '', allow, place);
+    return 'refused' in judged ? `Refused: ${judged.refused}.` : true;
+  }
+  if (call.name !== 'write' && call.name !== 'edit') return true;
+  const path =
+    typeof args.path === 'string' ? resolved(args.path, place.root, place.home) : undefined;
+  if (path && within(path, place.root)) return true;
+  return `This dream writes only under ${place.root}.`;
 }
