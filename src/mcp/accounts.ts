@@ -32,6 +32,10 @@ export interface AccountSources {
   register: (server: string, tokenUrl: string) => Promise<void>;
   listed: () => McpConfig;
   file: McpFile;
+  plugins: {
+    on(entry: McpServerEntry): boolean;
+    turn(entry: McpServerEntry, on: boolean): Promise<void>;
+  };
 }
 
 type Kind = 'token' | 'oauth';
@@ -75,6 +79,22 @@ function row(
   };
 }
 
+function offRow(name: string, config: McpServerEntry['config']): AccountState {
+  const token = secretNames(config).length > 0;
+  return {
+    id: `${MCP_ACCOUNT}${name}`,
+    provider: name,
+    identity: new URL(config.url).host,
+    status: 'disconnected',
+    auth: token ? 'api-key' : 'oauth',
+    needs: null,
+    group: 'mcp',
+    store: 'vault',
+    ...(token ? { secret: 'token' as const } : {}),
+    state: 'off',
+  };
+}
+
 function plainRow(name: string, host: string, live: boolean, state: McpServerState): AccountState {
   return {
     id: `${MCP_ACCOUNT}${name}`,
@@ -107,6 +127,12 @@ export function mcpAccounts(
     return { connection, kind: kind as Kind };
   };
   const reread = () => records.refresh(BACKGROUND_CONTEXT).catch(() => undefined);
+  const plugged = (id: string) =>
+    sources
+      .listed()
+      .servers.find((entry) => entry.plugin !== undefined && `${MCP_ACCOUNT}${entry.name}` === id);
+  const off = (entry: McpServerEntry | undefined) =>
+    entry?.plugin !== undefined && entry.config.enabled !== false && !sources.plugins.on(entry);
   const located = new Map<string, { url: string; revision: number }>();
   const revise = (name: string, raw: string) => {
     const url = serverUrl(raw);
@@ -137,22 +163,38 @@ export function mcpAccounts(
       const { servers, refused } = sources.listed();
       const names = new Set(servers.map(({ name }) => name));
       for (const name of located.keys()) if (!names.has(name)) located.delete(name);
-      for (const { name, config } of servers) {
+      for (const entry of servers) {
+        const { name, config, plugin } = entry;
         const revision = revise(name, config.url);
-        const account = await rowOf(name, config);
+        const row = off(entry) ? offRow(name, config) : await rowOf(name, config);
+        const account = plugin ? { ...row, plugin } : row;
         rows.push(revision ? { ...account, urlRevision: revision } : account);
       }
       for (const { name, host } of refused) rows.push(plainRow(name, host, false, 'refused'));
       return rows;
     },
     async signIn(id) {
+      const seeded = plugged(id);
+      const waking = off(seeded) && seeded && !secretNames(seeded.config).length;
+      if (waking) await sources.plugins.turn(seeded, true);
       const { connection } = find(id, 'oauth');
+      if (waking) {
+        await connection.getClient().catch(() => undefined);
+        if (connection.state === 'connected')
+          throw new Error(`MCP server "${connection.name}" is on now, and it needs no sign-in.`);
+      }
       return beginSignIn(sources.oauth(connection.entry), connection.entry, {
         fetch: sources.fetch(connection.name),
         register: (tokenUrl) => sources.register(connection.name, tokenUrl),
       });
     },
     async connect(id, secret) {
+      const seeded = plugged(id);
+      if (seeded && off(seeded)) {
+        if (secret !== null) throw new Error(`${id} is off: turn it on or sign in first`);
+        await sources.plugins.turn(seeded, true);
+        return;
+      }
       const { connection, kind } = find(id);
       if (kind === 'oauth') {
         if (secret === null) throw new Error(`${id} needs a sign-in`);
@@ -167,10 +209,13 @@ export function mcpAccounts(
       restart(connection);
     },
     async disconnect(id) {
+      const seeded = plugged(id);
+      if (seeded && off(seeded)) return;
       const { connection, kind } = find(id);
       if (kind === 'oauth') await sources.oauth(connection.entry).forget();
       await reread();
-      restart(connection);
+      if (seeded) await sources.plugins.turn(seeded, false);
+      else restart(connection);
     },
     async serverUrl(id) {
       const name = id.slice(MCP_ACCOUNT.length);
@@ -181,6 +226,13 @@ export function mcpAccounts(
     async removeServer(id) {
       if (!id.startsWith(MCP_ACCOUNT))
         return { ok: false, code: 'not-found', reason: `${id} is not an MCP server` };
+      const seeded = plugged(id);
+      if (seeded)
+        return {
+          ok: false,
+          code: 'not-found',
+          reason: `"${seeded.name}" comes from the Agent Plugin ${seeded.plugin}, not mcp.json: uninstall the plugin to remove it.`,
+        };
       const { removed, ...edit } = await sources.file.remove(id.slice(MCP_ACCOUNT.length));
       if (removed) await sources.oauth(removed).forget();
       return edit as McpEdit;

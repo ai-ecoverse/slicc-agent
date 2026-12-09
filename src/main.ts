@@ -75,6 +75,7 @@ import {
   transportFetch,
   transportReach,
 } from './net.ts';
+import { type PluginPlace, pluginPlaces } from './plugins/plugins.ts';
 import { sliccPrompt } from './prompt.ts';
 import { AZURE, azureBase } from './providers.ts';
 import { ranExtension } from './ran/index.ts';
@@ -611,11 +612,16 @@ function kernelParts(client: KernelClient) {
   return [createActivity(), processGroups(client), backgroundJobs(client)] as const;
 }
 
-function mcpReach(scope: AgentWorkerScope, transport: Transport) {
+function mcpReach(
+  scope: AgentWorkerScope,
+  transport: Transport,
+  places: () => Promise<PluginPlace[]>
+) {
   return {
     cors: pageOnly(transport),
     origin: scope.location.origin,
     redirects: () => showsRedirects(transport),
+    places,
   };
 }
 
@@ -695,7 +701,7 @@ export async function start(
       codemode: codemode.length > 0,
       toolSearch: chosen.toolSearch,
       redirect: options.mcpRedirect ?? mcpRedirect(scope.location),
-      ...mcpReach(scope, client.transport),
+      ...mcpReach(scope, client.transport, pluginPlaces(home, HOME, people?.people)),
     },
     BACKGROUND_CONTEXT
   );
@@ -704,7 +710,7 @@ export async function start(
     intercept: gelatiere.intercept,
     assets: options.assets ?? packageAssets(),
   });
-  people?.follow([sources, skillsRuntime, sprinkles]);
+  people?.follow([sources, skillsRuntime, sprinkles, mcpRuntime]);
   let roles: ScoopsRuntime | undefined;
   const memoryRuntime = await memory.attach(
     {

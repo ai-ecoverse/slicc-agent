@@ -8,6 +8,13 @@ import {
 import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
 import { dirname } from '../kernel/paths.ts';
 import type { Licks } from '../licks/licks.ts';
+import {
+  component,
+  loadPlugins,
+  PLUGINS_DIR,
+  type PluginPlace,
+  pluginsOf,
+} from '../plugins/plugins.ts';
 import { PACKAGE_ROOTS, type PiPackages, piPackages } from '../roles/roles.ts';
 import type { Command, PrivateRevision } from '../services.ts';
 import { createState, type State } from '../state.ts';
@@ -119,10 +126,88 @@ async function installBuiltins(
   }
 }
 
+export interface PluginRoots {
+  roots(place: string): SkillRoot[];
+  problems: Diagnostic[];
+}
+
+export async function pluginSkillRoots(
+  places: readonly PluginPlace[],
+  context: Context
+): Promise<PluginRoots> {
+  const found = await loadPlugins(places, context);
+  const problems = found.problems.map((problem) => ({ ...problem, plugin: true }));
+  const roots: { place: string; root: SkillRoot }[] = [];
+  for (const plugin of found.plugins) {
+    const skills = await component(plugin, 'skills', 'directory', context);
+    if (skills.problem) problems.push({ ...skills.problem, plugin: true });
+    if (!skills.real) continue;
+    const { name, version, root } = plugin;
+    roots.push({
+      place: plugin.place,
+      root: {
+        dir: `${plugin.dir}/skills`,
+        source: 'plugin',
+        plugin: { name, root, ...(version === undefined ? {} : { version }) },
+      },
+    });
+  }
+  return {
+    roots: (place) => roots.filter((item) => item.place === place).map((item) => item.root),
+    problems,
+  };
+}
+
+function globalRoots(found: PluginRoots): SkillRoot[] {
+  return [{ dir: GLOBAL_DIR, source: 'global' }, ...found.roots(PLUGINS_DIR)];
+}
+
+export async function ownRoots(
+  files: PluginPlace['files'],
+  own: { home: string; dir?: string } | undefined,
+  tail: readonly SkillRoot[],
+  context: Context
+): Promise<{ roots: SkillRoot[]; problems: Diagnostic[] }> {
+  const everyone = { dir: PLUGINS_DIR, files };
+  if (!own) {
+    const found = await pluginSkillRoots([everyone], context);
+    return { roots: [...globalRoots(found), ...tail], problems: found.problems };
+  }
+  const mine = { dir: pluginsOf(own.home), files };
+  const found = await pluginSkillRoots([mine, everyone], context);
+  const skills: SkillRoot[] = own.dir
+    ? [
+        { dir: `${own.dir}/skills`, source: 'user' },
+        { dir: `${own.home}/.agents/skills`, source: 'user' },
+      ]
+    : userRoots([own.home]);
+  return {
+    roots: [...skills, ...found.roots(mine.dir), ...globalRoots(found), ...tail],
+    problems: found.problems,
+  };
+}
+
+function shownPath(path: string, home: string): string {
+  return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+}
+
+export function pluginLick(problem: Diagnostic, home: string) {
+  const path = shownPath(problem.path, home);
+  return {
+    channel: 'fswatch' as const,
+    source: `plugins:${path}`,
+    title: `Agent Plugin problem: ${path}`,
+    text: problem.message,
+    body: 'How SLICC loads Agent Plugins is in the slicc-agent README.',
+    target: 'cone' as const,
+    severity: 'warn' as const,
+    eventId: `${path}\n${problem.message}`,
+  };
+}
+
 export function problemLick(problem: Diagnostic, home: string) {
-  const path = problem.path.startsWith(`${home}/`)
-    ? `~${problem.path.slice(home.length)}`
-    : problem.path;
+  if (problem.plugin) return pluginLick(problem, home);
+  const path = shownPath(problem.path, home);
   return {
     channel: 'fswatch' as const,
     source: `skills:${path}`,
@@ -157,6 +242,7 @@ export function commandsOf(
       kind: 'skill' as const,
       ...(skill.source ? { source: skill.source } : {}),
       ...(skill.package ? { package: skill.package } : {}),
+      ...(skill.plugin ? { plugin: skill.plugin } : {}),
     })),
     SECRETS_ACTION,
   ];
@@ -196,25 +282,21 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
       const reported = new Set<string>();
       const reload = async (using: Context) => {
         const packages = await piPackages(env, PACKAGE_ROOTS, using);
-        const roots: SkillRoot[] = [
-          ...(options.people
-            ? [{ dir: GLOBAL_DIR, source: 'global' as const }]
-            : [
-                { dir: `${dir}/skills`, source: 'user' as const },
-                { dir: `${home}/.agents/skills`, source: 'user' as const },
-                { dir: GLOBAL_DIR, source: 'global' as const },
-              ]),
+        const tail: SkillRoot[] = [
           { dir: SKILLS_DIR, source: 'builtin' },
           ...packaged(packages, 'skills').map((dir) => ({ dir, source: 'package' as const })),
         ];
-        const loaded = await loadSkills(env, roots, using);
+        const shared = await ownRoots(env, options.people ? undefined : { home, dir }, tail, using);
+        const loaded = await loadSkills(env, shared.roots, using);
+        loaded.diagnostics.unshift(...shared.problems);
         const homesLoaded = new Map<string, Skill[]>();
         for (const at of homes()) {
           const files = await options.people?.envOf(at);
           if (!files) continue;
-          const found = await loadSkills(files, [...userRoots([at]), ...roots], using);
+          const theirs = await ownRoots(files, { home: at }, tail, using);
+          const found = await loadSkills(files, theirs.roots, using);
           homesLoaded.set(at, await labelPackages(files, found.skills, using));
-          loaded.diagnostics.push(...found.diagnostics);
+          loaded.diagnostics.push(...theirs.problems, ...found.diagnostics);
         }
         own = homesLoaded;
         const key = JSON.stringify(
@@ -273,10 +355,14 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
       };
       const watch = async (using: Context) => {
         const extra = options.people
-          ? userRoots(homes()).map((root) => ({ path: root.dir, recursive: true }))
+          ? [
+              ...userRoots(homes()).map((root) => ({ path: root.dir, recursive: true })),
+              ...homes().map((at) => ({ path: pluginsOf(at), recursive: true })),
+            ]
           : [
               { path: `${dir}/skills`, recursive: true },
               { path: `${home}/.agents/skills`, recursive: true },
+              { path: pluginsOf(home), recursive: true },
             ];
         const packageTargets = await userPackageTargets(using);
         const key = JSON.stringify([extra, packageTargets]);
@@ -286,6 +372,7 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
         const watched = await env.watch(
           [
             { path: GLOBAL_DIR, recursive: true },
+            { path: PLUGINS_DIR, recursive: true },
             { path: `${dir}/prompts` },
             ...packageTargets,
             ...extra,

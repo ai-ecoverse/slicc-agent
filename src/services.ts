@@ -424,6 +424,7 @@ export interface Command {
   kind: 'prompt' | 'skill' | 'action';
   source?: SkillSource;
   package?: SkillPackage;
+  plugin?: SkillPackage;
 }
 
 export const TRANSCRIPT_STATES = keys<AgentTranscript>({
@@ -579,6 +580,7 @@ export interface AccountState {
   vaultName?: string;
   state?: McpServerState;
   urlRevision?: number;
+  plugin?: string;
 }
 
 export type McpServerState =
@@ -588,7 +590,8 @@ export type McpServerState =
   | 'needs-auth'
   | 'failed'
   | 'disabled'
-  | 'refused';
+  | 'refused'
+  | 'off';
 
 export type McpRefusalCode =
   | 'bad-name'
