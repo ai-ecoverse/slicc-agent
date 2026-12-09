@@ -57,7 +57,8 @@ export interface ShtmlBlock {
 
 const LINES = /(\r\n|\r|\n)/;
 const LANG = /^[ \t]*([^ \t]*)/;
-const REFERENCE = /&#(?:([0-9]{1,7})|[xX]([0-9a-fA-F]{1,6}));/g;
+const DECODED = /\\([!-/:-@[-`{-~])|&#(?:([0-9]{1,7})|[xX]([0-9a-fA-F]{1,6}));|&equals;/g;
+const DIPS = new Set(['shtml', 'shtml=composer', 'shtml=toolbar']);
 const BLANK = /^[ \t]*$/;
 const ITEM = /^(?:[-+*]|([0-9]{1,9})[.)])(?=[ \t]|$)/;
 const RULE = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
@@ -164,12 +165,17 @@ function fenceOf(line: Line): Leaf | undefined {
   const fence = FENCE.exec(bare(line));
   if (!fence || (fence[1]?.[0] === '`' && fence[2]?.includes('`'))) return undefined;
   const [, mark = '', info = ''] = fence;
-  return { kind: 'fence', mark, indent: indent(line), shtml: langOf(info) === 'shtml', lines: [] };
+  return { kind: 'fence', mark, indent: indent(line), shtml: DIPS.has(langOf(info)), lines: [] };
 }
 
 function langOf(info: string): string {
-  return (LANG.exec(info)?.[1] ?? '').replace(REFERENCE, (_, decimal, hex) =>
-    String.fromCharCode(Math.min(Number.parseInt(decimal ?? hex, decimal ? 10 : 16), 0xfffd))
+  return (LANG.exec(info)?.[1] ?? '').replace(
+    DECODED,
+    (match, escaped, decimal, hex) =>
+      escaped ??
+      (match === '&equals;'
+        ? '='
+        : String.fromCharCode(Math.min(Number.parseInt(decimal ?? hex, decimal ? 10 : 16), 0xfffd)))
   );
 }
 
