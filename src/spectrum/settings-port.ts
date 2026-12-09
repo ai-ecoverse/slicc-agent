@@ -212,7 +212,7 @@ export class SettingsAdapter extends Emitter<Events> implements SettingsPort {
 
   accounts(): readonly Account[] {
     return this.#state().accounts.map(({ needs, urlRevision: _revision, state, ...rest }) => {
-      const account = state && state !== 'off' ? { ...rest, state } : rest;
+      const account = state ? { ...rest, state: state === 'off' ? 'disabled' : state } : rest;
       const url = this.#urls.get(account.id);
       const located = url ? { ...account, url } : account;
       const prompt = this.#prompts.get(account.id);

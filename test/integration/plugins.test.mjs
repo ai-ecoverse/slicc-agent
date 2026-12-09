@@ -15,6 +15,11 @@ const ECHOES = Array.from({ length: 3 }, () => [
   { answer: 'Done.' },
 ]).flat();
 const READY = Array.from({ length: 4 }, () => 'answer=Ready.');
+const SIGN_IN = [
+  'vault',
+  `oauth=${encodeURIComponent(JSON.stringify({ document: true, registers: false, resource: '/mcp-relay' }))}`,
+  `redirect=${encodeURIComponent(CALLBACK)}`,
+];
 
 const helpers = () => {
   const owner = new BroadcastChannel('slicc-held');
@@ -93,6 +98,32 @@ const helpers = () => {
       .filter((part) => part.type === 'tool')
       .map(({ tool }) => ({ name: tool.name, status: tool.status, output: tool.output }));
   window.cat = async (path) => (await window.kernel.run(['cat', path])).stdout;
+  window.find = (root, selector) => {
+    const found = root.querySelector(selector);
+    if (found) return found;
+    for (const node of root.querySelectorAll('*'))
+      if (node.shadowRoot) {
+        const inner = window.find(node.shadowRoot, selector);
+        if (inner) return inner;
+      }
+    return null;
+  };
+  window.signIn = (id) => {
+    window.signing = window.model.settings.connect(id).then(
+      () => 'ok',
+      (error) => error.message
+    );
+  };
+  window.signedIn = async () => {
+    const { location } = await window.authorize();
+    const back = new URL(location).searchParams;
+    new BroadcastChannel('slicc-mcp-oauth').postMessage({
+      code: back.get('code'),
+      state: back.get('state'),
+      iss: back.get('iss'),
+    });
+    return window.signing;
+  };
 };
 
 const query = (...parts) =>
@@ -162,7 +193,7 @@ test('a spec plugin: its immediate skills load as plugin skills, and its streama
   assert.equal(before.row.plugin, 'notes');
   assert.equal(before.row.auth, 'oauth');
   assert.equal(before.row.identity, 'mcp.test');
-  assert.equal(before.shown.state, undefined);
+  assert.equal(before.shown.state, 'disabled');
   assert.equal(before.shown.status, 'disconnected');
   assert.deepEqual(before.skills, [
     {
@@ -234,14 +265,11 @@ test('the fal vendor plugin end to end: its skills are in <available_skills>, it
 });
 
 test('signing in to the fal plugin server on the faux OAuth server turns it on and connects it, and its tools reach the agent', async (t) => {
-  const oauth = { document: true, registers: false, resource: '/mcp-relay' };
   const page = await boot(
     t,
     { [`${PLUGINS}/fal-ai`]: FAL_PLUGIN },
     `relay=${FAL_HOST}`,
-    'vault',
-    `oauth=${encodeURIComponent(JSON.stringify(oauth))}`,
-    `redirect=${encodeURIComponent(CALLBACK)}`,
+    ...SIGN_IN,
     ...ECHOES
   );
   await page.within(60000, () => window.row('mcp:fal')?.state === 'off');
@@ -251,27 +279,59 @@ test('signing in to the fal plugin server on the faux OAuth server turns it on a
     ),
     []
   );
-  await page.evaluate(() => {
-    window.signing = window.model.settings.connect('mcp:fal').then(
-      () => 'ok',
-      (error) => error.message
-    );
-  });
+  await page.evaluate(() => window.signIn('mcp:fal'));
   await page.within(60000, () => window.opens.at(-1)?.location.href.includes('/authorize'));
-  const result = await page.evaluate(async () => {
-    const { location } = await window.authorize();
-    const back = new URL(location).searchParams;
-    new BroadcastChannel('slicc-mcp-oauth').postMessage({
-      code: back.get('code'),
-      state: back.get('state'),
-      iss: back.get('iss'),
-    });
-    return window.signing;
-  });
-  assert.equal(result, 'ok');
+  assert.equal(await page.evaluate(() => window.signedIn()), 'ok');
   await page.within(60000, () => window.row('mcp:fal')?.state === 'connected');
   assert.equal((await echoed(page)).status, 'done');
   assert.equal((await page.evaluate(() => window.row('mcp:fal'))).plugin, 'fal-ai');
+});
+
+test('Settings shows an installed plugin server as Disabled without a sign-in, and connect with no secret on the spectrum adapter still turns it on', async (t) => {
+  const page = await boot(
+    t,
+    { [`${PLUGINS}/fal-ai`]: FAL_PLUGIN },
+    `relay=${FAL_HOST}`,
+    ...SIGN_IN,
+    ...READY
+  );
+  await page.within(60000, () => window.row('mcp:fal')?.state === 'off');
+  await page.evaluate(async () => {
+    await import('/node_modules/@ai-ecoverse/slicc-spectrum/dist/slicc-ui.js');
+    const view = document.createElement('slicc-settings');
+    view.model = window.model;
+    document.body.append(view);
+    window.shown = () => {
+      const row = window.find(view.shadowRoot, '.account[data-id="mcp:fal"]');
+      return (
+        row && {
+          state: row.querySelector('.state')?.textContent.trim(),
+          actions: [...row.querySelectorAll('[data-action]')].map(({ dataset }) => dataset.action),
+        }
+      );
+    };
+  });
+  await page.within(60000, () => window.shown()?.state);
+  const before = await page.evaluate(() => ({
+    account: window.model.settings.accounts().find(({ id }) => id === 'mcp:fal'),
+    shown: window.shown(),
+  }));
+  assert.equal(before.account.state, 'disabled');
+  assert.equal(before.account.status, 'disconnected');
+  assert.equal(before.shown.state, 'Disabled');
+  assert.deepEqual(before.shown.actions, ['remove-server']);
+  await page.evaluate(() => window.signIn('mcp:fal'));
+  await page.within(60000, () => window.opens.at(-1)?.location.href.includes('/authorize'));
+  assert.equal(await page.evaluate(() => window.signedIn()), 'ok');
+  await page.within(60000, () => window.row('mcp:fal')?.state === 'connected');
+  await page.within(60000, () => window.shown()?.state === 'Connected');
+  const after = await page.evaluate(() =>
+    window.model.settings.accounts().find(({ id }) => id === 'mcp:fal')
+  );
+  assert.deepEqual(
+    { state: after.state, status: after.status, plugin: after.plugin },
+    { state: 'connected', status: 'connected', plugin: 'fal-ai' }
+  );
 });
 
 test("a plugin server whose name mcp.json also has is skipped with a problem lick, and mcp.json's server is the one listed", async (t) => {
