@@ -255,7 +255,7 @@ test('a composer dip and a toolbar dip lick their cone and keep their own state,
   assert.deepEqual(page.errors, []);
 });
 
-test('only shtml, shtml=composer and shtml=toolbar take a place, read with escapes and references decoded as spectrum reads them, so shtml=Composer, shtml=sidebar and an open fence are code', async (t) => {
+test('only shtml, shtml=composer and shtml=toolbar take a place, read with escapes and references decoded as spectrum reads them, so shtml=Composer, shtml=sidebar, a backslash before a letter and an open fence are code', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const text = [
@@ -275,6 +275,10 @@ test('only shtml, shtml=composer and shtml=toolbar take a place, read with escap
     '',
     '~~~shtml\\\\=toolbar',
     '<title>Escaped backslash</title>',
+    '~~~',
+    '',
+    '~~~s\\html=composer',
+    '<title>Not an escape</title>',
     '~~~',
     '',
     '```shtml&#61;toolbar',
