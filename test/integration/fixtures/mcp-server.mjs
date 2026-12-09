@@ -114,7 +114,7 @@ function createAuthorizer(state, settings, cors) {
       if (url.pathname.startsWith('/.well-known/')) await settings.hold?.(url);
       if (url.pathname.startsWith('/.well-known/oauth-protected-resource'))
         return json({
-          resource: `${url.origin}/mcp`,
+          resource: `${url.origin}${settings.resource ?? '/mcp'}`,
           authorization_servers: [origin],
           scopes_supported: ['docs.read'],
         });

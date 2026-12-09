@@ -2,6 +2,10 @@ export function configPath(home: string, dir = `${home}/.pi/agent`): string {
   return `${dir}/mcp.json`;
 }
 
+export function pluginStatePath(home: string, dir = `${home}/.pi/agent`): string {
+  return `${dir}/mcp-plugins.json`;
+}
+
 export function logPath(home: string, dir = `${home}/.pi/agent`): string {
   return `${dir}/mcp.log`;
 }

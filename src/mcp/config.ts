@@ -24,6 +24,7 @@ export interface McpOAuthConfig {
 export interface McpServerEntry {
   name: string;
   config: McpServerConfig;
+  plugin?: string;
 }
 
 export interface McpConfigProblem {
@@ -103,10 +104,15 @@ function urlSecret(url: URL): string | undefined {
   return undefined;
 }
 
-type Failed = McpConfigProblem & { code: McpRefusalCode };
+export type Failed = McpConfigProblem & { code: McpRefusalCode };
 type Checked = McpServerConfig | Failed;
 
-function fail(server: string, code: McpRefusalCode, message: string, field?: string): Failed {
+export function fail(
+  server: string,
+  code: McpRefusalCode,
+  message: string,
+  field?: string
+): Failed {
   return { server, ...(field ? { field } : {}), message, code };
 }
 
@@ -276,7 +282,7 @@ export function validateServer(name: string, raw: unknown, origin?: string): Che
   return config as unknown as McpServerConfig;
 }
 
-function canonical(name: string): string {
+export function canonical(name: string): string {
   return name.replace(/-/g, '_');
 }
 

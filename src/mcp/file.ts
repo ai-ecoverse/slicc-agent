@@ -52,7 +52,7 @@ function rendered(root: Record<string, unknown>, servers: Record<string, unknown
   return `${JSON.stringify({ ...root, mcpServers: servers }, null, 2)}\n`;
 }
 
-async function replace(
+export async function replace(
   env: ExecutionEnv,
   path: string,
   text: string,

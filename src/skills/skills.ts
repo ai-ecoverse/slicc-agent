@@ -1,13 +1,17 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { locate } from '../plugins/plugins.ts';
 import { parseFrontmatter } from '../roles/frontmatter.ts';
 
 export const MAX_NAME_LENGTH = 64;
 export const MAX_DESCRIPTION_LENGTH = 1024;
 
-export type SkillFiles = Pick<ExecutionEnv, 'readTextFile' | 'listDir' | 'canonicalPath'>;
+export type SkillFiles = Pick<
+  ExecutionEnv,
+  'readTextFile' | 'listDir' | 'canonicalPath' | 'fileInfo'
+>;
 
-export type SkillSource = 'user' | 'global' | 'package' | 'builtin';
+export type SkillSource = 'user' | 'global' | 'package' | 'builtin' | 'plugin';
 
 export const PNPM_DIR = '/usr/local/share/pnpm/';
 
@@ -24,11 +28,13 @@ export interface Skill {
   source: SkillSource;
   disableModelInvocation: boolean;
   package?: SkillPackage;
+  plugin?: SkillPackage;
 }
 
 export interface Diagnostic {
   path: string;
   message: string;
+  plugin?: boolean;
 }
 
 export interface Loaded {
@@ -39,6 +45,7 @@ export interface Loaded {
 export interface SkillRoot {
   dir: string;
   source: SkillSource;
+  plugin?: SkillPackage & { root: string };
 }
 
 function dirname(path: string): string {
@@ -141,6 +148,44 @@ export async function loadSkillsFromDir(
   return out;
 }
 
+async function pluginSkills(
+  files: SkillFiles,
+  dir: string,
+  plugin: SkillPackage & { root: string },
+  context: Context
+): Promise<Loaded> {
+  const out: Loaded = { skills: [], diagnostics: [] };
+  const listed = await files.listDir(dir, context);
+  if (!listed.ok) return out;
+  const { root, ...named } = plugin;
+  const entries = [...listed.value].sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (entry.kind === 'file') continue;
+    const path = `${dir}/${entry.name}/SKILL.md`;
+    const found = await locate(files, root, path, context);
+    if (found?.outside) {
+      const message = 'SKILL.md resolves outside its Agent Plugin, so the skill is skipped';
+      out.diagnostics.push({ path, message, plugin: true });
+    }
+    if (!found || found.outside || found.kind !== 'file') continue;
+    const read = await files.readTextFile(found.real, context);
+    const loaded = read.ok
+      ? skillFromText(read.value, path, 'plugin')
+      : { skills: [], diagnostics: [{ path, message: read.error.message }] };
+    out.diagnostics.push(...loaded.diagnostics.map((item) => ({ ...item, plugin: true })));
+    for (const skill of loaded.skills) {
+      if (validateName(skill.name).length || skill.description.length > MAX_DESCRIPTION_LENGTH)
+        out.diagnostics.push({
+          path,
+          message: "the skill doesn't follow the Agent Skills specification, so it is skipped",
+          plugin: true,
+        });
+      else out.skills.push({ ...skill, plugin: named });
+    }
+  }
+  return out;
+}
+
 export async function loadSkills(
   files: SkillFiles,
   roots: readonly SkillRoot[],
@@ -151,7 +196,9 @@ export async function loadSkills(
   const diagnostics: Diagnostic[] = [];
   const collisions: Diagnostic[] = [];
   for (const root of roots) {
-    const found = await loadSkillsFromDir(files, root.dir, root.source, context);
+    const found = root.plugin
+      ? await pluginSkills(files, root.dir, root.plugin, context)
+      : await loadSkillsFromDir(files, root.dir, root.source, context);
     diagnostics.push(...found.diagnostics);
     for (const skill of found.skills) {
       if (seen.has(skill.filePath)) continue;

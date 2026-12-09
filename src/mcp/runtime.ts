@@ -1,9 +1,10 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { Registry } from '@earendil-works/pi-durable';
-import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
+import type { ExecutionEnv, FileWatcher, WatchTarget } from '@earendil-works/pi-durable/env';
 import { StreamableHttpTransport } from '@earendil-works/pi-mcp';
 import type { LickEvent, Licks } from '../licks/licks.ts';
 import { hash } from '../licks/sources.ts';
+import { loadPlugins, type PluginPlace } from '../plugins/plugins.ts';
 import type { McpServerSource } from '../secrets/endpoints.ts';
 import { scrubText } from '../secrets/scrub.ts';
 import type { PlainStore } from '../secrets/store.ts';
@@ -22,7 +23,8 @@ import { type McpRecords, resolveHeaders, secretNames } from './credentials.ts';
 import { mcpFile } from './file.ts';
 import { authProvider as oauthAuth, StoredOAuth } from './oauth.ts';
 import { offPage } from './off-page.ts';
-import { configPath, logPath, shown } from './paths.ts';
+import { configPath, logPath, pluginStatePath, shown } from './paths.ts';
+import { loadPluginServers, readState, type TurnedOn, turnedOn, writeState } from './plugins.ts';
 import { patchSse } from './sse.ts';
 
 export const MCP_LOG_MAX_BYTES = 5 * 1024 * 1024;
@@ -56,6 +58,7 @@ export interface McpAttach {
   redirect: string;
   origin: string;
   redirects: () => boolean;
+  places?: () => Promise<PluginPlace[]>;
 }
 
 export interface ServerStatus {
@@ -73,8 +76,13 @@ export interface McpRuntime extends McpAccounts {
   close(context: Context): Promise<void>;
 }
 
-export function problemLick(problem: McpConfigProblem, home: string, dir?: string): LickEvent {
-  const file = shown(configPath(home, dir), home);
+export function problemLick(
+  problem: McpConfigProblem,
+  home: string,
+  dir?: string,
+  path = configPath(home, dir)
+): LickEvent {
+  const file = shown(path, home);
   const where = problem.server ? `server "${problem.server}"` : file;
   const field = problem.field ? `, field ${problem.field}` : '';
   return {
@@ -168,6 +176,47 @@ function serverLog(options: McpAttach, context: Context) {
   };
 }
 
+export function rewatcher(env: ExecutionEnv, onChange: () => void) {
+  let watcher: FileWatcher | undefined;
+  let watching: string | undefined;
+  return {
+    async watch(targets: WatchTarget[], context: Context) {
+      const key = JSON.stringify(targets);
+      if (key === watching) return;
+      watching = key;
+      await watcher?.stop(context);
+      const watched = await env.watch(targets, onChange, context);
+      watcher = watched.ok ? watched.value : undefined;
+    },
+    stop: (context: Context) => watcher?.stop(context),
+  };
+}
+
+export function switcher(
+  env: ExecutionEnv,
+  path: string,
+  home: string,
+  reload: () => Promise<void>,
+  context: Context
+) {
+  let turning: Promise<unknown> = Promise.resolve();
+  return (entry: McpServerEntry, on: boolean) => {
+    const next = turning.then(async () => {
+      const kept = (await readState(env, path, context)).filter(
+        (item) => item.plugin !== entry.plugin || item.server !== entry.name
+      );
+      const state = on
+        ? [...kept, { plugin: entry.plugin as string, server: entry.name, config: entry.config }]
+        : kept;
+      if (!(await writeState(env, path, state, context)))
+        throw new Error(`Couldn't write ${shown(path, home)}, so "${entry.name}" is unchanged.`);
+      await reload();
+    });
+    turning = next.catch(() => undefined);
+    return next;
+  };
+}
+
 export async function attachMcp(
   catalog: McpCatalog,
   options: McpAttach,
@@ -178,8 +227,9 @@ export async function attachMcp(
   catalog.toolSearchOn = options.toolSearch;
   const reported = new Set<string>();
   const report = async (lick: LickEvent | undefined, using: Context) => {
-    if (!lick?.eventId || reported.has(lick.eventId)) return;
-    reported.add(lick.eventId);
+    const key = `${lick?.source}\n${lick?.eventId}`;
+    if (!lick?.eventId || reported.has(key)) return;
+    reported.add(key);
     await options.licks.deliver(lick, using).catch(() => undefined);
   };
   const listeners = new Set<() => void>();
@@ -236,15 +286,40 @@ export async function attachMcp(
     catalog.connections.set(entry.name, connection);
     void connection.getClient().catch(() => undefined);
   };
+  const statePath = pluginStatePath(home, options.agentDir);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void reload(context).catch(() => undefined), options.reloadMs);
+  };
+  const watcher = rewatcher(env, schedule);
+  const watch = (places: readonly PluginPlace[], using: Context) =>
+    watcher.watch(
+      [
+        { path: configPath(home, options.agentDir) },
+        { path: statePath },
+        ...places.map((place) => ({ path: place.dir, recursive: true })),
+      ],
+      using
+    );
+  let turned: TurnedOn[] = [];
   const reload = async (using: Context) => {
     const read = await env.readTextFile(configPath(home, options.agentDir), using);
     const parsed = parseMcpConfig(read.ok ? read.value : undefined, options.origin);
     for (const problem of parsed.problems)
       await report(problemLick(problem, home, options.agentDir), using);
-    listed = parsed;
+    const places = (await options.places?.()) ?? [];
+    await watch(places, using);
+    const plugged = await loadPluginServers(places, parsed, options.origin, loadPlugins, using);
+    for (const problem of plugged.problems)
+      await report(problemLick(problem, home, options.agentDir, problem.file), using);
+    turned = await readState(env, statePath, using);
+    listed = { ...parsed, servers: [...parsed.servers, ...plugged.servers] };
     const wanted = new Map(
-      parsed.servers
-        .filter((entry) => entry.config.enabled !== false)
+      listed.servers
+        .filter(
+          (entry) => entry.config.enabled !== false && (!entry.plugin || turnedOn(turned, entry))
+        )
         .map((entry) => [entry.name, entry])
     );
     const closing: Promise<void>[] = [];
@@ -262,18 +337,8 @@ export async function attachMcp(
     notify();
     await Promise.all(closing);
   };
+  const turn = switcher(env, statePath, home, () => reload(context), context);
   await reload(context);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const schedule = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => void reload(context).catch(() => undefined), options.reloadMs);
-  };
-  const watched = await env.watch(
-    [{ path: configPath(home, options.agentDir) }],
-    schedule,
-    context
-  );
-  const watcher: FileWatcher | undefined = watched.ok ? watched.value : undefined;
   const restart = (connection: McpServerConnection) => {
     open(connection.entry);
     void connection.close();
@@ -295,6 +360,7 @@ export async function attachMcp(
         register: (server, url) => vault.token(server, url),
         listed: () => listed,
         file: mcpFile(env, configPath(home, options.agentDir), home, context, options.origin),
+        plugins: { on: (entry) => turnedOn(turned, entry), turn },
       },
       restart,
       listeners
@@ -310,7 +376,7 @@ export async function attachMcp(
     async close(using) {
       clearTimeout(timer);
       stopRecords();
-      await watcher?.stop(using);
+      await watcher.stop(using);
       const all = [...catalog.connections.values()];
       catalog.connections.clear();
       await Promise.all(all.map((connection) => connection.close()));
