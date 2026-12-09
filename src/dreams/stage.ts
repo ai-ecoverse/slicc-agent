@@ -19,6 +19,7 @@ import {
   run,
   type Shell,
   SOURCES,
+  TEMP,
 } from './kernel.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
@@ -92,6 +93,7 @@ export async function stageBundle(
   const dir = `${bundle.home}/${SOURCES}`;
   const config = `${bundle.home}/.config/wiki`;
   await written(env.createDir(dir, { recursive: true }, context));
+  await written(env.createDir(`${bundle.home}/${TEMP}`, { recursive: true }, context));
   await written(env.writeFile(`${dir}/MEMORY.md`, marked || '(empty)\n', context));
   await written(
     env.writeFile(`${dir}/transcript.md`, turns ? `${turns}\n` : '(no turns)\n', context)

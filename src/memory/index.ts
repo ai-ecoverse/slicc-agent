@@ -57,7 +57,7 @@ export function setupMemory(registry: Registry): MemorySetup {
   const schedule = scheduler(ready, task, settings);
   const idle = idleTask(ready, schedule, settings);
   const compaction = coneCompaction(ready, settingsText(ready));
-  const dreaming = setupDreams(ready, settingsText(ready), tool);
+  const dreaming = setupDreams(ready, settingsText(ready), tool, registry);
   const extension = defineExtension({
     name: 'slicc-memory',
     sections: [contextSection(ready), memorySection(ready)],

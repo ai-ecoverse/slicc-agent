@@ -10,15 +10,17 @@ import {
   defineExtension,
   type Harness,
   type JsonObject,
+  type Registry,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { type AgentsState, ranked } from '../agents.ts';
 import type { EnvRoute, EnvTargetLike } from '../kernel/env.ts';
+import { McpAllowDoc } from '../mcp/allow.ts';
 import type { Host } from '../memory/prompt.ts';
 import { whoIs } from '../memory/prompt.ts';
 import { USAGE } from '../memory/runtime.ts';
-import { allowOf } from './allow.ts';
+import { allowOf, mcpAllowOf, toolAllowed } from './allow.ts';
 import { DREAM_ENV, dreamWraps } from './env.ts';
 import { dreamPin } from './pin.ts';
 import { type DreamInput, type DreamKind, promptOf } from './prompts.ts';
@@ -46,14 +48,14 @@ type Input = DreamInput & JsonObject;
 
 export function dreamAgent(
   input: DreamInput,
-  tools: { memory: ToolRegistration; coding: readonly ToolRegistration[] }
+  tools: { memory: ToolRegistration; offered: readonly ToolRegistration[] }
 ): AgentChange {
   const kb = input.kind === 'kb';
-  const allowed = (input.allow ?? allowOf(undefined)).tools;
+  const allow = input.allow ?? allowOf(undefined);
   return {
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel as ModelThinkingLevel } : {}),
-    tools: kb ? tools.coding.filter((tool) => allowed.includes(tool.name)) : [tools.memory],
+    tools: kb ? tools.offered.filter((tool) => toolAllowed(allow, tool.name)) : [tools.memory],
     maxTurns: kb ? KB_TURNS : MEMORY_TURNS,
     ...(kb && input.real ? { cwd: input.real } : {}),
   };
@@ -75,10 +77,15 @@ export function coneOf(host: Pick<Host, 'agents'>, caller: string | null): strin
   );
 }
 
+export function mcpAllowFor(input: DreamInput): string[] {
+  return input.kind === 'kb' ? mcpAllowOf(input.allow ?? allowOf(undefined)) : [];
+}
+
 export function setupDreams(
   ready: Promise<Host>,
   text: (context: Context) => Promise<string | undefined>,
-  memory: ToolRegistration
+  memory: ToolRegistration,
+  registry: Pick<Registry, 'snapshot'>
 ) {
   let attached: DreamAttach | undefined;
   const { promise: bound, resolve: attach } = Promise.withResolvers<DreamAttach>();
@@ -90,11 +97,30 @@ export function setupDreams(
   const coding = (CodingTools.tools as readonly ToolRegistration[]).filter((tool) =>
     CODING.includes(tool.name)
   );
+  const offered = () =>
+    registry
+      .snapshot()
+      .tools()
+      .map(({ tool }) => tool as ToolRegistration);
   const dreaming = dreams<Input>({
     name: DREAM,
     prompt: ({ input }) => promptOf(input),
     pin: (call, dream) => dreamPin(call, dream.input),
-    agent: ({ input }) => dreamAgent(input, { memory, coding }),
+    async create(init, { input }, context) {
+      const host = await ready;
+      const made = await host.harness.createConversation(
+        {
+          ownership: { kind: 'ownerless' },
+          agent: dreamAgent(input, { memory, offered: offered() }),
+          async init(tx, id) {
+            await init(tx, id);
+            (await tx.doc(McpAllowDoc, id)).allow = mcpAllowFor(input);
+          },
+        },
+        context
+      );
+      return made.id;
+    },
   });
   const { runner, next } = dreamRunner({ ready, attached: () => attached, dreaming });
   const enqueue = enqueuer({ ready, attached: () => attached, settings, next });

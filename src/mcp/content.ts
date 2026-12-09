@@ -179,10 +179,11 @@ export function scriptResult(result: CallToolResult): Record<string, unknown> {
 export function spiller(
   write: (path: string, data: string | Uint8Array, context: Context) => Promise<boolean>,
   id: () => string,
-  context: Context
+  context: Context,
+  dir = '/tmp'
 ): Saver {
   return async (data, extension) => {
-    const path = `/tmp/slicc-mcp-${id().replace(/[^\w-]/g, '_')}${extension}`;
+    const path = `${dir}/slicc-mcp-${id().replace(/[^\w-]/g, '_')}${extension}`;
     if (!(await write(path, data, context))) throw new Error(`could not write ${path}`);
     return path;
   };

@@ -11,6 +11,7 @@ export const DREAM_AGENT = 'dream:';
 export const DREAM_UMASK = 0o002;
 export const DREAM_HOME_MODE = 0o700;
 export const SOURCES = 'sources';
+export const TEMP = 'tmp';
 export const SHARED_GROUPS = new Set(['root', 'sudo', 'users', 'nogroup', 'wheel', 'adm']);
 
 export type Bundle = { root: string; key: string; user: string; home: string; agentId: string };
@@ -159,7 +160,7 @@ export function coneGrantScripts(bundle: Bundle, root: string, cone: string) {
 }
 
 export function restoreScript(bundle: Bundle, root: string, owner: string): string {
-  return `crontab -r -u ${quote(bundle.user)} 2>/dev/null; rm -rf -- ${quote(`${bundle.home}/${SOURCES}`)}; chown -hR --from=${quote(bundle.user)} -- ${quote(owner)} ${quote(root)}`;
+  return `crontab -r -u ${quote(bundle.user)} 2>/dev/null; rm -rf -- ${quote(`${bundle.home}/${SOURCES}`)} ${quote(`${bundle.home}/${TEMP}`)}; chown -hR --from=${quote(bundle.user)} -- ${quote(owner)} ${quote(root)}`;
 }
 
 export async function wikiRoot(shell: Shell | undefined, context: Context): Promise<string | null> {
@@ -199,7 +200,7 @@ export function dreamKernel(options: {
       return new SliccKernelEnv(await client(bundle), { cwd: bundle.home });
     },
     async route(bundle) {
-      return { client: await client(bundle), home: bundle.home };
+      return { client: await client(bundle), home: bundle.home, tmp: `${bundle.home}/${TEMP}` };
     },
     async coneRoute(cone) {
       if (!pool) throw new Error('this SLICC has no kernel users');

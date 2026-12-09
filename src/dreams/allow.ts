@@ -6,6 +6,7 @@ import {
   type SyntaxNode,
   type Word,
 } from 'unbash';
+import { allows, EXCLUDED, mcpEntries } from '../mcp/allow.ts';
 import { resolved, within } from './paths.ts';
 
 export type Allow = { tools: string[]; commands: string[] };
@@ -178,27 +179,61 @@ function words(entry: string): string[] {
   return entry.split(/\s+/).filter(Boolean);
 }
 
-export function allowOf(changes: { tools?: unknown; commands?: unknown } | undefined): Allow {
-  const apply = (base: readonly string[], given: unknown, shown: (entry: string) => string) => {
-    const kept = new Set(base);
-    for (const change of Array.isArray(given) ? given : []) {
-      if (typeof change !== 'string') continue;
-      const removed = change.startsWith('-');
-      const entry = shown(removed ? change.slice(1) : change);
-      if (!entry) continue;
-      if (removed) kept.delete(entry);
-      else kept.add(entry);
+const CODEMODE_TOOL = 'codemode';
+
+const MCP_NAME = /^[A-Za-z0-9_*]+$/;
+
+export function mcpTool(name: string): boolean {
+  return (mcpEntries([name]) ?? []).length > 0 && MCP_NAME.test(name);
+}
+
+function toolEntry(entry: string): string {
+  return DREAM_TOOLS.includes(entry) || entry === CODEMODE_TOOL || mcpTool(entry) ? entry : '';
+}
+
+function changed(
+  base: readonly string[],
+  given: unknown,
+  shown: (entry: string) => string,
+  excludes: (entry: string) => boolean
+) {
+  const kept = new Set(base);
+  for (const change of Array.isArray(given) ? given : []) {
+    if (typeof change !== 'string') continue;
+    const removed = change.startsWith(EXCLUDED);
+    const entry = shown(removed ? change.slice(EXCLUDED.length) : change);
+    if (!entry) continue;
+    if (!removed) {
+      kept.delete(`${EXCLUDED}${entry}`);
+      kept.add(entry);
+      continue;
     }
-    return [...kept];
-  };
-  const tools = apply(DREAM_TOOLS, changes?.tools, (entry) =>
-    DREAM_TOOLS.includes(entry) ? entry : ''
-  );
-  const commands = apply([...READS, ...WRITES], changes?.commands, (entry) => {
-    const named = words(entry);
-    return named.length && !NEVER.has(named[0] as string) ? named.join(' ') : '';
-  });
+    kept.delete(entry);
+    if (excludes(entry)) kept.add(`${EXCLUDED}${entry}`);
+  }
+  return [...kept];
+}
+
+function commandEntry(entry: string): string {
+  const named = words(entry);
+  return named.length && !NEVER.has(named[0] as string) ? named.join(' ') : '';
+}
+
+export function allowOf(changes: { tools?: unknown; commands?: unknown } | undefined): Allow {
+  const tools = changed(DREAM_TOOLS, changes?.tools, toolEntry, mcpTool);
+  const commands = changed([...READS, ...WRITES], changes?.commands, commandEntry, () => false);
   return { tools, commands };
+}
+
+export function mcpAllowOf(allow: Allow): string[] {
+  return allow.tools.filter((entry) =>
+    mcpTool(entry.startsWith(EXCLUDED) ? entry.slice(EXCLUDED.length) : entry)
+  );
+}
+
+export function toolAllowed(allow: Allow, name: string): boolean {
+  if (mcpTool(name)) return allows(mcpAllowOf(allow), name);
+  return allow.tools.includes(name);
 }
 
 function scan(node: SyntaxNode): string | null {
@@ -361,4 +396,23 @@ export function judge(source: string, allow: Allow, place: Place): Judged {
 
 export function allowedText(allow: Allow): string {
   return allow.commands.map((entry) => `\`${entry}\``).join(', ');
+}
+
+export function extraText(allow: Allow): string {
+  const more = allow.tools.filter(
+    (entry) => !DREAM_TOOLS.includes(entry) && !entry.startsWith(EXCLUDED)
+  );
+  if (!more.length) return '';
+  const without = allow.tools.filter((entry) => entry.startsWith(EXCLUDED));
+  const listed = more.map((entry) => `\`${entry}\``).join(', ');
+  const except = without.length
+    ? ` except ${without.map((entry) => `\`${entry.slice(EXCLUDED.length)}\``).join(', ')}`
+    : '';
+  const mcp = more.some(mcpTool)
+    ? " MCP tools run in the SLICC worker, not as this dream's user, so the limits of the bundle don't hold them."
+    : '';
+  const codemode = more.includes(CODEMODE_TOOL)
+    ? ' A codemode script reaches only the tools you may call, through the same checks.'
+    : '';
+  return `You may also call ${listed}${except}.${codemode}${mcp}`;
 }

@@ -29,14 +29,26 @@ export function mcpEntries(names: readonly string[] | undefined): string[] | nul
   return names.filter((name) => name.startsWith('mcp__') || RESOURCE_NAMES.has(name));
 }
 
+export const EXCLUDED = '-';
+
+function split(allow: readonly string[]): { kept: string[]; dropped: string[] } {
+  const kept = allow.filter((entry) => !entry.startsWith(EXCLUDED));
+  const dropped = allow
+    .filter((entry) => entry.startsWith(EXCLUDED))
+    .map((entry) => entry.slice(EXCLUDED.length));
+  return { kept, dropped };
+}
+
 export function allows(allow: readonly string[] | null, name: string): boolean {
-  return allow === null || nameMatcher(allow)(name);
+  if (allow === null) return true;
+  const { kept, dropped } = split(allow);
+  return nameMatcher(kept)(name) && !nameMatcher(dropped)(name);
 }
 
 export function serverAllowed(allow: readonly string[] | null, server: string): boolean {
   if (allow === null) return true;
   const prefix = `${mcpNamespace(server)}__`;
-  return allow.some((entry) => {
+  return split(allow).kept.some((entry) => {
     if (entry.startsWith(prefix)) return true;
     if (!entry.includes('*')) return false;
     return prefix.startsWith(entry.slice(0, entry.indexOf('*')));

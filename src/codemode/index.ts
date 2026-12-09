@@ -27,6 +27,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import { boundedDeltas } from '../checkpoints.ts';
+import { tmpOf } from '../kernel/exec.ts';
 import { scrubItems } from '../secrets/scrub.ts';
 
 export const CODEMODE = 'codemode';
@@ -234,7 +235,7 @@ export function truncate(
 }
 
 async function spill(api: ToolExecutionApi, text: string, context: Context): Promise<string> {
-  const path = `/tmp/slicc-codemode-${api.callId.replace(/[^\w-]/g, '_')}.txt`;
+  const path = `${tmpOf(api.env)}/slicc-codemode-${api.callId.replace(/[^\w-]/g, '_')}.txt`;
   const written = await api.env?.writeFile(path, text, context);
   return written?.ok ? path : '';
 }

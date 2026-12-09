@@ -32,14 +32,17 @@ const helpers = () => {
       return null;
     }
   };
-  window.boot = async (steps, users, prepare) => {
+  window.boot = async (steps, users, prepare, extra = []) => {
     const { bootKernel } = await import('/kernel.js');
     await import('/dist-test/page.js');
     const kernel = await bootKernel({}, users ? { users } : {});
     window.kernel = kernel;
     window.sh = (command, user) => kernel.run(['bash', '-c', command], user ? { user } : {});
     if (prepare) await window.sh(prepare);
-    const params = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
+    const params = new URLSearchParams([
+      ...steps.map((step) => ['step', JSON.stringify(step)]),
+      ...extra,
+    ]);
     window.owner = await startTracked({
       worker: () => {
         window.worker = new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' });
@@ -495,4 +498,97 @@ test('dreams: a knowledge-base dream runs only the allowed commands, reads as th
   assert.equal(seen.files.copy, '');
   assert.equal(seen.files.owners, 'cone\ncone\n');
   assert.notEqual(seen.leak, 0);
+});
+
+const script = (code) => tool('codemode', { code });
+
+test('dreams: dream.allow.tools lets a dream call codemode and MCP tools by name or pattern, and a codemode script reaches nothing the dream could not call', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const settings = (tools) =>
+    JSON.stringify({
+      ...QUIET,
+      dream: { idleMinutes: 0, memory: false, bundles: ['/home/cone/kb'], allow: { tools } },
+    });
+  const servers = JSON.stringify({
+    mcpServers: { srv: { url: 'https://mcp.test/mcp', toolExposure: { write: 'direct' } } },
+  });
+  const prepare = [
+    'mkdir -p /etc/slicc/agent',
+    `printf '%s' '${servers}' > /etc/slicc/agent/mcp.json`,
+  ].join(' && ');
+  const steps = [
+    script('return await tools.mcp__srv__read({})'),
+    script('return await tools.mcp__srv__write({})'),
+    tool('mcp__srv__write', {}),
+    script("return await tools.bash({ command: 'curl https://example.com' })"),
+    script("return await tools.write({ path: '/home/cone/out.md', content: 'x' })"),
+    { answer: 'One.' },
+    script('return [await tools.mcp__srv__read({}), await tools.mcp__srv__write({})]'),
+    tool('mcp__srv__write', {}),
+    { answer: 'Two.' },
+    script('return await tools.mcp__srv__write({})'),
+    script('return await tools.mcp__srv__read({})'),
+    { answer: 'Three.' },
+    script('return 1'),
+    { answer: 'Four.' },
+  ];
+  const rounds = [
+    [['codemode', 'mcp__srv__read'], 'One'],
+    [['codemode', 'mcp__srv__*'], 'Two'],
+    [['codemode', 'mcp__srv__*', '-mcp__srv__write'], 'Three'],
+    [[], 'Four'],
+  ].map(([tools, note]) => [settings(tools), note]);
+  const seen = await staged(
+    page,
+    'the dream tools',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare, [
+        ['relay', 'mcp.test'],
+        ['mcp-tools', JSON.stringify(['read', 'write'])],
+      ]);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      await window.sh('mkdir -p ~/kb', 'cone');
+      for (const [text, note] of given.rounds) {
+        await window.sh(
+          `printf '%s' '${text}' > /etc/slicc/agent/settings.json && memory dream`,
+          'root'
+        );
+        await window.dreamt(`^done\tcone\tkb /home/cone/kb\t\\S+\t${note}\\.$`);
+      }
+      const asked = await window.requests();
+      const rounds = [];
+      for (const request of asked.filter((one) =>
+        JSON.stringify(one).includes('you were asked to dream')
+      )) {
+        const results = request.messages
+          .filter((message) => message.role === 'toolResult')
+          .map((message) => message.content.map((part) => part.text ?? '').join(''));
+        if (!results.length) rounds.push([]);
+        rounds[rounds.length - 1] = results;
+      }
+      const outside = (await window.sh('ls /home/cone/out.md')).status;
+      await window.owner.release();
+      return { rounds, outside };
+    },
+    { steps, prepare, rounds }
+  );
+  const [one, two, three, four] = seen.rounds;
+  assert.equal(seen.rounds.length, 4);
+  assert.match(one[0], /^Script completed[\s\S]*read ran/);
+  assert.match(one[1], /^Script failed[\s\S]*mcp__srv__write/);
+  assert.match(one[2], /Tool mcp__srv__write is not available/);
+  assert.match(one[3], /^Script failed[\s\S]*Refused: curl isn't allowed in a dream\./);
+  assert.match(one[4], /^Script failed[\s\S]*This dream writes only under \/home\/cone\/kb\./);
+  assert.notEqual(seen.outside, 0);
+  assert.match(two[0], /^Script completed[\s\S]*read ran[\s\S]*write ran/);
+  assert.match(two[1], /write ran/);
+  assert.match(three[0], /^Script failed[\s\S]*mcp__srv__write/);
+  assert.match(three[1], /^Script completed[\s\S]*read ran/);
+  assert.match(four[0], /Tool codemode is not available/);
 });

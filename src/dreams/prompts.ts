@@ -1,6 +1,6 @@
 import { dreamPrompt, okfDreamPrompt } from '@ai-ecoverse/pi-durable-extras/dream';
 import type { ModelRef } from '@earendil-works/pi-durable';
-import { type Allow, allowedText, allowOf } from './allow.ts';
+import { type Allow, allowedText, allowOf, extraText } from './allow.ts';
 import type { Bundle } from './kernel.ts';
 import { SOURCES } from './kernel.ts';
 
@@ -66,6 +66,7 @@ export function kbPrompt(input: DreamInput): string {
   const day = dayOf(input.at);
   const from = input.from ?? 0;
   const turns = from ? 'since its last dream' : 'so far';
+  const extra = extraText(input.allow ?? allowOf(undefined));
   return okfDreamPrompt({
     mode: 'file',
     opening: opening(input),
@@ -86,7 +87,7 @@ export function kbPrompt(input: DreamInput): string {
       search: '`wiki okf search --text <words>`',
       backlinks: '`wiki okf backlinks <id>`',
       orphans: '`wiki okf graph`',
-      write: `Read what you need with the read tool or bash, as far as cone ${input.name} can read. Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(input.allow ?? allowOf(undefined))}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.`,
+      write: `Read what you need with the read tool or bash, as far as cone ${input.name} can read. Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(input.allow ?? allowOf(undefined))}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.${extra ? ` ${extra}` : ''}`,
       log: 'Log each change with `wiki log <Creation|Update|Deprecation> "<what changed, with links>"`.',
       index:
         'Never run `okf index` or `wiki okf index`: its index.md files may be written by hand.',
