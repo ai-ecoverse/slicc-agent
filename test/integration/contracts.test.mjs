@@ -22,22 +22,22 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const LOCK = 'contracts.lock.json';
 const actual = readFileSync(join(root, LOCK), 'utf8');
-const baseline = JSON.parse(actual);
-delete baseline['slicc.agent.control']['2'];
-const committed = `${JSON.stringify(baseline, null, 2)}\n`;
+const committed = `${JSON.stringify(JSON.parse(actual), null, 2)}\n`;
 const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
-const CONTROL = `export const AgentControl: Contract = contract('slicc.agent.control', {
-  methods: CONTROL_METHODS,
-  ticks: { drive: { gives: others(CONTROL_METHODS, [...CONTROL_READS, ...OWNER_DEVICE_METHODS]) } },
-  seats: { owner: ['drive'], control: ['drive'], view: [] },
-  variants: { control: ['drive'], view: [] },
-});`;
+const CONTROL = `export const AgentControl: Contract = contract(
+  'slicc.agent.control',
+  {
+    methods: CONTROL_METHODS,
+    ticks: {
+      drive: { gives: others(CONTROL_METHODS, [...CONTROL_READS, ...OWNER_DEVICE_METHODS]) },
+    },
+    seats: { owner: ['drive'], control: ['drive'], view: [] },
+  },
+  { since: 3 }
+);`;
 
-const baselineServices = (text) =>
-  text
-    .replace(/export const AgentControl: Contract = contract\([\s\S]+?\n\);/, CONTROL)
-    .replace('  changeAcceptHandle: true,\n  changeRevertHandle: true,\n', '');
+const declaredAs = (history) => CONTROL.replace('{ since: 3 }', history);
 
 const git = (dir, ...args) => {
   const run = spawnSync(
@@ -84,7 +84,7 @@ function tree(
     commit(dir, 'base');
   }
   const path = join(dir, 'src/services.ts');
-  writeFileSync(path, services(baselineServices(readFileSync(path, 'utf8'))));
+  writeFileSync(path, services(readFileSync(path, 'utf8')));
   writeFileSync(join(dir, LOCK), lock);
   return dir;
 }
@@ -107,8 +107,8 @@ const lint = (dir, ...args) => {
 async function forged(dir) {
   const { printsOf } = await import(join(dir, 'scripts/check-contracts.mjs'));
   const { CONTRACTS } = await import(join(dir, 'src/services.ts'));
-  const { historyOf, variantsOf } = await import(join(dir, 'src/serving.ts'));
-  return `${JSON.stringify(printsOf(CONTRACTS, historyOf, variantsOf), null, 2)}\n`;
+  const { historyOf, declaredOf } = await import(join(dir, 'src/serving.ts'));
+  return `${JSON.stringify(printsOf(CONTRACTS, historyOf, undefined, declaredOf), null, 2)}\n`;
 }
 
 const lockOf = (dir) => JSON.parse(readFileSync(join(dir, LOCK), 'utf8'));
@@ -138,35 +138,34 @@ test('a method added to a contract without a new version fails lint:contracts, a
   assert.notEqual(run.status, 0, run.out);
   assert.match(
     run.out,
-    /slicc\.agent\.control v1 changed \(49e0d5ccf51d6e87 -> [0-9a-f]{16}\): declare the new members as v2 \(added: \{ 2: \[\.\.\.\] \}\), or start a new history above v1 \(since: 2\) for a break/
+    /slicc\.agent\.control v3 changed \(a71f3f58132f9335 -> [0-9a-f]{16}\): declare the new members as v4 \(added: \{ 4: \[\.\.\.\] \}\), or start a new history above v3 \(since: 4\) for a break/
   );
   const written = lint(dir, '--write');
   assert.notEqual(written.status, 0, written.out);
   assert.deepEqual(lockOf(dir), JSON.parse(committed));
 });
 
-test('a method added as a new version passes lint:contracts once --write records it, and keeps v1 as it was', () => {
+test('a method added as a new version passes lint:contracts once --write records it, with the tick that gives it, and keeps v3 and the variant versions below it as they were', () => {
   const dir = tree('added', {
     services: (text) =>
-      withEcho(text).replace(
-        CONTROL,
-        CONTROL.replace('\n});', "\n}, { added: { 2: ['echo'] } });")
-      ),
+      withEcho(text).replace(CONTROL, declaredAs("{ since: 3, added: { 4: ['echo'] } }")),
   });
   const run = lint(dir);
   assert.notEqual(run.status, 0, run.out);
   assert.match(
     run.out,
-    /slicc\.agent\.control v2 is not in contracts\.lock\.json: run node scripts\/check-contracts\.mjs --write/
+    /slicc\.agent\.control v4 is not in contracts\.lock\.json: run node scripts\/check-contracts\.mjs --write/
   );
   const written = lint(dir, '--write');
   assert.equal(written.status, 0, written.out);
   const control = lockOf(dir)['slicc.agent.control'];
-  assert.deepEqual(control['1'], JSON.parse(committed)['slicc.agent.control']['1']);
-  assert.equal(control['1'].fingerprint, '49e0d5ccf51d6e87');
-  assert.match(control['2'].fingerprint, /^[0-9a-f]{16}$/);
-  assert.ok(control['2'].variants.control.methods.includes('echo'));
-  assert.ok(!control['1'].variants.control.methods.includes('echo'));
+  const was = JSON.parse(committed)['slicc.agent.control'];
+  for (const version of ['1', '2', '3']) assert.deepEqual(control[version], was[version]);
+  assert.equal(control['3'].fingerprint, 'a71f3f58132f9335');
+  assert.match(control['4'].fingerprint, /^[0-9a-f]{16}$/);
+  assert.ok(control['4'].methods.includes('echo'));
+  assert.ok(control['4'].ticks.drive.includes('echo'));
+  assert.ok(!control['3'].methods.includes('echo'));
   assert.equal(lint(dir).status, 0);
   const text = readFileSync(join(dir, LOCK), 'utf8');
   const biome = spawnSync(
@@ -179,34 +178,30 @@ test('a method added as a new version passes lint:contracts once --write records
 });
 
 test('a contract whose history restarts above its locked versions is an explicit break lint:contracts records, and one that reuses a locked version fails', () => {
-  const restarted = tree('restarted', {
-    services: (text) => text.replace(CONTROL, CONTROL.replace('\n});', '\n}, { since: 2 });')),
-  });
+  const restart = (text) => text.replace(CONTROL, declaredAs('{ since: 4 }'));
+  const restarted = tree('restarted', { services: restart });
   assert.notEqual(lint(restarted).status, 0);
   const written = lint(restarted, '--write');
   assert.equal(written.status, 0, written.out);
   const control = lockOf(restarted)['slicc.agent.control'];
-  assert.deepEqual(Object.keys(control), ['1', '2']);
+  assert.deepEqual(Object.keys(control), ['1', '2', '3', '4']);
   const lock = JSON.parse(committed);
-  lock['slicc.agent.control']['2'] = { fingerprint: '0000000000000000', variants: {} };
-  const reused = tree('reused', {
-    lock: JSON.stringify(lock),
-    services: (text) => text.replace(CONTROL, CONTROL.replace('\n});', '\n}, { since: 2 });')),
-  });
+  lock['slicc.agent.control']['4'] = { fingerprint: '0000000000000000' };
+  const reused = tree('reused', { lock: JSON.stringify(lock), services: restart });
   const run = lint(reused);
   assert.notEqual(run.status, 0, run.out);
-  assert.match(run.out, /slicc\.agent\.control v2 changed \(0000000000000000 -> /);
+  assert.match(run.out, /slicc\.agent\.control v4 changed \(0000000000000000 -> /);
 });
 
 test('a locked contract that is no longer served, or a locked version that vanished, fails lint:contracts', () => {
   const lock = JSON.parse(committed);
-  lock['slicc.agent.gone'] = { 1: { fingerprint: '0000000000000000', variants: {} } };
-  lock['slicc.agent.control']['2'] = { fingerprint: '0000000000000000', variants: {} };
+  lock['slicc.agent.gone'] = { 1: { fingerprint: '0000000000000000' } };
+  lock['slicc.agent.control']['4'] = { fingerprint: '0000000000000000' };
   const dir = tree('vanished', { lock: JSON.stringify(lock) });
   const run = lint(dir, '--write');
   assert.notEqual(run.status, 0, run.out);
   assert.match(run.out, /slicc\.agent\.gone is in contracts\.lock\.json but no longer served/);
-  assert.match(run.out, /slicc\.agent\.control v2 was removed: versions are only added/);
+  assert.match(run.out, /slicc\.agent\.control v4 was removed: versions are only added/);
 });
 
 test('a recorded version whose fingerprint and members are edited in the lock to match a changed contract fails lint:contracts against the base branch', async () => {
@@ -218,7 +213,7 @@ test('a recorded version whose fingerprint and members are edited in the lock to
   assert.notEqual(uncommitted.status, 0, uncommitted.out);
   assert.match(
     uncommitted.out,
-    /slicc\.agent\.control v1 is recorded as 49e0d5ccf51d6e87 on HEAD but as [0-9a-f]{16} in contracts\.lock\.json: a recorded version is never edited/
+    /slicc\.agent\.control v3 is recorded as a71f3f58132f9335 on HEAD but as [0-9a-f]{16} in contracts\.lock\.json: a recorded version is never edited/
   );
   commit(dir, 'forged');
   git(dir, 'update-ref', 'refs/remotes/origin/main', base);
@@ -226,14 +221,14 @@ test('a recorded version whose fingerprint and members are edited in the lock to
   assert.notEqual(branch.status, 0, branch.out);
   assert.match(
     branch.out,
-    /slicc\.agent\.control v1 is recorded as 49e0d5ccf51d6e87 on origin\/main \(merge base [0-9a-f]{12}\)/
+    /slicc\.agent\.control v3 is recorded as a71f3f58132f9335 on origin\/main \(merge base [0-9a-f]{12}\)/
   );
   const named = lint(dir, { CI: 'true', BASE_SHA: base });
   assert.notEqual(named.status, 0, named.out);
   assert.match(
     named.out,
     new RegExp(
-      `slicc\\.agent\\.control v1 is recorded as 49e0d5ccf51d6e87 on ${base} \\(BASE_SHA\\)`
+      `slicc\\.agent\\.control v3 is recorded as a71f3f58132f9335 on ${base} \\(BASE_SHA\\)`
     )
   );
   const event = join(dir, 'event.json');
@@ -247,22 +242,22 @@ test('a recorded version whose fingerprint and members are edited in the lock to
 
 test('members edited in the lock without a fingerprint change fail lint:contracts against src and the base', () => {
   const lock = JSON.parse(committed);
-  lock['slicc.agent.control']['1'].variants.control.methods.push('echo');
+  lock['slicc.agent.control']['3'].methods.push('echo');
   const dir = tree('members', { lock: JSON.stringify(lock) });
   const run = lint(dir);
   assert.notEqual(run.status, 0, run.out);
   assert.match(
     run.out,
-    /slicc\.agent\.control v1 has other members in contracts\.lock\.json than on HEAD \(\+control\.methods\.echo\): a recorded version is never edited/
+    /slicc\.agent\.control v3 has other members in contracts\.lock\.json than on HEAD \(\+methods\.echo\): a recorded version is never edited/
   );
   assert.match(
     run.out,
-    /slicc\.agent\.control v1 has other members in contracts\.lock\.json than in src \(\+control\.methods\.echo\)/
+    /slicc\.agent\.control v3 has other members in contracts\.lock\.json than in src \(\+methods\.echo\)/
   );
 });
 
 test('a recorded version or contract removed from the lock fails lint:contracts against the base, even where src no longer has it', () => {
-  const restart = (text) => text.replace(CONTROL, CONTROL.replace('\n});', '\n}, { since: 2 });'));
+  const restart = (text) => text.replace(CONTROL, declaredAs('{ since: 4 }'));
   const dir = tree('dropped', { services: restart });
   assert.equal(lint(dir, '--write').status, 0);
   commit(dir, 'restarted');
@@ -286,10 +281,7 @@ test('a new contract and a new version pass lint:contracts against a base that l
   const dir = tree('fresh', {
     base: null,
     services: (text) =>
-      withEcho(text).replace(
-        CONTROL,
-        CONTROL.replace('\n});', "\n}, { added: { 2: ['echo'] } });")
-      ),
+      withEcho(text).replace(CONTROL, declaredAs("{ since: 3, added: { 4: ['echo'] } }")),
   });
   const lock = JSON.parse(committed);
   delete lock['slicc.agent.sudo'];
@@ -304,7 +296,7 @@ test('a new contract and a new version pass lint:contracts against a base that l
   assert.notEqual(run.status, 0, run.out);
   assert.match(
     run.out,
-    /slicc\.agent\.control v2 is recorded in contracts\.lock\.json on origin\/main/
+    /slicc\.agent\.control v4 is recorded in contracts\.lock\.json on origin\/main/
   );
 });
 
@@ -360,7 +352,7 @@ test('a src that declares plain members and ticks without variants records each 
   assert.notEqual(unwritten.status, 0, unwritten.out);
   assert.match(
     unwritten.out,
-    /slicc\.agent\.control v3 is not in contracts\.lock\.json: run node scripts\/check-contracts\.mjs --write/
+    /slicc\.agent\.control v4 is not in contracts\.lock\.json: run node scripts\/check-contracts\.mjs --write/
   );
   const written = lint(dir, '--write');
   assert.equal(written.status, 0, written.out);
@@ -369,13 +361,13 @@ test('a src that declares plain members and ticks without variants records each 
   for (const [name, versions] of Object.entries(was))
     for (const [version, entry] of Object.entries(versions))
       assert.deepEqual(lock[name][version], entry, `${name} v${version}`);
-  assert.deepEqual(lock['slicc.agent.control']['3'], {
+  assert.deepEqual(lock['slicc.agent.control']['4'], {
     fingerprint: 'aaaaaaaaaaaaaaa0',
     methods: ['abort', 'send', 'wait'],
     ticks: { drive: ['abort', 'send'] },
   });
-  assert.deepEqual(Object.keys(lock['slicc.agent.transcript']), ['1', '2']);
-  assert.deepEqual(lock['slicc.agent.transcript']['2'].state, ['value']);
+  assert.deepEqual(Object.keys(lock['slicc.agent.transcript']), ['1', '2', '3']);
+  assert.deepEqual(lock['slicc.agent.transcript']['3'].state, ['value']);
   const passed = lint(dir);
   assert.equal(passed.status, 0, passed.out);
   assert.match(passed.out, /^check-contracts: PASS 8 contracts$/m);
@@ -389,18 +381,18 @@ test('a src that declares plain members and ticks without variants records each 
   assert.equal(biome.stdout, text, 'a lock with both shapes is formatted as biome formats it');
   commit(dir, 'ticked');
   const edited = lockOf(dir);
-  edited['slicc.agent.control']['3'].ticks.drive.push('wait');
+  edited['slicc.agent.control']['4'].ticks.drive.push('wait');
   edited['slicc.agent.control']['2'].variants.view.methods.push('send');
   writeFileSync(join(dir, LOCK), JSON.stringify(edited));
   const run = lint(dir);
   assert.notEqual(run.status, 0, run.out);
   assert.match(
     run.out,
-    /slicc\.agent\.control v3 has other members in contracts\.lock\.json than on HEAD \(\+ticks\.drive\.wait\): a recorded version is never edited/
+    /slicc\.agent\.control v4 has other members in contracts\.lock\.json than on HEAD \(\+ticks\.drive\.wait\): a recorded version is never edited/
   );
   assert.match(
     run.out,
-    /slicc\.agent\.control v3 has other members in contracts\.lock\.json than in src \(\+ticks\.drive\.wait\)/
+    /slicc\.agent\.control v4 has other members in contracts\.lock\.json than in src \(\+ticks\.drive\.wait\)/
   );
   assert.match(
     run.out,
