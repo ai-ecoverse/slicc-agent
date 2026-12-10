@@ -225,7 +225,7 @@ test('a fields provider is added with its non-secret fields, refuses a bad one i
       const added = settings.accounts().find((entry) => entry.id === option.id);
       const reply = await window.reply(
         agent,
-        'cloudflare-workers-ai/@cf/moonshotai/kimi-k2.6',
+        'cloudflare-workers-ai/@cf/zai-org/glm-5.3',
         'Hello Cloudflare.'
       );
       const { upstream } = await log();
@@ -456,7 +456,7 @@ test('OpenRouter and OpenCode requests are attributed to SLICC', async (t) => {
     const replies = {};
     for (const [id, modelId] of [
       ['openrouter', 'openrouter/moonshotai/kimi-k2.6'],
-      ['opencode', 'opencode/kimi-k2.7-code'],
+      ['opencode', 'opencode/kimi-k3.1-pro'],
     ]) {
       const option = settings.providers().find((entry) => entry.id === id);
       await put({

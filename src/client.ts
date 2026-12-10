@@ -153,7 +153,8 @@ function settled(state: RefState): Binding | undefined {
   if (state.kind === 'ended') return { kind: 'failed', error: state.error };
   if (state.kind !== 'failed') return undefined;
   const { cause } = state;
-  if (cause.kind === 'broken') return { kind: 'failed', error: cause.error };
+  if (cause.kind === 'broken' || cause.kind === 'denied')
+    return { kind: 'failed', error: cause.error };
   if (cause.kind === 'waiting' && REFUSALS.has(cause.error.code))
     return { kind: 'refused', error: cause.error };
   return undefined;

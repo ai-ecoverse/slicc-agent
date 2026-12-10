@@ -596,7 +596,7 @@ test('the spectrum adapter imports a picked zip: preview, progress, the v6 badge
     seen.phases.join()
   );
   assert.equal(seen.badges, 3);
-  assert.deepEqual(seen.models, ['Claude Sonnet 4.5 (latest)']);
+  assert.deepEqual(seen.models, ['anthropic/claude-sonnet-4-5']);
   assert.equal(seen.uploads, '');
   assert.equal(seen.refused, 'This is not a zip file.');
   assert.equal(seen.progress, 'failed');

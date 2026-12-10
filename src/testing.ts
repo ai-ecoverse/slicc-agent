@@ -1,6 +1,6 @@
 import { binaryCodec, type Message } from '@earendil-works/chord';
 import { CONTRACTS, helloOf } from './services.ts';
-import { AGENT_HOST, grantedOf, historyOf, ticksOf, type Variants, variantsOf } from './serving.ts';
+import { AGENT_HOST, grantsOf, historyOf, methodsOf, ticksOf } from './serving.ts';
 import { CHORD_PROTOCOL, type Frame, type Hello, type PortEndpoint } from './wire.ts';
 
 export type { Hello, PortEndpoint } from './wire.ts';
@@ -21,7 +21,6 @@ export type RawAnswer = { value: unknown } | { error: { code: string; message: s
 
 export interface RawHold {
   readonly hold: number;
-  readonly variant: string | null;
   readonly granted: readonly string[];
   readonly methods: readonly string[];
   readonly error: { code: string; message: string } | null;
@@ -83,8 +82,8 @@ const errorOf = (wire: WireError): { code: string; message: string } => {
   return { code: String(raw.code), message: String(raw.message) };
 };
 
-function holdsOf(message: RawMessage): readonly { hold: number; variant: number }[] {
-  return message.kind === 'bound' ? (message.holds as { hold: number; variant: number }[]) : [];
+function holdsOf(message: RawMessage): readonly { hold: number; granted: number[] }[] {
+  return message.kind === 'bound' ? (message.holds as { hold: number; granted: number[] }[]) : [];
 }
 
 export async function openRawLink(
@@ -196,14 +195,12 @@ export async function openRawLink(
           holdsOf(message).some((entry) => entry.hold === hold) ||
           ((message.kind === 'failed' || message.kind === 'gone') && message.hold === hold)
       );
-      const variants = variantsOf(contract) as Variants;
       const bound = holdsOf(reply).find((entry) => entry.hold === hold);
-      const variant = bound ? (Object.keys(variants).sort()[bound.variant] as string) : null;
-      const methods = variant ? [...(variants[variant]?.methods ?? [])].sort() : [];
+      const grants = grantsOf(contract);
+      const names = new Set(bound?.granted.map((index) => grants[index] as string));
+      const methods = bound ? [...methodsOf(contract, names)].sort() : [];
       const ticks = ticksOf(contract);
-      const granted = [...grantedOf(contract, variant ?? undefined)]
-        .filter((name) => ticks.has(name))
-        .sort();
+      const granted = [...names].filter((name) => ticks.has(name)).sort();
       const failure =
         reply.kind === 'failed'
           ? (reply.cause as { error: WireError }).error
@@ -212,13 +209,12 @@ export async function openRawLink(
             : undefined;
       return {
         hold,
-        variant,
         granted,
         methods,
         error: failure ? errorOf(failure) : null,
         call(method, args = []) {
           const index = methods.indexOf(method);
-          if (index < 0) throw new Error(`${service} ${variant} has no method ${method}`);
+          if (index < 0) throw new Error(`${service} grants this seat no method ${method}`);
           return answer(hold, index, args);
         },
         callAt: (index, args = []) => answer(hold, index, args),

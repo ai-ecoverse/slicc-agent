@@ -14,11 +14,8 @@ const params = new URL(self.location.href).searchParams;
 const mode = params.get('mode');
 const directory = params.get('directory');
 const context = BACKGROUND_CONTEXT;
-const LONE = String.fromCharCode(0xd800);
-const LOW = String.fromCharCode(0xdc00);
-const NUL = String.fromCharCode(0);
 const FFFD = '\uFFFD';
-const TASK = `SEEDED-VALUE-6${NUL}`;
+const TASK = `SEEDED-VALUE-6${FFFD}`;
 
 const Seeded = defineDocFamily({
   kind: 'slicc.seeded',
@@ -59,33 +56,39 @@ const model = { provider: 'faux', modelId: 'faux-1' };
 const entry = { kind: 'slicc.seeded', data: {} };
 const write = (cone, requestId) => cone.submit({ type: 'write', requestId, entry }, context);
 
+async function pooled(name, work) {
+  const sqlite3 = await init();
+  const pool = await sqlite3.installOpfsSAHPoolVfs({ name, directory });
+  try {
+    return await work(pool);
+  } finally {
+    pool.pauseVfs();
+  }
+}
+
 async function seed() {
-  const storage = await openOpfsSqliteStorage({ directory });
-  const agent = await openAgent({ models: models([]), model, storage, registry: registry() });
-  const cone = agent.cone();
-  const ids = [];
-  for (const requestId of [
-    `SEEDED-VALUE-1${LONE}`,
-    `SEEDED-VALUE-2${NUL}`,
-    `SEEDED-VALUE-3${FFFD}`,
-    `SEEDED-VALUE-3${LOW}`,
-  ])
-    ids.push(Number((await write(cone, requestId)).id));
-  await agent.harness.commit(async (tx) => {
-    (await tx.doc(Seeded, `SEEDED-VALUE-4${LONE}`, null)).value = 'SEEDED-VALUE-5';
-  }, context);
-  const task = await agent.harness.commit(
-    (tx) =>
-      tx.createTask(seededTask, null, {
-        ownership: { kind: 'conversation' },
-        conversationId: cone.id,
-        background: true,
-      }),
-    context
+  const gzipped = await new Promise((resolve) => {
+    self.onmessage = ({ data }) => resolve(data.fixture);
+  });
+  const plain = new Uint8Array(
+    await new Response(
+      new Blob([gzipped]).stream().pipeThrough(new DecompressionStream('gzip'))
+    ).arrayBuffer()
   );
-  await agent.harness.waitForTask(task, context);
-  await agent.close();
-  return { ids };
+  return pooled('identities-seed', async (pool) => {
+    await pool.importDb('/agent.sqlite', plain);
+    const db = new pool.OpfsSAHPoolDb('/agent.sqlite');
+    try {
+      const ids = db
+        .selectArrays(
+          `SELECT id FROM submissions WHERE request_id LIKE '"SEEDED-VALUE-%' ORDER BY id`
+        )
+        .map(([id]) => id);
+      return { ids };
+    } finally {
+      db.close();
+    }
+  });
 }
 
 const shown = (value) => JSON.stringify(value);
@@ -126,31 +129,35 @@ const V3 = (column) => {
 };
 
 async function read() {
-  const sqlite3 = await init();
-  const pool = await sqlite3.installOpfsSAHPoolVfs({ name: 'identities-read', directory });
-  const db = new pool.OpfsSAHPoolDb('/agent.sqlite');
-  try {
-    const refused = db.selectValue(
-      `SELECT (SELECT count(*) FROM tasks WHERE ${V3('kind')})
-        + (SELECT count(*) FROM submissions WHERE request_id IS NOT NULL AND ${V3('request_id')})
-        + (SELECT count(*) FROM documents WHERE ${V3('kind')} OR ${V3('key_value')})`
-    );
-    const pairs = [
-      ['tasks', 'kind', 'kind'],
-      ['submissions', 'request_id', 'requestId'],
-      ['documents', 'key_value', 'key'],
-    ].flatMap(([table, column, field]) =>
-      db
-        .selectArrays(
-          `SELECT ${column}, record FROM ${table} WHERE ${column} LIKE '"SEEDED%' ORDER BY id`
-        )
-        .map(([stored, record]) => [stored, shown(JSON.parse(record)[field])])
-    );
-    return { refused, pairs };
-  } finally {
-    db.close();
-    pool.pauseVfs();
-  }
+  return pooled('identities-read', async (pool) => {
+    const db = new pool.OpfsSAHPoolDb('/agent.sqlite');
+    try {
+      const schema = db.selectValue('SELECT version FROM durable_schema');
+      const refused = db.selectValue(
+        `SELECT (SELECT count(*) FROM tasks WHERE ${V3('kind')})
+          + (SELECT count(*) FROM submissions WHERE request_id IS NOT NULL AND ${V3('request_id')})
+          + (SELECT count(*) FROM documents WHERE ${V3('kind')} OR ${V3('key_value')})`
+      );
+      const text = schema >= 3;
+      const pairs = [
+        ['tasks', 'kind', 'kind'],
+        ['submissions', 'request_id', 'requestId'],
+        ['documents', 'key_value', 'key'],
+      ].flatMap(([table, column, field]) =>
+        db
+          .selectArrays(
+            `SELECT ${column}, record FROM ${table} WHERE ${column} LIKE '${text ? '' : '"'}SEEDED%' ORDER BY id`
+          )
+          .map(([stored, record]) => [
+            shown(text ? stored : JSON.parse(stored)),
+            shown(JSON.parse(record)[field]),
+          ])
+      );
+      return { schema, refused, pairs };
+    } finally {
+      db.close();
+    }
+  });
 }
 
 const modes = { seed, reopen, read };

@@ -7,30 +7,6 @@ after(() => chrome.close());
 
 const EMPTY = { models: [], accounts: [] };
 
-test('a v2 follower receives EVERSION for handle-based Changes actions on a v1 owner', async (t) => {
-  const page = await chrome.page(t);
-  await page.goto('/');
-  const codes = await staged(page, 'v1 Changes owner', async () => {
-    await import('/dist-test/page.js');
-    const owner = await startTracked({
-      worker: () => new Worker('/dist-test/next-agent-worker.js?control-v1', { type: 'module' }),
-    });
-    const follower = await connectAgent(await owner.port({ pages: false }));
-    const outcomes = await Promise.all(
-      ['changeAcceptHandle', 'changeRevertHandle'].map((name) =>
-        follower.control[name]('old', BACKGROUND_CONTEXT).then(
-          () => 'accepted',
-          (error) => error.code
-        )
-      )
-    );
-    await follower.close();
-    await owner.release();
-    return outcomes;
-  });
-  assert.deepEqual(codes, ['EVERSION', 'EVERSION']);
-});
-
 const settingsSentence =
   "That SLICC runs another version of the agent's settings service, so this tab can't use it. Update both SLICCs, then reload this page.";
 
@@ -94,25 +70,25 @@ test('a follower with older contracts than the owner connects and uses what it k
       users,
       settings,
       settingsState,
-      hello: raw.hello.contracts,
-      control: [control.variant, control.methods, control.error],
-      transcript: [transcript.variant, transcript.error],
-      rawSettings: [rawSettings.variant, rawSettings.error],
+      hello: Object.keys(raw.hello).sort(),
+      control: [control.granted, control.methods, control.error],
+      transcript: [transcript.granted, transcript.error],
+      rawSettings: [rawSettings.granted, rawSettings.error],
       aborted,
       opened: opened.error,
       joined,
     };
   });
   assert.ok(seen.connectMs < 2000, `${seen.connectMs}`);
-  assert.match(seen.hello, /slicc\.agent\.extra@/, 'the owner says other contracts in its hello');
+  assert.deepEqual(seen.hello, ['chord', 'server', 'wire'], 'the hello names no contracts');
   assert.equal(seen.answer, 'Newer here.');
   assert.equal(seen.users, true, 'the transcript it follows has the prompt');
-  assert.equal(seen.control[0], 'control');
+  assert.deepEqual(seen.control[0], ['drive']);
   assert.ok(seen.control[1].includes('send'));
-  assert.ok(!seen.control[1].includes('echo'), 'a method the owner added is absent for v1');
+  assert.ok(!seen.control[1].includes('echo'), 'a method the owner added is absent for v3');
   assert.equal(seen.control[2], null);
-  assert.deepEqual(seen.transcript, ['transcript', null]);
-  assert.equal(seen.rawSettings[0], null);
+  assert.deepEqual(seen.transcript, [[], null]);
+  assert.deepEqual(seen.rawSettings[0], []);
   assert.equal(seen.rawSettings[1].code, 'contract_mismatch');
   assert.equal(seen.settings.value.code, 'EVERSION');
   assert.equal(seen.settings.value.message, settingsSentence);
@@ -150,7 +126,7 @@ test('a follower with newer contracts than the owner binds the older versions th
     stage('a raw link holds');
     const raw = await openRawLink(await owner.port({ pages: false }));
     const newer = await raw.hold('control');
-    const older = await raw.hold('control', { version: 1 });
+    const older = await raw.hold('control', { version: 3 });
     const extra = await raw.hold('extra');
     const aborted = await older.call('abort');
     raw.close();
@@ -162,9 +138,9 @@ test('a follower with newer contracts than the owner binds the older versions th
       history: follower.history,
       echo,
       settings,
-      newer: [newer.variant, newer.error],
-      older: [older.variant, older.methods.includes('echo'), older.error],
-      extra: [extra.variant, extra.error],
+      newer: [newer.granted, newer.error],
+      older: [older.granted, older.methods.includes('echo'), older.error],
+      extra: [extra.granted, extra.error],
       aborted,
     };
   });
@@ -177,15 +153,15 @@ test('a follower with newer contracts than the owner binds the older versions th
   assert.equal(seen.settings.value.code, 'EVERSION');
   assert.equal(seen.settings.value.message, settingsSentence);
   assert.ok(seen.settings.ms < 1000, `${seen.settings.ms}`);
-  assert.equal(seen.newer[0], null);
+  assert.deepEqual(seen.newer[0], []);
   assert.equal(seen.newer[1].code, 'contract_mismatch');
-  assert.deepEqual(seen.older, ['control', false, null]);
-  assert.equal(seen.extra[0], null);
+  assert.deepEqual(seen.older, [['drive'], false, null]);
+  assert.deepEqual(seen.extra[0], []);
   assert.equal(seen.extra[1].code, 'unavailable');
   assert.deepEqual(seen.aborted, { value: null });
 });
 
-test('a hello is matched on wire and Chord only: other or absent contracts are accepted, another wire or Chord is still refused with version, and contracts or a server that is not a string of at most 4096 characters is refused with version', async (t) => {
+test('a hello is matched on wire and Chord only: contracts and other fields are ignored, another wire or Chord (agent 8’s 1 included) is refused with version, and a server that is not a string of at most 4096 characters is refused with version', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await staged(page, 'hellos', async () => {
@@ -195,17 +171,14 @@ test('a hello is matched on wire and Chord only: other or absent contracts are a
     });
     const hellos = {
       other: { contracts: 'slicc.agent.control@0000000000000000' },
-      absent: { contracts: undefined },
-      longest: { contracts: 'x'.repeat(4096), server: 's'.repeat(4096) },
-      extra: { padding: 'x'.repeat(100000) },
-      wire: { wire: 3 },
-      chord: { chord: 2 },
-      oversize: { contracts: 'x'.repeat(4097) },
       huge: { contracts: 'x'.repeat(1000000) },
       number: { contracts: 1 },
       object: { contracts: { 'slicc.agent.control': 'x' } },
-      array: { contracts: Array.from({ length: 100000 }, () => 'x') },
-      empty: { contracts: null },
+      longest: { server: 's'.repeat(4096) },
+      extra: { padding: 'x'.repeat(100000) },
+      wire: { wire: 3 },
+      chord: { chord: 2 },
+      eight: { chord: 1, contracts: 'slicc.agent.control@49e0d5ccf51d6e87' },
       server: { server: 's'.repeat(4097) },
       named: { server: 7 },
     };
@@ -215,7 +188,7 @@ test('a hello is matched on wire and Chord only: other or absent contracts are a
         async (link) => {
           const control = await link.hold('control');
           link.close();
-          return control.variant;
+          return control.granted;
         },
         (error) => error.reason
       );
@@ -224,18 +197,15 @@ test('a hello is matched on wire and Chord only: other or absent contracts are a
     return result;
   });
   assert.deepEqual(seen, {
-    other: 'control',
-    absent: 'control',
-    longest: 'control',
-    extra: 'control',
+    other: ['drive'],
+    huge: ['drive'],
+    number: ['drive'],
+    object: ['drive'],
+    longest: ['drive'],
+    extra: ['drive'],
     wire: 'version',
     chord: 'version',
-    oversize: 'version',
-    huge: 'version',
-    number: 'version',
-    object: 'version',
-    array: 'version',
-    empty: 'version',
+    eight: 'version',
     server: 'version',
     named: 'version',
   });

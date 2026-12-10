@@ -13,14 +13,13 @@ export interface PortEndpoint {
 
 export const WIRE = 2;
 
-export const CHORD_PROTOCOL = 1;
+export const CHORD_PROTOCOL = 4;
 
 export const CALL_WINDOW = 256;
 
 export interface Hello {
   wire: number;
   chord: number;
-  contracts?: string;
   server?: string;
 }
 
@@ -63,9 +62,8 @@ const bounded = (value: unknown): value is string | undefined =>
 
 const greeting = (mine: Hello, theirs: unknown): Hello | undefined => {
   if (typeof theirs !== 'object' || theirs === null) return undefined;
-  const { wire, chord, contracts, server } = theirs as Record<string, unknown>;
-  if (wire !== mine.wire || chord !== mine.chord || !bounded(contracts) || !bounded(server))
-    return undefined;
+  const { wire, chord, server } = theirs as Record<string, unknown>;
+  if (wire !== mine.wire || chord !== mine.chord || !bounded(server)) return undefined;
   return { wire: mine.wire, chord: mine.chord, ...(server === undefined ? {} : { server }) };
 };
 

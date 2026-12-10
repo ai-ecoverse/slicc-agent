@@ -2,7 +2,7 @@
   "pi-codemode-worker-threads": {
     "kind": "environment",
     "package": "@earendil-works/pi-codemode",
-    "patchedVersion": "1.6.1",
+    "patchedVersion": "1.8.0",
     "marker": {
       "file": "dist/runtime/host.js",
       "includes": "import { Worker } from \"node:worker_threads\""
@@ -14,31 +14,31 @@
   "pi-ai-google-genai-lazy": {
     "kind": "environment",
     "package": "@earendil-works/pi-ai",
-    "patchedVersion": "1.6.1",
+    "patchedVersion": "1.8.0",
     "marker": {
       "file": "dist/api/google-generative-ai.lazy.js",
       "includes": "import(\"./google-generative-ai.js\")"
     },
-    "reason": "pi-ai imports @google/genai (and its tree: google-auth-library, gaxios, gcp-metadata, protobufjs, web-streams-polyfill, node-fetch, ...) only in its google-* APIs, which load through lazy dynamic imports. Seven offers no Google provider (google and google-vertex wait for this override to go), so slicc-bios removes @google/genai from /opt/agent with a pnpm override ('@google/genai': '-' in src/packages/agent/pnpm-workspace.yaml). The only other google-generative-ai models seven offers are OpenCode Zen's and OpenCode Go's Gemini models, which fail to load until then; every other provider's API never reaches it.",
-    "removeWhen": "seven adds a Google provider (drop the bios override first), or pi-ai stops depending on @google/genai.",
+    "reason": "pi-ai imports @google/genai only in its google-* APIs, which load through lazy dynamic imports. slicc-bios's /opt/agent keeps @google/genai but strips three of its own dependencies with pnpm overrides ('@google/genai>google-auth-library', '@google/genai>protobufjs' and '@google/genai>ws', each '-', in src/packages/agent/pnpm-workspace.yaml); @google/genai's browser entry imports none of them, only p-retry. Keeping both Google APIs behind their lazy imports means a turn on any other API never loads @google/genai at all.",
+    "removeWhen": "slicc-bios drops its overrides on @google/genai's dependencies, or pi-ai stops depending on @google/genai.",
     "verify": "npm test"
   },
   "pi-ai-google-vertex-lazy": {
     "kind": "environment",
     "package": "@earendil-works/pi-ai",
-    "patchedVersion": "1.6.1",
+    "patchedVersion": "1.8.0",
     "marker": {
       "file": "dist/api/google-vertex.lazy.js",
       "includes": "import(\"./google-vertex.js\")"
     },
-    "reason": "The second of pi-ai's two @google/genai importers (see pi-ai-google-genai-lazy): google-vertex.js must also stay behind a lazy dynamic import for the slicc-bios override ('@google/genai': '-') to be safe.",
-    "removeWhen": "seven adds a Google provider (drop the bios override first), or pi-ai stops depending on @google/genai.",
+    "reason": "The second of pi-ai's two @google/genai importers (see pi-ai-google-genai-lazy): google-vertex.js must also stay behind a lazy dynamic import, so only a Google API ever loads @google/genai without the dependencies slicc-bios strips.",
+    "removeWhen": "slicc-bios drops its overrides on @google/genai's dependencies, or pi-ai stops depending on @google/genai.",
     "verify": "npm test"
   },
   "pi-mcp-stdio-node-only": {
     "kind": "environment",
     "package": "@earendil-works/pi-mcp",
-    "patchedVersion": "1.6.1",
+    "patchedVersion": "1.8.0",
     "marker": {
       "file": "dist/index.js",
       "includes": "export { StdioTransport } from \"./transports/stdio.js\""
@@ -50,7 +50,7 @@
   "pi-mcp-crypto-node-only": {
     "kind": "environment",
     "package": "@earendil-works/pi-mcp",
-    "patchedVersion": "1.6.1",
+    "patchedVersion": "1.8.0",
     "marker": {
       "file": "dist/naming.js",
       "includes": "import { createHash } from \"node:crypto\""
@@ -62,7 +62,7 @@
   "pi-mcp-sse-buffer": {
     "kind": "monkeypatch",
     "package": "@earendil-works/pi-mcp",
-    "patchedVersion": "1.6.1",
+    "patchedVersion": "1.8.0",
     "marker": {
       "file": "dist/transports/streamable-http.js",
       "includes": "Buffer.byteLength(value)"
@@ -74,7 +74,7 @@
   "pi-mcp-oauth-browser": {
     "kind": "environment",
     "package": "@earendil-works/pi-mcp",
-    "patchedVersion": "1.6.1",
+    "patchedVersion": "1.8.0",
     "marker": {
       "file": "dist/oauth/flow.js",
       "includes": "Buffer.from(bytes).toString(\"base64url\")"
