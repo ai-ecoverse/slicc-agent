@@ -211,7 +211,8 @@ export class SettingsAdapter extends Emitter<Events> implements SettingsPort {
   }
 
   accounts(): readonly Account[] {
-    return this.#state().accounts.map(({ needs, urlRevision: _revision, state, ...rest }) => {
+    return this.#state().accounts.map(({ needs, urlRevision: _, state, plugin, ...row }) => {
+      const rest = plugin ? { ...row, origin: { kind: 'plugin' as const, name: plugin } } : row;
       const account = state ? { ...rest, state: state === 'off' ? 'disabled' : state } : rest;
       const url = this.#urls.get(account.id);
       const located = url ? { ...account, url } : account;
