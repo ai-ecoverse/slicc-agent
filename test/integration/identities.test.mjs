@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { launch, staged } from './chrome.mjs';
 
@@ -7,39 +8,52 @@ after(() => chrome.close());
 
 const REFUSED = "can't contain a lone surrogate or NUL.";
 
-test('a profile whose stored request ids, task kinds and document keys pi durable 1.8 would refuse is repaired when it opens: each is rewritten with its record, stays unique, and the session still works', async (t) => {
+const fixture = readFileSync(new URL('./fixtures/pi-1.6.1-identities.sqlite.gz', import.meta.url));
+
+test('an 8.x profile whose stored request ids, task kinds and document keys pi durable 1.8 would refuse is repaired when it opens, before pi durable migrates it to schema 3: each is rewritten with its record, stays unique, and the session still works', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
-  const seen = await staged(page, 'the seeded profile', async () => {
-    await import('/dist-test/page.js');
-    const run = (query) =>
-      new Promise((resolve) => {
-        const worker = new Worker(`/dist-test/identities-worker.js?${query}`, { type: 'module' });
-        worker.onmessage = ({ data }) => {
-          worker.terminate();
-          resolve(data);
-        };
-      });
-    const directory = `directory=/identities-${Date.now()}`;
-    stage('seed the profile');
-    const seeded = await run(`mode=seed&${directory}`);
-    if (seeded.error) return seeded;
-    stage('read it back as 8.x left it');
-    const before = await run(`mode=read&${directory}`);
-    stage('open it again');
-    const reopened = await run(
-      `mode=reopen&${directory}&ids=${encodeURIComponent(JSON.stringify(seeded.ids))}`
-    );
-    if (reopened.error) return reopened;
-    stage('read it back');
-    const read = await run(`mode=read&${directory}`);
-    return { ids: seeded.ids, before, reopened, read };
-  });
+  const seen = await staged(
+    page,
+    'the seeded profile',
+    async (bytes64) => {
+      await import('/dist-test/page.js');
+      const run = (query, message) =>
+        new Promise((resolve) => {
+          const worker = new Worker(`/dist-test/identities-worker.js?${query}`, {
+            type: 'module',
+          });
+          worker.onmessage = ({ data }) => {
+            worker.terminate();
+            resolve(data);
+          };
+          if (message) worker.postMessage(message);
+        });
+      const directory = `directory=/identities-${Date.now()}`;
+      stage('import the 8.x profile');
+      const bytes = Uint8Array.from(atob(bytes64), (char) => char.charCodeAt(0));
+      const seeded = await run(`mode=seed&${directory}`, { fixture: bytes });
+      if (seeded.error) return seeded;
+      stage('read it back as 8.x left it');
+      const before = await run(`mode=read&${directory}`);
+      stage('open it again');
+      const reopened = await run(
+        `mode=reopen&${directory}&ids=${encodeURIComponent(JSON.stringify(seeded.ids))}`
+      );
+      if (reopened.error) return reopened;
+      stage('read it back');
+      const read = await run(`mode=read&${directory}`);
+      return { ids: seeded.ids, before, reopened, read };
+    },
+    fixture.toString('base64')
+  );
   assert.equal(seen.error, undefined, seen.error);
   const shown = (value) => JSON.stringify(value);
   const FFFD = '\uFFFD';
   assert.equal(seen.before.error, undefined, seen.before.error);
+  assert.equal(seen.before.schema, 2);
   assert.equal(seen.before.refused, 5);
+  assert.deepEqual(seen.ids, [11, 13, 15, 17]);
   assert.deepEqual(seen.reopened.requests, [
     shown(`SEEDED-VALUE-1${FFFD}`),
     shown(`SEEDED-VALUE-2${FFFD}`),
@@ -52,6 +66,7 @@ test('a profile whose stored request ids, task kinds and document keys pi durabl
   assert.equal(seen.reopened.settled, 'done');
   assert.equal(seen.reopened.answer, 'SEEDED-VALUE-7');
   assert.equal(seen.read.error, undefined, seen.read.error);
+  assert.equal(seen.read.schema, 3);
   assert.equal(seen.read.refused, 0);
   assert.deepEqual(
     seen.read.pairs.map(([stored, record]) => {
