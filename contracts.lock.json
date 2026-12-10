@@ -161,6 +161,99 @@
           ]
         }
       }
+    },
+    "3": {
+      "fingerprint": "a71f3f58132f9335",
+      "methods": [
+        "abort",
+        "agentCommands",
+        "approvalPolicySet",
+        "approvalRun",
+        "approvalRunNotice",
+        "approvalRunStop",
+        "changeAccept",
+        "changeAcceptHandle",
+        "changeRevert",
+        "changeRevertHandle",
+        "changesOpen",
+        "compact",
+        "compactAgent",
+        "configure",
+        "createCone",
+        "createScoop",
+        "decide",
+        "discard",
+        "drop",
+        "entries",
+        "freeze",
+        "guestAlwaysForget",
+        "guestOpen",
+        "guestRevoke",
+        "image",
+        "importCancel",
+        "importProfile",
+        "memoryRemove",
+        "memorySave",
+        "monitorClose",
+        "monitorOpen",
+        "newChat",
+        "ownerAlways",
+        "ownerAlwaysForget",
+        "reset",
+        "resolveAgentLick",
+        "resolveLick",
+        "rewind",
+        "rewindAgent",
+        "selectCone",
+        "send",
+        "sprinkleCall",
+        "sprinkleSend",
+        "stepLabel",
+        "stopAgent",
+        "thaw",
+        "toolLabel",
+        "unqueue",
+        "wait",
+        "webhook",
+        "withdraw"
+      ],
+      "ticks": {
+        "drive": [
+          "abort",
+          "agentCommands",
+          "changeAccept",
+          "changeAcceptHandle",
+          "changeRevert",
+          "changeRevertHandle",
+          "compact",
+          "compactAgent",
+          "configure",
+          "createCone",
+          "createScoop",
+          "discard",
+          "drop",
+          "freeze",
+          "importCancel",
+          "importProfile",
+          "memoryRemove",
+          "memorySave",
+          "newChat",
+          "reset",
+          "resolveAgentLick",
+          "resolveLick",
+          "rewind",
+          "rewindAgent",
+          "selectCone",
+          "send",
+          "sprinkleCall",
+          "sprinkleSend",
+          "stopAgent",
+          "thaw",
+          "unqueue",
+          "webhook",
+          "withdraw"
+        ]
+      }
     }
   },
   "slicc.agent.guest": {
@@ -173,6 +266,14 @@
         },
         "none": {}
       }
+    },
+    "2": {
+      "fingerprint": "6d624f894e621374",
+      "methods": ["guestOpen", "guestRevoke", "propose"],
+      "state": ["proposals", "seat", "transcript"],
+      "ticks": {
+        "guestSeat": ["guestOpen", "guestRevoke", "proposals", "propose", "seat", "transcript"]
+      }
     }
   },
   "slicc.agent.inventory": {
@@ -184,6 +285,13 @@
           "state": ["inventory"]
         }
       }
+    },
+    "2": {
+      "fingerprint": "1aaf7f4b90e6f218",
+      "state": ["inventory"],
+      "ticks": {
+        "listing": ["inventory"]
+      }
     }
   },
   "slicc.agent.pages": {
@@ -194,6 +302,13 @@
         "pages": {
           "methods": ["answer", "close", "next", "open", "report"]
         }
+      }
+    },
+    "2": {
+      "fingerprint": "c10c6142e52a9eaf",
+      "methods": ["answer", "close", "next", "open", "report"],
+      "ticks": {
+        "panels": ["answer", "close", "next", "open", "report"]
       }
     }
   },
@@ -207,6 +322,13 @@
         "watch": {
           "methods": ["close", "history", "next", "watch"]
         }
+      }
+    },
+    "2": {
+      "fingerprint": "4e16bb45a6735968",
+      "methods": ["abort", "close", "decide", "history", "next", "prompt", "watch"],
+      "ticks": {
+        "drive": ["abort", "decide", "prompt"]
       }
     }
   },
@@ -236,6 +358,25 @@
           "state": ["settings"]
         }
       }
+    },
+    "2": {
+      "fingerprint": "92a6fb94c6cff0b1",
+      "methods": [
+        "addServer",
+        "connect",
+        "disconnect",
+        "dismissMoved",
+        "refusals",
+        "remove",
+        "removeServer",
+        "serverUrl",
+        "signIn"
+      ],
+      "state": ["settings"],
+      "ticks": {
+        "accounts": ["connect", "disconnect", "dismissMoved", "remove", "serverUrl", "signIn"],
+        "servers": ["accounts", "addServer", "refusals", "removeServer"]
+      }
     }
   },
   "slicc.agent.sudo": {
@@ -247,6 +388,14 @@
           "methods": ["capture", "request", "withdraw"],
           "state": ["approvals"]
         }
+      }
+    },
+    "2": {
+      "fingerprint": "69ec97b98e50b78a",
+      "methods": ["capture", "request", "withdraw"],
+      "state": ["approvals"],
+      "ticks": {
+        "sudo": ["approvals", "capture", "request", "withdraw"]
       }
     }
   },
@@ -278,6 +427,30 @@
           ]
         }
       }
+    },
+    "2": {
+      "fingerprint": "631045f94599adfc",
+      "state": [
+        "agents",
+        "approvalPolicy",
+        "approvalRunnable",
+        "approvals",
+        "changes",
+        "commands",
+        "deliveries",
+        "frozen",
+        "guests",
+        "importing",
+        "labels",
+        "memories",
+        "memoryScopes",
+        "monitor",
+        "privateRevision",
+        "sprinkles",
+        "transcript",
+        "vault",
+        "views"
+      ]
     }
   }
 }

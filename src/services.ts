@@ -23,7 +23,7 @@ import type { EntriesPage, EntriesRequest } from './remote/history.ts';
 import type { AgentRemote } from './remote/host.ts';
 import type { AgentPages } from './remote/pages.ts';
 import type { VaultState } from './secrets/vault.ts';
-import { contract, fingerprints } from './serving.ts';
+import { contract } from './serving.ts';
 import type { DeviceSignIn } from './sign-ins.ts';
 import type { SkillPackage, SkillSource } from './skills/skills.ts';
 import type { Sprinkle } from './sprinkles/kind.ts';
@@ -385,9 +385,8 @@ export const AgentControl: Contract = contract(
       drive: { gives: others(CONTROL_METHODS, [...CONTROL_READS, ...OWNER_DEVICE_METHODS]) },
     },
     seats: { owner: ['drive'], control: ['drive'], view: [] },
-    variants: { control: ['drive'], view: [] },
   },
-  { added: { 2: ['changeAcceptHandle', 'changeRevertHandle'] } }
+  { since: 3 }
 );
 
 export type Delivered = 'run' | 'steer' | 'follow-up';
@@ -454,11 +453,11 @@ export const TRANSCRIPT_MEMBER = 'transcript';
 export const transcriptMember = (name: (typeof TRANSCRIPT_STATES)[number]): string =>
   name === 'state' ? TRANSCRIPT_MEMBER : name;
 
-export const AgentTranscript: Contract = contract('slicc.agent.transcript', {
-  state: TRANSCRIPT_STATES.map(transcriptMember),
-  seats: { owner: [], control: [], view: [] },
-  variants: { transcript: [] },
-});
+export const AgentTranscript: Contract = contract(
+  'slicc.agent.transcript',
+  { state: TRANSCRIPT_STATES.map(transcriptMember), seats: { owner: [], control: [], view: [] } },
+  { since: 2 }
+);
 
 export const REMOTE_METHODS = keys<AgentRemote>({
   prompt: true,
@@ -508,20 +507,26 @@ export const GUEST_STATES = ['transcript', 'seat', 'proposals'] as const;
 
 export const GUEST_METHODS = ['propose', 'guestOpen', 'guestRevoke'] as const;
 
-export const AgentGuestService: Contract = contract('slicc.agent.guest', {
-  state: GUEST_STATES,
-  methods: GUEST_METHODS,
-  ticks: { guestSeat: { gives: [...GUEST_STATES, ...GUEST_METHODS] } },
-  seats: { owner: [], control: [], view: [], guest: ['guestSeat'] },
-  variants: { guest: ['guestSeat'], none: [] },
-});
+export const AgentGuestService: Contract = contract(
+  'slicc.agent.guest',
+  {
+    state: GUEST_STATES,
+    methods: GUEST_METHODS,
+    ticks: { guestSeat: { gives: [...GUEST_STATES, ...GUEST_METHODS] } },
+    seats: { owner: [], control: [], view: [], guest: ['guestSeat'] },
+  },
+  { since: 2 }
+);
 
-export const AgentRemoteService: Contract = contract('slicc.agent.remote', {
-  methods: REMOTE_METHODS,
-  ticks: { drive: { gives: others(REMOTE_METHODS, REMOTE_READS) } },
-  seats: { owner: ['drive'], control: ['drive'], view: [] },
-  variants: { remote: ['drive'], watch: [] },
-});
+export const AgentRemoteService: Contract = contract(
+  'slicc.agent.remote',
+  {
+    methods: REMOTE_METHODS,
+    ticks: { drive: { gives: others(REMOTE_METHODS, REMOTE_READS) } },
+    seats: { owner: ['drive'], control: ['drive'], view: [] },
+  },
+  { since: 2 }
+);
 
 export const PAGE_METHODS = keys<AgentPages>({
   open: true,
@@ -531,12 +536,15 @@ export const PAGE_METHODS = keys<AgentPages>({
   close: true,
 });
 
-export const AgentPagesService: Contract = contract('slicc.agent.pages', {
-  methods: PAGE_METHODS,
-  ticks: { panels: { gives: PAGE_METHODS } },
-  seats: { owner: ['panels'], control: [], view: [] },
-  variants: { pages: ['panels'], none: [] },
-});
+export const AgentPagesService: Contract = contract(
+  'slicc.agent.pages',
+  {
+    methods: PAGE_METHODS,
+    ticks: { panels: { gives: PAGE_METHODS } },
+    seats: { owner: ['panels'], control: [], view: [] },
+  },
+  { since: 2 }
+);
 
 export const SUDO_METHODS = keys<Omit<AgentSudo, 'approvals'>>({
   request: true,
@@ -544,13 +552,16 @@ export const SUDO_METHODS = keys<Omit<AgentSudo, 'approvals'>>({
   capture: true,
 });
 
-export const AgentSudoService: Contract = contract('slicc.agent.sudo', {
-  state: ['approvals'],
-  methods: SUDO_METHODS,
-  ticks: { sudo: { gives: ['approvals', ...SUDO_METHODS] } },
-  seats: { owner: ['sudo'], control: [], view: [] },
-  variants: { sudo: ['sudo'], none: [] },
-});
+export const AgentSudoService: Contract = contract(
+  'slicc.agent.sudo',
+  {
+    state: ['approvals'],
+    methods: SUDO_METHODS,
+    ticks: { sudo: { gives: ['approvals', ...SUDO_METHODS] } },
+    seats: { owner: ['sudo'], control: [], view: [] },
+  },
+  { since: 2 }
+);
 
 export interface ModelChoice {
   id: string;
@@ -713,16 +724,19 @@ export const OWNER_SETTINGS_METHODS: readonly (keyof Omit<AgentSettings, 'state'
 
 export const SETTINGS_MEMBER = 'settings';
 
-export const AgentSettings: Contract = contract('slicc.agent.settings', {
-  state: [SETTINGS_MEMBER],
-  methods: OWNER_SETTINGS_METHODS,
-  ticks: {
-    accounts: { gives: SETTINGS_METHODS },
-    servers: { gives: ['addServer', 'removeServer', 'refusals', 'accounts'] },
+export const AgentSettings: Contract = contract(
+  'slicc.agent.settings',
+  {
+    state: [SETTINGS_MEMBER],
+    methods: OWNER_SETTINGS_METHODS,
+    ticks: {
+      accounts: { gives: SETTINGS_METHODS },
+      servers: { gives: ['addServer', 'removeServer', 'refusals', 'accounts'] },
+    },
+    seats: { owner: ['servers'], control: ['accounts'], view: [] },
   },
-  seats: { owner: ['servers'], control: ['accounts'], view: [] },
-  variants: { owner: ['servers'], settings: ['accounts'], view: [] },
-});
+  { since: 2 }
+);
 
 export type InventoryStatus = 'running' | 'queued' | 'waiting' | 'error' | 'idle';
 
@@ -767,12 +781,15 @@ export interface AgentInventory {
   readonly inventory: State<InventoryState>;
 }
 
-export const AgentInventoryService: Contract = contract('slicc.agent.inventory', {
-  state: ['inventory'],
-  ticks: { listing: { gives: ['inventory'] } },
-  seats: { owner: ['listing'], control: [], view: [] },
-  variants: { owner: ['listing'], none: [] },
-});
+export const AgentInventoryService: Contract = contract(
+  'slicc.agent.inventory',
+  {
+    state: ['inventory'],
+    ticks: { listing: { gives: ['inventory'] } },
+    seats: { owner: ['listing'], control: [], view: [] },
+  },
+  { since: 2 }
+);
 
 export const CONTRACTS: readonly Contract[] = [
   AgentControl,
@@ -785,11 +802,8 @@ export const CONTRACTS: readonly Contract[] = [
   AgentSudoService,
 ];
 
-export const CONTRACT_PRINTS = fingerprints(CONTRACTS);
-
 export const helloOf = (server?: string): Hello => ({
   wire: WIRE,
   chord: CHORD_PROTOCOL,
-  contracts: CONTRACT_PRINTS,
   ...(server === undefined ? {} : { server }),
 });

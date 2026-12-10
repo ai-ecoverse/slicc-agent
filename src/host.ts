@@ -85,7 +85,8 @@ import {
   Agent as AgentAddress,
   type AgentPrincipal,
   acceptsOf,
-  admittedOf,
+  admitSeat,
+  CLOSED_TO_GUESTS,
   following,
   type GuestPrincipal,
   methodsOf,
@@ -637,8 +638,6 @@ interface Served {
   owners?: Attendance;
 }
 
-export const CLOSED_TO_GUESTS = 'a guest seat has only its transcript and propose';
-
 export const LIMITS = { part: MAX_FRAME, decoded: MAX_FRAME };
 
 type Factory = (
@@ -652,13 +651,11 @@ export function bySeat(host: FacetHost<AgentPrincipal>) {
   return (type: Contract, factory: Factory): void =>
     host.serve(
       type,
-      ((params: unknown, principal: AgentPrincipal, self: Self<AgentPrincipal>) => {
-        const admitted = admittedOf(type, principal);
-        if (!admitted) throw forbidden(CLOSED_TO_GUESTS);
-        const { variant, granted } = admitted;
-        return { variant, members: factory(params, principal, { granted }, self) };
-      }) as never,
-      { accepts: acceptsOf(type) }
+      factory as never,
+      {
+        accepts: acceptsOf(type),
+        admit: admitSeat(type),
+      } as never
     );
 }
 
@@ -752,7 +749,7 @@ function facetOf(serving: Served) {
         },
         (made) => made.dispose()
       );
-      const later = (name: 'transcript' | 'seat' | 'proposals') =>
+      const later = (name: 'transcript' | 'seat' | 'proposals') => () =>
         self.follow(following(() => seat.value.value[name] as State<unknown>));
       return {
         transcript: later('transcript'),
@@ -766,7 +763,7 @@ function facetOf(serving: Served) {
     });
     serve(AgentInventoryService, (_params, _principal, { granted }, self) => {
       if (!granted.has('listing')) return {};
-      return { inventory: self.follow(following(() => serving.inventory)) };
+      return { inventory: () => self.follow(following(() => serving.inventory)) };
     });
     serve(AgentSudoService, (_params, _principal, { granted }, self) => {
       if (!granted.has('sudo')) return {};
@@ -776,7 +773,7 @@ function facetOf(serving: Served) {
         (owned) => owned.release()
       );
       return {
-        approvals: self.follow(following(() => sudo.approvals)),
+        approvals: () => self.follow(following(() => sudo.approvals)),
         ...served(() => mine.value, methodsOf(AgentSudoService, granted)),
       };
     });

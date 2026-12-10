@@ -259,6 +259,14 @@ export class SliccKernelEnv implements ExecutionEnv {
     });
   }
 
+  flushDir(path: string, context: Context): FileResult<void> {
+    const resolved = this.#path(path);
+    return attempt(context, resolved, async () => {
+      if (!(await this.#fs.stat(resolved)).isDirectory)
+        throw Object.assign(new Error('Not a directory'), { code: 'ENOTDIR' });
+    });
+  }
+
   renameFile(sourcePath: string, destinationPath: string, context: Context): FileResult<void> {
     const source = this.#written(sourcePath);
     return attempt(context, source, () => this.#fs.rename(source, this.#written(destinationPath)));
