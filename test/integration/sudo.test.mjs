@@ -1921,13 +1921,13 @@ test('a view seat gets the approvals without the replay and without the output p
     const result = {
       owner: item(id),
       viewer: shown(),
-      link: { variant: sudo.variant, replay: sent().includes('"replay"') },
+      link: { granted: sudo.granted, replay: sent().includes('"replay"') },
     };
     raw.close();
     await viewer.close();
     return result;
   });
-  assert.deepEqual(seen.link, { variant: 'sudo', replay: false });
+  assert.deepEqual(seen.link, { granted: ['sudo'], replay: false });
   assert.equal(seen.owner.replay, undefined);
   assert.match(seen.owner.run.stdout, /\.slicc\/sudo-runs\/apr-.+\.out$/);
   assert.equal(seen.viewer.replay, undefined);

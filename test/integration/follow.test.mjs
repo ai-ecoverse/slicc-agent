@@ -212,7 +212,7 @@ test('a follower over loopback WebRTC watches, sends a max-size message, steers 
 const SENTENCE =
   "That SLICC runs another version of the agent, so this tab can't follow it. Update both SLICCs, then reload this page.";
 
-test('a follower or guest of an owner on another wire or Chord version, or of a 7.x owner, is refused once with EVERSION, and both ends close', async (t) => {
+test('a follower or guest of an owner on another wire or Chord version, of an 8.x owner on Chord link protocol 1, or of a 7.x owner, is refused once with EVERSION, and both ends close', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await page.evaluate(async () => {
@@ -225,10 +225,11 @@ test('a follower or guest of an owner on another wire or Chord version, or of a 
       port1.postMessage(hello);
       return { port: port2, heard };
     };
-    const ours = { wire: 2, chord: 1, contracts: 'x', server: 'other' };
+    const ours = { wire: 2, chord: 4, server: 'other' };
     const hellos = {
       wire: { hello: { ...ours, wire: 3 } },
       chord: { hello: { ...ours, chord: 2 } },
+      eight: { hello: { ...ours, chord: 1, contracts: 'slicc.agent.control@49e0d5ccf51d6e87' } },
       seven: { hello: 'a-7.x-server-id' },
       refusing: { close: true, reason: 'version' },
     };
@@ -288,7 +289,7 @@ test('an owner refuses a peer that speaks Chord before its hello or says another
     );
     const sevenClient = await peer(old);
     const otherWire = await peer({
-      hello: { wire: 1, chord: 1, contracts: local.serverId },
+      hello: { wire: 1, chord: 4, server: local.serverId },
     });
     const still = await local.prompt('Are you there?');
     await local.close();

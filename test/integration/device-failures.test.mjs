@@ -576,6 +576,78 @@ test("a running tool call's diagnostics reach devices scrubbed and without their
   assert.deepEqual(result.shown, [{ severity: 'error', message: `Tool note ${ph('note')}` }]);
 });
 
+test('a vault version bump while a send and a remote watch are in flight rejects neither: the send streams to its end, the watch streams on, and every hold stays bound', async (t) => {
+  const page = await open(
+    t,
+    [['note', 'quiet note'], step({ tool: 'note_failure' }), step({ answer: 'Noted it.' })],
+    null
+  );
+  const result = await staged(
+    page,
+    'a vault bump in flight',
+    async ({ late }) => {
+      const { local, viewer, owner, vault, until, live, answers, post, pump } = f;
+      const ctx = BACKGROUND_CONTEXT;
+      const outcome = (promise) =>
+        promise.then(
+          (value) => ({ value }),
+          (error) => ({ code: error.code ?? null, message: error.message })
+        );
+      const watched = pump((await remoteControl(viewer).watch({ busy: true })).events);
+      const sending = await remoteControl(local).prompt({ text: 'Note it.' });
+      const prompted = pump(sending.events);
+      const done = prompted.done.then(
+        () => 'streamed',
+        (error) => ({ code: error.code ?? null, message: error.message })
+      );
+      await until(() => live(local)?.tools?.length && live(viewer)?.tools?.length, 'the tool call');
+      const version = local.vault.value.version;
+      vault.add(late);
+      vault.publish({ needed: true, version: vault.version });
+      await until(
+        () => [local, viewer].every((c) => c.vault.value.version > version),
+        'the newer vault version'
+      );
+      const during = await outcome(viewer.control.changesOpen(ctx));
+      const open = prompted.seen.some((e) => e.t === 'end');
+      await post({ finish: true });
+      const finished = await done;
+      await until(() => answers(viewer).length === 2, 'the answer');
+      await until(() => watched.seen.some((e) => e.t === 'busy' && !e.busy), 'the idle line');
+      const ended = watched.seen.filter((e) => e.t === 'end');
+      await watched.stop();
+      await watched.done;
+      const after = await outcome(local.control.changesOpen(ctx));
+      await owner.release();
+      return {
+        delivered: sending.delivered,
+        open,
+        finished,
+        end: prompted.seen.at(-1),
+        texts: prompted.seen
+          .filter((e) => e.t === 'text')
+          .map((e) => e.delta)
+          .join(''),
+        during,
+        after,
+        ended,
+        runs: watched.seen.filter((e) => e.t === 'run').map((e) => e.state),
+      };
+    },
+    { late: later('LATE', 'LATE-BUMP-VALUE-1', 780) }
+  );
+  assert.equal(result.delivered, 'run');
+  assert.equal(result.open, false, 'the send was still streaming when the vault moved');
+  assert.equal(result.finished, 'streamed');
+  assert.equal(result.end.t, 'end');
+  assert.equal(result.end.reason, 'stop', JSON.stringify(result.end));
+  assert.equal(result.texts, 'Noted it.');
+  assert.deepEqual(result.during, { value: null });
+  assert.deepEqual(result.after, { value: null });
+  assert.deepEqual(result.ended, [], 'the watch was not ended by the bump');
+  assert.deepEqual(result.runs, ['start', 'end']);
+});
+
 const shapeOf = (events) =>
   events
     .filter((e) => e.t !== 'notice' || !e.text.includes('vault'))

@@ -38,7 +38,7 @@ async function boot(page, query) {
   );
 }
 
-test('a raw link test client on a guest seat is refused every owner-only service, also when its holds claim the owner principal, and a call outside its variant ends only its link', async (t) => {
+test('a raw link test client on a guest seat is refused forbidden at once on every owner-only service, also when its holds claim the owner principal, and a call past its binding ends only its link', async (t) => {
   const page = await chrome.page(t);
   await boot(page, 'answer=Still%20here.');
   const seen = await staged(
@@ -51,8 +51,15 @@ test('a raw link test client on a guest seat is refused every owner-only service
       const holds = {};
       for (const service of services)
         for (const principal of [undefined, { kind: 'owner' }, { kind: 'host' }]) {
+          const started = performance.now();
           const held = await link.hold(service, principal ? { principal } : {});
-          holds[`${service}:${principal?.kind ?? 'none'}`] = [held.variant, held.error];
+          const ms = performance.now() - started;
+          holds[`${service}:${principal?.kind ?? 'none'}`] = [
+            held.granted,
+            held.methods,
+            held.error,
+            ms,
+          ];
         }
       const mine = await link.hold('guest', { principal: { kind: 'owner' } });
       const manage = await mine.call('guestOpen', [
@@ -74,7 +81,7 @@ test('a raw link test client on a guest seat is refused every owner-only service
       await owner.release();
       return {
         holds,
-        variant: mine.variant,
+        granted: mine.granted,
         methods: mine.methods,
         manage,
         outside,
@@ -84,13 +91,15 @@ test('a raw link test client on a guest seat is refused every owner-only service
     },
     SERVICES
   );
-  for (const [name, [variant, error]] of Object.entries(seen.holds)) {
-    assert.equal(variant, null, name);
+  for (const [name, [granted, methods, error, ms]] of Object.entries(seen.holds)) {
+    assert.deepEqual(granted, [], name);
+    assert.deepEqual(methods, [], name);
     assert.equal(error.code, 'forbidden', name);
     assert.equal(error.message, 'a guest seat has only its transcript and propose', name);
+    assert.ok(ms < 1000, `${name}: refused after ${ms} ms`);
   }
   assert.equal(Object.keys(seen.holds).length, SERVICES.length * 3);
-  assert.equal(seen.variant, 'guest');
+  assert.deepEqual(seen.granted, ['guestSeat']);
   assert.deepEqual(seen.methods, ['guestOpen', 'guestRevoke', 'propose']);
   assert.equal(seen.manage.error.code, 'forbidden');
   assert.equal(seen.outside, null);
@@ -98,69 +107,132 @@ test('a raw link test client on a guest seat is refused every owner-only service
   assert.equal(seen.still, 'Still here.');
 });
 
-test('a raw link test client on view and control seats binds only their variants, whatever principal its holds claim', async (t) => {
+test('a raw link test client on view and control seats is granted only their ticks, whatever principal its holds claim, and a view link is sent no inventory and no sudo approvals', async (t) => {
   const page = await chrome.page(t);
   await boot(page, 'answer=Hello.');
   const seen = await staged(
     page,
-    'seat variants',
+    'seat grants',
     async (services) => {
       const { owner, local } = globalThis.raw;
-      const variants = async (options) => {
+      const grants = async (options) => {
         const link = await openRawLink(await owner.port(options));
         const found = {};
+        const sent = {};
         for (const service of [...services, 'guest']) {
           const held = await link.hold(service, { principal: { kind: 'owner' } });
-          found[service] = held.variant;
+          found[service] = held.granted;
+          const bound = link.received
+            .filter((message) => message.kind === 'bound')
+            .flatMap((message) => message.holds)
+            .find((entry) => entry.hold === held.hold);
+          sent[service] = bound.members.length;
         }
         const control = await link.hold('control', { principal: { kind: 'owner' } });
         const methods = control.methods;
         link.close();
-        return { found, methods };
+        return { found, sent, methods };
       };
-      const view = await variants({ readOnly: true });
-      const control = await variants({ pages: false });
-      const mine = await variants({});
+      const view = await grants({ readOnly: true });
+      const control = await grants({ pages: false });
+      const mine = await grants({});
       await local.close();
       await owner.release();
       return { view, control, mine };
     },
     SERVICES
   );
-  assert.deepEqual(seen.view.found, {
-    control: 'view',
-    transcript: 'transcript',
-    settings: 'view',
-    remote: 'watch',
-    pages: 'none',
-    inventory: 'none',
-    sudo: 'none',
-    guest: 'none',
-  });
+  const none = Object.fromEntries([...SERVICES, 'guest'].map((service) => [service, []]));
+  assert.deepEqual(seen.view.found, none);
   assert.ok(!seen.view.methods.includes('send'));
   assert.ok(!seen.view.methods.includes('abort'));
   assert.ok(seen.view.methods.includes('entries'));
   assert.deepEqual(seen.control.found, {
-    control: 'control',
-    transcript: 'transcript',
-    settings: 'settings',
-    remote: 'remote',
-    pages: 'none',
-    inventory: 'none',
-    sudo: 'none',
-    guest: 'none',
+    ...none,
+    control: ['drive'],
+    settings: ['accounts'],
+    remote: ['drive'],
   });
   assert.deepEqual(seen.mine.found, {
-    control: 'control',
-    transcript: 'transcript',
-    settings: 'owner',
-    remote: 'remote',
-    pages: 'pages',
-    inventory: 'owner',
-    sudo: 'sudo',
-    guest: 'none',
+    ...none,
+    control: ['drive'],
+    settings: ['accounts', 'servers'],
+    remote: ['drive'],
+    pages: ['panels'],
+    inventory: ['listing'],
+    sudo: ['sudo'],
   });
   assert.ok(seen.control.methods.includes('send'));
+  assert.equal(seen.view.sent.inventory, 0, 'a view link is sent no inventory');
+  assert.equal(seen.view.sent.sudo, 0, 'a view link is sent no sudo approvals');
+  assert.equal(seen.control.sent.inventory, 0);
+  assert.equal(seen.control.sent.sudo, 0);
+  assert.equal(seen.mine.sent.inventory, 1);
+  assert.equal(seen.mine.sent.sudo, 1);
+});
+
+test('a method a tick gives is not in the binding of a seat without that tick: a view seat has no send, and a call past its methods by index, where a drive seat has more, ends only that link', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, 'answer=Still%20here.');
+  const seen = await staged(page, 'calls past the binding', async () => {
+    const { owner, local } = globalThis.raw;
+    const driver = await openRawLink(await owner.port({ pages: false }));
+    const drive = await driver.hold('control');
+    const viewer = await openRawLink(await owner.port({ readOnly: true }));
+    const view = await viewer.hold('control');
+    const index = drive.methods.indexOf('withdraw');
+    const past = await view.callAt(index).then(
+      (reply) => ({ reply }),
+      (error) => ({ reason: error.reason })
+    );
+    const closed = await viewer.closed;
+    const aborted = await drive.call('abort');
+    driver.close();
+    const still = await local.prompt('Are you there?');
+    await local.close();
+    await owner.release();
+    return {
+      drive: drive.methods.length,
+      view: view.methods,
+      index,
+      past,
+      closed,
+      aborted,
+      still,
+    };
+  });
+  assert.ok(!seen.view.includes('send'));
+  assert.ok(!seen.view.includes('withdraw'));
+  assert.ok(seen.index >= seen.view.length, `withdraw is method ${seen.index} of ${seen.drive}`);
+  assert.deepEqual(seen.past, { reason: null });
+  assert.deepEqual(seen.closed, { reason: null });
+  assert.deepEqual(seen.aborted, { value: null });
+  assert.equal(seen.still, 'Still here.');
+});
+
+test('a hello that names Chord link protocol 1, as agent 8 sends, is refused with version before any Chord, also with its contracts', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, 'answer=Hello.');
+  const seen = await staged(page, 'an agent 8 hello', async () => {
+    const { owner, local } = globalThis.raw;
+    const refused = (hello) =>
+      owner.port({ pages: false }).then((port) =>
+        openRawLink(port, { hello }).then(
+          () => 'opened',
+          (error) => error.reason
+        )
+      );
+    const eight = await refused({ chord: 1 });
+    const contracts = await refused({
+      chord: 1,
+      contracts: 'slicc.agent.control@49e0d5ccf51d6e87',
+    });
+    const still = await local.prompt('Are you there?');
+    await local.close();
+    await owner.release();
+    return { eight, contracts, still };
+  });
+  assert.deepEqual(seen, { eight: 'version', contracts: 'version', still: 'Hello.' });
 });
 
 test('an invalid guest seat is refused before any hello: the raw link test client sees reason seat and connectGuest rejects with SEAT_REFUSED and EACCES', async (t) => {
@@ -264,14 +336,14 @@ test('the raw link test client speaks over a byte stream and is refused cleanly 
     return {
       server: link.hello.server,
       mine: local.serverId,
-      variant: control.variant,
+      granted: control.granted,
       refusals,
       aborted,
       other,
     };
   });
   assert.equal(seen.server, seen.mine);
-  assert.equal(seen.variant, 'control');
+  assert.deepEqual(seen.granted, ['drive']);
   assert.equal(seen.refusals, false);
   assert.deepEqual(seen.aborted, { value: null });
   assert.equal(seen.other, 'version');
@@ -371,15 +443,15 @@ test('the four-call guest limit belongs to the link: holds of the guest service 
     const ownInFlight = await answered(Promise.any(own));
     const ownOver = await answered(propose(other));
     const open = await Promise.race([first.closed.then(() => 'closed'), wait(300)]);
-    const variants = [one.variant, two.variant, three.variant, other.variant];
+    const granted = [one.granted, two.granted, three.granted, other.granted];
     first.close();
     second.close();
     await local.close();
     await owner.release();
-    return { variants, inFlight, over, later, fresh, ownInFlight, ownOver, open };
+    return { granted, inFlight, over, later, fresh, ownInFlight, ownOver, open };
   });
   const busy = ['unavailable', 'Too many calls in progress on this connection (4)'];
-  assert.deepEqual(seen.variants, ['guest', 'guest', 'guest', 'guest']);
+  assert.deepEqual(seen.granted, Array(4).fill(['guestSeat']));
   assert.equal(seen.inFlight, 'pending', 'four calls across two holds are still in flight');
   assert.deepEqual(seen.over, [busy, busy]);
   assert.deepEqual(seen.later, busy, 'a hold made later on the same link shares its four');
@@ -420,10 +492,10 @@ test('a guest link that releases its hold with four calls still running and hold
     link.close();
     await local.close();
     await owner.release();
-    return { variants: [first.variant, again.variant], inFlight, over, open };
+    return { granted: [first.granted, again.granted], inFlight, over, open };
   });
   const busy = ['unavailable', 'Too many calls in progress on this connection (4)'];
-  assert.deepEqual(seen.variants, ['guest', 'guest']);
+  assert.deepEqual(seen.granted, [['guestSeat'], ['guestSeat']]);
   assert.equal(seen.inFlight, 'pending', 'four calls are still running');
   assert.deepEqual(seen.over, busy, 'the guest service held again shares the four');
   assert.equal(seen.open, 'pending', 'the busy link stays open');
