@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { binaryCodec } from '@earendil-works/chord';
 import { launch, staged } from './chrome.mjs';
 
 const chrome = await launch();
@@ -210,10 +211,10 @@ test('a method a tick gives is not in the binding of a seat without that tick: a
   assert.equal(seen.still, 'Still here.');
 });
 
-test('a hello that names Chord link protocol 1, as agent 8 sends, is refused with version before any Chord, also with its contracts', async (t) => {
+test('a hello that names Chord link protocol 1 or 4, as agents 8 and 9 send, is refused with version before any Chord, also with agent 8’s contracts', async (t) => {
   const page = await chrome.page(t);
   await boot(page, 'answer=Hello.');
-  const seen = await staged(page, 'an agent 8 hello', async () => {
+  const seen = await staged(page, 'agent 8 and 9 hellos', async () => {
     const { owner, local } = globalThis.raw;
     const refused = (hello) =>
       owner.port({ pages: false }).then((port) =>
@@ -227,12 +228,74 @@ test('a hello that names Chord link protocol 1, as agent 8 sends, is refused wit
       chord: 1,
       contracts: 'slicc.agent.control@49e0d5ccf51d6e87',
     });
+    const nine = await refused({ chord: 4 });
     const still = await local.prompt('Are you there?');
     await local.close();
     await owner.release();
-    return { eight, contracts, still };
+    return { eight, contracts, nine, still };
   });
-  assert.deepEqual(seen, { eight: 'version', contracts: 'version', still: 'Hello.' });
+  assert.deepEqual(seen, {
+    eight: 'version',
+    contracts: 'version',
+    nine: 'version',
+    still: 'Hello.',
+  });
+});
+
+test('a peer that passes the hello but says Chord link protocol 4 in Chord’s own hello, as agent 9’s Chord 1.8 does, is closed there before any hold, and the owner keeps serving its other links', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, 'answer=Hello.');
+  const encoded = (message) => Array.from(binaryCodec.encode(message));
+  const seen = await staged(
+    page,
+    'a Chord 4 hello',
+    async ({ hello, hold }) => {
+      const { owner, local } = globalThis.raw;
+      const port = await owner.port({ pages: false });
+      const heard = [];
+      const closed = new Promise((resolve) => {
+        port.onmessage = ({ data }) => {
+          heard.push(data instanceof Uint8Array ? { bytes: Array.from(data) } : data);
+          if (data?.close) resolve();
+        };
+      });
+      port.postMessage({ hello: { wire: 2, chord: 5 } });
+      while (!heard.some((frame) => frame.bytes)) await new Promise((r) => setTimeout(r, 10));
+      port.postMessage(Uint8Array.from(hello));
+      port.postMessage(Uint8Array.from(hold));
+      await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 3000))]);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const still = await local.prompt('Are you there?');
+      await local.close();
+      await owner.release();
+      return { heard, still };
+    },
+    {
+      hello: encoded({ kind: 'hello', protocol: 4, incarnation: crypto.randomUUID(), calls: 16 }),
+      hold: encoded({
+        kind: 'hold',
+        hold: 0,
+        type: 'slicc.agent.control',
+        version: 3,
+        fingerprint: '0000000000000000',
+        params: '{}',
+        address: { kind: 'slicc-agent', params: {} },
+      }),
+    }
+  );
+  const [hello, ...rest] = seen.heard;
+  assert.equal(hello.hello.wire, 2);
+  assert.equal(hello.hello.chord, 5);
+  const chord = rest
+    .filter((frame) => frame.bytes)
+    .map((frame) => binaryCodec.decode(Uint8Array.from(frame.bytes)));
+  assert.deepEqual(
+    chord.map((message) => [message.kind, message.protocol]),
+    [['hello', 5]],
+    'the owner sends only its own Chord hello: no bound and no failure for the hold'
+  );
+  assert.deepEqual(rest.at(-1), { close: true });
+  assert.equal(seen.still, 'Hello.');
 });
 
 test('an invalid guest seat is refused before any hello: the raw link test client sees reason seat and connectGuest rejects with SEAT_REFUSED and EACCES', async (t) => {
