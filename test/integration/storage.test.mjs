@@ -106,7 +106,7 @@ const profile = (path) =>
     .then((file) => file.text())
     .then(JSON.parse, () => null);
 
-test('the booted agent leaves its pi durable schema and version next to the session database', async (t) => {
+test('the booted agent leaves its pi durable schema, its profile number 1 and its version next to the session database', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await staged(
@@ -134,10 +134,10 @@ test('the booted agent leaves its pi durable schema and version next to the sess
     profile.toString()
   );
   assert.equal(seen.answer, 'Hi.');
-  assert.deepEqual(seen.marker, { durableSchema: 3, agent: '9.9.9' });
+  assert.deepEqual(seen.marker, { durableSchema: 3, profile: 1, agent: '9.9.9' });
 });
 
-test('a later open keeps a higher durableSchema someone else recorded, and names its own version', async (t) => {
+test('a later open keeps a higher durableSchema and profile someone else recorded, and names its own version', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const marker = await page.evaluate(async (read) => {
@@ -145,11 +145,11 @@ test('a later open keeps a higher durableSchema someone else recorded, and names
     const slicc = await root.getDirectoryHandle('.slicc', { create: true });
     const file = await slicc.getFileHandle('test-f-profile.json', { create: true });
     const writable = await file.createWritable();
-    await writable.write('{"durableSchema":4,"agent":"10.0.0"}');
+    await writable.write('{"durableSchema":4,"profile":2,"agent":"11.0.0"}');
     await writable.close();
     const data = await new Promise((resolve) => {
       const worker = new Worker(
-        '/dist-test/storage-worker.js?directory=/.slicc/test-f&prompt=Hi&answer=Hello.&agent=9.1.0',
+        '/dist-test/storage-worker.js?directory=/.slicc/test-f&prompt=Hi&answer=Hello.&agent=10.1.0',
         { type: 'module' }
       );
       worker.onmessage = (event) => {
@@ -163,7 +163,37 @@ test('a later open keeps a higher durableSchema someone else recorded, and names
     };
   }, profile.toString());
   assert.equal(marker.data.error, undefined);
-  assert.deepEqual(marker.marker, { durableSchema: 4, agent: '9.1.0' });
+  assert.deepEqual(marker.marker, { durableSchema: 4, profile: 2, agent: '10.1.0' });
+});
+
+test('an open of a profile an agent before 10 marked, with no profile number, records profile 1', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const marker = await page.evaluate(async (read) => {
+    const root = await navigator.storage.getDirectory();
+    const slicc = await root.getDirectoryHandle('.slicc', { create: true });
+    const file = await slicc.getFileHandle('test-h-profile.json', { create: true });
+    const writable = await file.createWritable();
+    await writable.write('{"durableSchema":3,"agent":"9.0.0"}\n');
+    await writable.close();
+    const data = await new Promise((resolve) => {
+      const worker = new Worker(
+        '/dist-test/storage-worker.js?directory=/.slicc/test-h&prompt=Hi&answer=Hello.&agent=10.0.0',
+        { type: 'module' }
+      );
+      worker.onmessage = (event) => {
+        worker.terminate();
+        resolve(event.data);
+      };
+    });
+    return {
+      data,
+      marker: await new Function(`return (${read})`)()('/.slicc/test-h-profile.json'),
+    };
+  }, profile.toString());
+  assert.equal(marker.data.error, undefined);
+  assert.equal(marker.data.answer, 'Hello.');
+  assert.deepEqual(marker.marker, { durableSchema: 3, profile: 1, agent: '10.0.0' });
 });
 
 test('a session document changed well over a hundred times reads the same after the worker restarts', async (t) => {
