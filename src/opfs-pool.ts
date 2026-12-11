@@ -87,8 +87,11 @@ export async function settlePool(directory: string, access: PoolAccess = {}): Pr
   throw new Error(`SQLite pool ${directory} is still in use by another worker`);
 }
 
+export const PROFILE = 1;
+
 export interface Profile {
   durableSchema: number;
+  profile: number;
   agent: string;
 }
 
@@ -105,6 +108,9 @@ async function readProfile(file: FileSystemFileHandle): Promise<Partial<Profile>
   }
 }
 
+const kept = (known: unknown, mine: number): number =>
+  typeof known === 'number' && Number.isInteger(known) && known > mine ? known : mine;
+
 export async function writeProfile(
   directory: string,
   durableSchema: number,
@@ -117,12 +123,10 @@ export async function writeProfile(
   for (const part of path.slice(0, at).split('/').filter(Boolean))
     dir = await dir.getDirectoryHandle(part, { create: true });
   const file = await dir.getFileHandle(path.slice(at + 1), { create: true });
-  const known = (await readProfile(file)).durableSchema;
+  const known = await readProfile(file);
   const profile = {
-    durableSchema:
-      typeof known === 'number' && Number.isFinite(known) && known > durableSchema
-        ? known
-        : durableSchema,
+    durableSchema: kept(known.durableSchema, durableSchema),
+    profile: kept(known.profile, PROFILE),
     agent,
   };
   const writable = await file.createWritable();
