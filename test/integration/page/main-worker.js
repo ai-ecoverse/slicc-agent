@@ -147,7 +147,7 @@ function github(request) {
   }
   if (url.pathname === '/models')
     return reply(200, {
-      data: JSON.parse(params.get('copilot-models') ?? '["gemini-4-argon"]').map((id) => ({
+      data: JSON.parse(params.get('copilot-models') ?? '["gemini-4-carbon"]').map((id) => ({
         id,
         model_picker_enabled: true,
         policy: { state: 'enabled' },
