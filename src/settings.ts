@@ -33,6 +33,7 @@ import { absent, keylessFetch } from './secrets/fetch.ts';
 import type { KeysMoved } from './secrets/legacy.ts';
 import type { VaultRecords } from './secrets/records.ts';
 import type { PlainStore } from './secrets/store.ts';
+import { strictProvider } from './secrets/strict.ts';
 import type { Vault } from './secrets/vault.ts';
 import type {
   AccountField,
@@ -144,7 +145,7 @@ export function createSliccModels(
     credentials: withDefaultRegions(credentials),
     ...(catalog ? { modelsStore: catalog } : {}),
   });
-  for (const provider of providers) models.setProvider(abortableBedrock(provider));
+  for (const provider of providers) models.setProvider(strictProvider(abortableBedrock(provider)));
   return models;
 }
 
