@@ -16,8 +16,12 @@ async function run(page, script) {
       const { bootKernel } = await import('/kernel.js');
       const kernel = await bootKernel();
       stage('the agent');
+      let worker;
       const owner = await startAgent({
-        worker: () => new Worker('/dist-test/main-worker.js?previews', { type: 'module' }),
+        worker: () => {
+          worker = new Worker('/dist-test/main-worker.js?previews', { type: 'module' });
+          return worker;
+        },
         kernel: { connect: () => kernel.connect() },
       });
       const connection = await owner.connect();
@@ -29,6 +33,12 @@ async function run(page, script) {
         stage,
         viewer: () => owner.connect({ readOnly: true }),
         preview: (url) => model.previews.preview(url),
+        wire: () =>
+          new Promise((resolve) => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = ({ data }) => resolve(data);
+            worker.postMessage({ wire: channel.port2 }, [channel.port2]);
+          }),
       };
       try {
         return await new Function('api', `return (async () => { ${script} })()`)(api);
@@ -87,6 +97,7 @@ test('titles, charsets, files, packages, oEmbed, sign-in walls, private hosts an
       lan: await p('http://192.168.1.10/router'),
       local: await p('http://localhost:5173/'),
       secret: await p('https://harbor-notes.dev/forecast?token=abc'),
+      encoded: await p('https://harbor-notes.dev/%6Cogin'),
       first: (await p('https://harbor-notes.dev/counter')).title,
       again: (await p('https://harbor-notes.dev/counter/')).title,
     };
@@ -134,9 +145,45 @@ test('titles, charsets, files, packages, oEmbed, sign-in walls, private hosts an
     image: true,
     favicon: true,
   });
-  for (const name of ['walled', 'missing', 'busy', 'lan', 'local', 'secret'])
+  for (const name of ['walled', 'missing', 'busy', 'lan', 'local', 'secret', 'encoded'])
     assert.equal(seen[name], null, name);
   assert.deepEqual([seen.first, seen.again], ['Hit 1', 'Hit 1']);
+  assert.deepEqual(page.errors, []);
+});
+
+test('redirects are followed one checked hop at a time, never into a private address, and a hostile head parses at once', async (t) => {
+  const page = await chrome.page(t);
+  const seen = await run(
+    page,
+    `
+    const moved = await api.preview('https://harbor-notes.dev/moved');
+    const inward = await api.preview('https://harbor-notes.dev/inward');
+    const started = performance.now();
+    const hostile = await api.preview('https://harbor-notes.dev/hostile');
+    const ms = performance.now() - started;
+    const wire = await api.wire();
+    return {
+      moved: [moved.url, moved.title],
+      inward,
+      hostile: hostile.title,
+      ms,
+      asked: wire.filter((url) => url.includes('harbor-notes.dev/') || url.includes('127.0.0.1')),
+    };
+  `
+  );
+  assert.deepEqual(seen.moved, ['https://harbor-notes.dev/forecast', 'Tide windows & ferries']);
+  assert.equal(seen.inward, null);
+  assert.equal(seen.hostile, 'Hostile');
+  assert.ok(seen.ms < 3000, `${seen.ms} ms`);
+  assert.deepEqual(
+    seen.asked.filter((url) => !/\.(png|ico)$/.test(url)),
+    [
+      'https://harbor-notes.dev/moved',
+      'https://harbor-notes.dev/forecast',
+      'https://harbor-notes.dev/inward',
+      'https://harbor-notes.dev/hostile',
+    ]
+  );
   assert.deepEqual(page.errors, []);
 });
 

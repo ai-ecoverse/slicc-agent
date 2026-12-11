@@ -1,4 +1,4 @@
-import { cleanText, decodeEntities } from './page.ts';
+import { cleanText, decodeEntities, stripTags } from './page.ts';
 
 export interface OembedProvider {
   name: string;
@@ -90,12 +90,12 @@ function size(value: unknown): number | undefined {
 }
 
 export function embedText(html: string | undefined): string | undefined {
-  const paragraph = html && /<p[^>]*>([\s\S]*?)<\/p>/i.exec(html)?.[1];
-  if (!paragraph) return undefined;
-  return cleanText(
-    decodeEntities(paragraph.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '')),
-    400
-  );
+  const lower = html?.toLowerCase() ?? '';
+  const open = lower.search(/<p[\s>]/);
+  const start = open < 0 ? -1 : lower.indexOf('>', open);
+  const end = start < 0 ? -1 : lower.indexOf('</p>', start);
+  if (end < 0) return undefined;
+  return cleanText(decodeEntities(stripTags((html as string).slice(start + 1, end))), 400);
 }
 
 function thumbnailOf(record: Fields, base: string): Oembed['thumbnail'] {
@@ -166,7 +166,7 @@ export function parseNpm(json: unknown): NpmData | undefined {
   const given = record.author;
   const author =
     typeof given === 'string'
-      ? given.replace(/\s*[<(].*$/, '') || undefined
+      ? given.slice(0, given.search(/[<(]|$/)).trim() || undefined
       : typeof given === 'object' && given !== null
         ? text((given as Fields).name)
         : undefined;

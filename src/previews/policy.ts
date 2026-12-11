@@ -171,12 +171,30 @@ function hostAllowed(host: string): boolean {
   );
 }
 
+function plain(text: string): string | null {
+  let value = text;
+  for (let round = 0; round < 4; round++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(value);
+    } catch {
+      return null;
+    }
+    if (next === value) return value.toLowerCase();
+    value = next;
+  }
+  return null;
+}
+
 function sensitive(url: URL): boolean {
-  const path = url.pathname.toLowerCase();
-  const segments = path.split('/').filter(Boolean);
+  const path = plain(url.pathname);
+  if (path === null || path.includes('/cdn-cgi/access/')) return true;
+  const segments = path.split(/[/\\;]/).filter(Boolean);
   if (segments[0] === 'auth' || segments.some((segment) => signIns.has(segment))) return true;
-  if (path.includes('/cdn-cgi/access/')) return true;
-  return [...url.searchParams.keys()].some((name) => secrets.has(name.toLowerCase()));
+  return [...url.searchParams.keys()].some((name) => {
+    const key = plain(name);
+    return key === null || secrets.has(key);
+  });
 }
 
 export function linkKey(input: string): string {

@@ -27,6 +27,22 @@ export const JSON_MAX = 512_000;
 export const IMAGE_MAX = 5_000_000;
 
 const ICO = [0x00, 0x00, 0x01, 0x00];
+export const HOPS = 5;
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+export interface Fetched {
+  response: Response;
+  url: string;
+  redirected: boolean;
+}
+
+function hopTo(location: string, base: string): string {
+  try {
+    return new URL(location, base).toString();
+  } catch {
+    return '';
+  }
+}
 const IMAGE_ACCEPT = 'image/avif,image/webp,image/png,image/*;q=0.8';
 
 export function raster(bytes: Uint8Array): string | undefined {
@@ -137,32 +153,40 @@ export class Net {
     this.thumb = thumb;
   }
 
-  get(url: string, accept: string, signal: AbortSignal): Promise<Response> {
-    return this.#fetch(url, {
-      headers: { accept, 'user-agent': USER_AGENT },
-      credentials: 'omit',
-      redirect: 'follow',
-      referrerPolicy: 'no-referrer',
-      signal,
-    });
+  async get(url: string, accept: string, signal: AbortSignal): Promise<Fetched | null> {
+    let at = url;
+    for (let hop = 0; hop <= HOPS; hop++) {
+      const response = await this.#fetch(at, {
+        headers: { accept, 'user-agent': USER_AGENT },
+        credentials: 'omit',
+        redirect: 'manual',
+        referrerPolicy: 'no-referrer',
+        signal,
+      });
+      if (response.type === 'opaqueredirect') return null;
+      const location = response.headers.get('location');
+      if (!REDIRECTS.has(response.status) || !location)
+        return { response, url: at, redirected: at !== url };
+      drop(response.body?.cancel());
+      const next = unfurlable(hopTo(location, at));
+      if (!next) return null;
+      at = next.url;
+    }
+    return null;
   }
 
-  reached(requested: string, response: Response): string | undefined {
-    const final = response.url || requested;
-    return final === requested || unfurlable(final) ? final : undefined;
-  }
-
-  async usable(url: string, response: Response): Promise<boolean> {
-    if (response.ok && this.reached(url, response)) return true;
-    drop(response.body?.cancel());
-    return false;
+  async usable(url: string, accept: string, signal: AbortSignal): Promise<Fetched | null> {
+    const fetched = await this.get(url, accept, signal);
+    if (!fetched || fetched.response.ok) return fetched;
+    drop(fetched.response.body?.cancel());
+    return null;
   }
 
   async json(url: string, signal: AbortSignal): Promise<unknown> {
     try {
-      const response = await this.get(url, 'application/json', signal);
-      if (!(await this.usable(url, response))) return undefined;
-      const bytes = await read(response, JSON_MAX);
+      const fetched = await this.usable(url, 'application/json', signal);
+      if (!fetched) return undefined;
+      const bytes = await read(fetched.response, JSON_MAX);
       return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : undefined;
     } catch {
       return undefined;
@@ -184,9 +208,9 @@ export class Net {
   ) {
     if (!url || !unfurlable(url)) return undefined;
     try {
-      const response = await this.get(url, IMAGE_ACCEPT, signal);
-      if (!(await this.usable(url, response))) return undefined;
-      return await this.fitted(await read(response, IMAGE_MAX), max, width);
+      const fetched = await this.usable(url, IMAGE_ACCEPT, signal);
+      if (!fetched) return undefined;
+      return await this.fitted(await read(fetched.response, IMAGE_MAX), max, width);
     } catch {
       return undefined;
     }

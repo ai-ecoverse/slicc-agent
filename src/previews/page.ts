@@ -45,7 +45,7 @@ const named: Record<string, string> = {
 };
 
 export function decodeEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, entity: string) => {
+  return text.replace(/&(#x[0-9a-f]{1,8}|#\d{1,8}|[a-z]{1,32});/gi, (whole, entity: string) => {
     const lower = entity.toLowerCase();
     const code = lower.startsWith('#x')
       ? Number.parseInt(lower.slice(2), 16)
@@ -128,33 +128,102 @@ function icon(links: Map<string, string>[], base: string): string {
   return new URL('/favicon.ico', base).toString();
 }
 
-export function headOf(html: string): string {
-  const stripped = html
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(script|style|noscript|template|svg)\b[\s\S]*?<\/\1\s*>/gi, '');
-  const end = stripped.search(/<\/head\s*>|<body[\s>]/i);
-  return end < 0 ? stripped : stripped.slice(0, end);
+export function stripTags(html: string): string {
+  let out = '';
+  let at = 0;
+  for (;;) {
+    const open = html.indexOf('<', at);
+    if (open < 0) return out + html.slice(at);
+    out += html.slice(at, open);
+    const close = html.indexOf('>', open + 1);
+    if (close < 0) return out;
+    out += html.slice(open + 1, open + 3).toLowerCase() === 'br' ? ' ' : '';
+    at = close + 1;
+  }
+}
+
+const RAW = new Set(['script', 'style', 'noscript', 'template', 'svg', 'textarea', 'title']);
+const ATTRIBUTES_MAX = 16_384;
+
+export interface Head {
+  metas: Map<string, string>;
+  links: Map<string, string>[];
+  title?: string;
+}
+
+function tagEnd(html: string, from: number): number {
+  let quote = '';
+  for (let at = from; at < html.length; at++) {
+    const char = html[at];
+    if (quote) {
+      if (char === quote) quote = '';
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === '>') return at;
+  }
+  return -1;
+}
+
+const NAME = /[a-z][a-z0-9-]*/y;
+
+function nameAt(lower: string, at: number): string | undefined {
+  NAME.lastIndex = at;
+  return NAME.exec(lower)?.[0];
+}
+
+function keep(head: Head, name: string, source: string): void {
+  const found = attributes(source.slice(0, ATTRIBUTES_MAX));
+  if (name === 'link') {
+    head.links.push(found);
+    return;
+  }
+  const key = (
+    found.get('property') ??
+    found.get('name') ??
+    found.get('itemprop') ??
+    ''
+  ).toLowerCase();
+  const content = found.get('content');
+  if (key && content !== undefined && !head.metas.has(key)) head.metas.set(key, content);
+}
+
+const STOP = -1;
+
+function element(html: string, lower: string, open: number, head: Head): number {
+  const closing = lower[open + 1] === '/';
+  const name = nameAt(lower, open + (closing ? 2 : 1));
+  if (!name) return open + 1;
+  const end = tagEnd(html, open + 1);
+  if (end < 0 || name === 'body' || (closing && name === 'head')) return STOP;
+  if (closing) return end + 1;
+  if (name === 'meta' || name === 'link') keep(head, name, html.slice(open + 1 + name.length, end));
+  if (!RAW.has(name)) return end + 1;
+  const close = lower.indexOf(`</${name}`, end + 1);
+  if (close < 0) return STOP;
+  if (name === 'title') head.title ??= decodeEntities(html.slice(end + 1, close));
+  return close;
+}
+
+export function scanHead(html: string): Head {
+  const lower = html.toLowerCase();
+  const head: Head = { metas: new Map(), links: [] };
+  let at = 0;
+  while (at !== STOP) {
+    const open = lower.indexOf('<', at);
+    if (open < 0) break;
+    const comment = lower.startsWith('<!--', open);
+    const close = comment ? lower.indexOf('-->', open + 4) : 0;
+    at = comment ? (close < 0 ? STOP : close + 3) : element(html, lower, open, head);
+  }
+  return head;
 }
 
 type Meta = (...names: string[]) => string | undefined;
 
-function tags(head: string): { meta: Meta; links: Map<string, string>[] } {
-  const metas = new Map<string, string>();
-  const links: Map<string, string>[] = [];
-  for (const match of head.matchAll(/<(meta|link)\b([^>]*)>/gi)) {
-    const found = attributes(match[2]);
-    if (match[1].toLowerCase() === 'link') {
-      links.push(found);
-      continue;
-    }
-    const key = found.get('property') ?? found.get('name') ?? found.get('itemprop') ?? '';
-    const content = found.get('content');
-    const name = key.toLowerCase();
-    if (name && content !== undefined && !metas.has(name)) metas.set(name, content);
-  }
+function tags(html: string): { meta: Meta; links: Map<string, string>[]; titled?: string } {
+  const { metas, links, title } = scanHead(html);
   const meta: Meta = (...names) =>
     names.map((name) => metas.get(name)).find((value) => value?.trim());
-  return { meta, links };
+  return { meta, links, titled: title };
 }
 
 function imageOf(meta: Meta, pageUrl: string): PageImage | undefined {
@@ -183,12 +252,8 @@ function oembedOf(links: Map<string, string>[], pageUrl: string): string | undef
   return absolute(found?.get('href'), pageUrl);
 }
 
-function textsOf(meta: Meta, head: string) {
-  const titleTag = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(head)?.[1];
-  const title = cleanText(
-    meta('og:title', 'twitter:title') ?? (titleTag && decodeEntities(titleTag)),
-    TITLE_MAX
-  );
+function textsOf(meta: Meta, titled: string | undefined) {
+  const title = cleanText(meta('og:title', 'twitter:title') ?? titled, TITLE_MAX);
   const described = cleanText(
     meta('og:description', 'twitter:description', 'description'),
     DESCRIPTION_MAX
@@ -209,13 +274,12 @@ function authorOf(meta: Meta): string | undefined {
 }
 
 export function parsePage(html: string, pageUrl: string): PageMeta {
-  const head = headOf(html);
-  const { meta, links } = tags(head);
+  const { meta, links, titled } = tags(html);
   const canonical = absolute(meta('og:url'), pageUrl);
   return compactMeta({
     url: canonical && sameSite(canonical, pageUrl) ? canonical : pageUrl,
     favicon: icon(links, pageUrl),
-    ...textsOf(meta, head),
+    ...textsOf(meta, titled),
     site: cleanText(meta('og:site_name', 'application-name'), 80),
     image: imageOf(meta, pageUrl),
     card: cleanText(meta('twitter:card'), 40)?.toLowerCase(),
@@ -236,7 +300,10 @@ export function charsetOf(contentType: string, head: Uint8Array): string {
   const header = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType)?.[1];
   if (header) return header.toLowerCase();
   const sniffed = new TextDecoder('latin1').decode(head.subarray(0, 4096));
-  return (/<meta[^>]+charset\s*=\s*["']?\s*([\w-]+)/i.exec(sniffed)?.[1] ?? 'utf-8').toLowerCase();
+  return (
+    /<meta[^>]{0,512}?charset\s{0,8}=\s{0,8}["']?\s{0,8}([\w-]{1,40})/i.exec(sniffed)?.[1] ??
+    'utf-8'
+  ).toLowerCase();
 }
 
 export function decodeHtml(bytes: Uint8Array, contentType: string): string {

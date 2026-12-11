@@ -286,6 +286,7 @@ const upstream = [];
 self.addEventListener('message', ({ data }) => {
   data?.requests?.postMessage(requests);
   data?.served?.postMessage(served);
+  data?.wire?.postMessage(wire);
   data?.upstream?.postMessage({
     upstream,
     errors: self.fakeVault?.errors ?? [],
@@ -720,7 +721,10 @@ const PREVIEW_HOSTS = new Set([
   'static-production.npmjs.com',
   'www.youtube.com',
   'i.ytimg.com',
+  'accounts.harbor-notes.dev',
 ]);
+const hop = (location, status = 302) =>
+  fixturePage(status, 'text/html', [], { headers: [['location', location]] });
 const PNG = Uint8Array.from(
   atob(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
@@ -731,7 +735,6 @@ const previewHits = new Map();
 const fixturePage = (status, type, parts, extra = {}) => ({
   status,
   headers: [['content-type', type], ...(extra.headers ?? [])],
-  ...(extra.url ? { url: extra.url, redirected: true } : {}),
   body: (async function* () {
     for (const part of parts)
       yield typeof part === 'string' ? new TextEncoder().encode(part) : part;
@@ -768,6 +771,8 @@ const previewPage = (request) => {
       type: 'video',
       thumbnail_url: 'https://i.ytimg.com/vi/abc/hq.png',
     });
+  if (host === 'accounts.harbor-notes.dev')
+    return fixturePage(200, 'text/html', ['<title>Welcome back</title>']);
   if (host !== 'harbor-notes.dev' || pathname.endsWith('.png') || pathname.endsWith('.ico'))
     return fixturePage(200, 'image/png', [PNG]);
   if (pathname === '/forecast')
@@ -790,10 +795,11 @@ const previewPage = (request) => {
       ),
     ]);
   if (pathname === '/counter') return fixturePage(200, 'text/html', [`<title>Hit ${hits}</title>`]);
-  if (pathname === '/private')
-    return fixturePage(200, 'text/html', ['<title>Welcome back</title>'], {
-      url: 'https://accounts.harbor-notes.dev/signin',
-    });
+  if (pathname === '/private') return hop('https://accounts.harbor-notes.dev/start');
+  if (pathname === '/moved') return hop('/forecast', 301);
+  if (pathname === '/inward') return hop('http://127.0.0.1:8080/private-action', 307);
+  if (pathname === '/hostile')
+    return fixturePage(200, 'text/html', ['<title>Hostile</title>', '<script>'.repeat(187500)]);
   if (pathname === '/report.pdf')
     return fixturePage(200, 'application/pdf', ['%PDF-1.7'], {
       headers: [['content-length', '2431118']],
@@ -1046,7 +1052,8 @@ const followed = async (request, answer) => {
   return { ...next, url: next.url ?? url, redirected: true };
 };
 const proven =
-  (params.has('vault') || follows || params.has('gateway')) && !params.has('unproven')
+  (params.has('vault') || follows || params.has('gateway') || params.has('previews')) &&
+  !params.has('unproven')
     ? { redirectPolicy: true }
     : JSON.parse(params.get('unproven') || '{}');
 const wire = [];
@@ -1069,8 +1076,15 @@ const relay = {
     const answer = params.has('moved') ? moved(request) : undefined;
     if (answer && follows && !request.redirect && answer.status) return followed(request, answer);
     if (answer) return answer;
-    if (params.has('previews') && PREVIEW_HOSTS.has(new URL(request.url).host))
-      return previewPage(request);
+    if (params.has('previews') && new URL(request.url).hostname === '127.0.0.1')
+      return fixturePage(204, 'text/plain', []);
+    if (params.has('previews') && PREVIEW_HOSTS.has(new URL(request.url).host)) {
+      const page = previewPage(request);
+      const location = page.headers.find(([name]) => name === 'location')?.[1];
+      if (!location || request.redirect === 'manual') return page;
+      const url = new URL(location, request.url).href;
+      return { ...(await relay.fetch({ ...request, url })), url, redirected: true };
+    }
     if (AUTH_HOSTS.has(new URL(request.url).host)) return signIn(request);
     const { host, pathname } = new URL(request.url);
     if (GITHUB_HOSTS.has(host) || (host === COPILOT_API && !pathname.endsWith('/chat/completions')))

@@ -2,6 +2,7 @@ import {
   compact,
   dataUrl,
   drop,
+  type Fetched,
   HTML_MAX,
   IMAGE_MAX,
   IMAGE_SHOWN,
@@ -70,11 +71,7 @@ const NPM_ICON = 'https://static-production.npmjs.com/b0f1a8318363185cc2ea6a40ac
 function fileName(url: string): string {
   const parsed = new URL(url);
   const last = parsed.pathname.split('/').filter(Boolean).pop() ?? '';
-  try {
-    return decodeURIComponent(last) || parsed.hostname;
-  } catch {
-    return last;
-  }
+  return decodeURIComponent(last) || parsed.hostname;
 }
 
 function html(type: string): boolean {
@@ -89,11 +86,11 @@ function kindOf(meta: PageMeta): PreviewKind {
   return 'page';
 }
 
-function walled(requested: string, response: Response, title: string | undefined): boolean {
+function walled(requested: string, fetched: Fetched, title: string | undefined): boolean {
   if (title && LOGIN_TITLE.test(title)) return true;
-  if (!response.redirected) return false;
+  if (!fetched.redirected) return false;
   const from = new URL(requested);
-  const to = new URL(response.url);
+  const to = new URL(fetched.url);
   const path = to.pathname.toLowerCase();
   const login = LOGIN_PATH.test(path) || to.hostname.startsWith('accounts.');
   return login && (to.hostname !== from.hostname || path !== from.pathname.toLowerCase());
@@ -218,16 +215,17 @@ async function extraOf(
 async function pageCard(
   net: Net,
   url: string,
-  response: Response,
+  fetched: Fetched,
   provider: OembedProvider | undefined,
   signal: AbortSignal
 ): Promise<LinkPreview | null> {
+  const { response } = fetched;
   const bytes = (await read(response, HTML_MAX, (chunk) => HEAD_END.test(chunk))) as Uint8Array;
   const meta = parsePage(
     decodeHtml(bytes, response.headers.get('content-type') ?? ''),
-    response.url || url
+    fetched.url
   );
-  if (walled(url, response, meta.title)) return null;
+  if (walled(url, fetched, meta.title)) return null;
   const extra = await extraOf(net, url, meta, provider, signal);
   const title = meta.title ?? cleanText(extra?.title, TITLE_MAX);
   if (!title) return null;
@@ -259,17 +257,14 @@ export async function linkCard(
   const provider = oembedProvider(url);
   const first = provider?.first && (await oembed(net, provider.endpoint, url, signal));
   if (first) return fromOembed(net, url, first, provider.name, signal);
-  const response = await net.get(url, HTML_ACCEPT, signal);
-  const final = net.reached(url, response);
-  if (!final) {
-    drop(response.body?.cancel());
-    return null;
-  }
+  const fetched = await net.get(url, HTML_ACCEPT, signal);
+  if (!fetched) return null;
+  const { response } = fetched;
   if (!response.ok) return refused(net, url, response, provider, signal);
   const type = typeOf(response);
   if (type.startsWith('image/') || type === 'application/pdf')
-    return fileCard(net, final, response, type, signal);
-  if (html(type)) return pageCard(net, url, response, provider, signal);
+    return fileCard(net, fetched.url, response, type, signal);
+  if (html(type)) return pageCard(net, url, fetched, provider, signal);
   drop(response.body?.cancel());
   return null;
 }
