@@ -98,3 +98,34 @@ test('a session pi-durable 1.6.1 wrote mid-run, with its model call and tool cal
     ]
   );
 });
+
+test('a session pi-durable 1.8.0 (agent 9) wrote mid-run, with its model call and tool call live, opens under this pi-durable on the same SQLite schema and finishes that run', async (t) => {
+  const seen = await upgraded(t, '1.8.0');
+  assert.equal(seen.error, undefined, seen.error);
+  assert.deepEqual(seen.imported, [
+    { kind: 'pi.generation', status: 'waiting', version: 3 },
+    { kind: 'pi.tool', status: 'running', version: 4 },
+  ]);
+  assert.deepEqual(
+    seen.resumed.before
+      .map(({ kind, version, state }) => ({ kind, version, state }))
+      .sort((one, other) => one.kind.localeCompare(other.kind)),
+    [
+      { kind: 'pi.generation', version: 3, state: 'waiting' },
+      { kind: 'pi.tool', version: 4, state: 'pending' },
+    ]
+  );
+  assert.equal(seen.resumed.idle, true);
+  assert.deepEqual(seen.resumed.after, []);
+  assert.deepEqual(seen.resumed.users, ['SEEDED-VALUE-1']);
+  assert.deepEqual(seen.resumed.results, ['held']);
+  assert.deepEqual(seen.resumed.answers, ['', 'Resumed.']);
+  assert.deepEqual(
+    seen.read.map(({ kind, status }) => ({ kind, status })),
+    [
+      { kind: 'pi.generation', status: 'terminal' },
+      { kind: 'pi.tool', status: 'terminal' },
+      { kind: 'pi.generation', status: 'terminal' },
+    ]
+  );
+});
