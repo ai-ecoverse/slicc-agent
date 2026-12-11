@@ -113,7 +113,7 @@
     "@sqlite.org/sqlite-wasm": "3.53.4-build2",
     "es-module-lexer": "3.0.5",
     "syntaxase-wasm": "0.1.8",
-    "typebox": "1.4.7",
+    "typebox": "1.4.8",
     "unbash": "6.0.6",
     "yaml": "2.9.1"
   },
