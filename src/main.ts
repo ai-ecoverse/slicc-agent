@@ -76,6 +76,7 @@ import {
   transportReach,
 } from './net.ts';
 import { type PluginPlace, pluginPlaces } from './plugins/plugins.ts';
+import { createPreviews } from './previews/index.ts';
 import { sliccPrompt } from './prompt.ts';
 import { AZURE, azureBase } from './providers.ts';
 import { ranExtension } from './ran/index.ts';
@@ -639,12 +640,11 @@ export async function start(
   const coding = CodingTools.tools as readonly ToolRegistration[];
   const mcp = setupMcp(registry);
   const chosen = await codemodeTools(client, options, native, mcp.codemode, at.agentDir);
-  const codemode = chosen.tools;
-  const intents = await installCoding(registry, coding, codemode, chosen, client, at.agentDir);
+  const intents = await installCoding(registry, coding, chosen, client, at.agentDir);
   const lease = bootLease(scope, (await ports).lease, options, registry);
   const licks = setupLicks(registry, transport);
   licks.licks.triage(lickTriage(models));
-  const scoops = setupScoops(registry, licks.licks, [...coding, ...codemode, ...memory.tools]);
+  const scoops = setupScoops(registry, licks.licks, [...coding, ...chosen.tools, ...memory.tools]);
   const skills = setupSkills(registry, licks.licks);
   registry.install(secretsExtension({ names, vault }));
   const titles = setupTitles(registry, models, home, at, () => opened);
@@ -698,7 +698,7 @@ export async function start(
       fetch: transport,
       version: facts.version,
       reloadMs: RELOAD_MS,
-      codemode: codemode.length > 0,
+      codemode: chosen.tools.length > 0,
       toolSearch: chosen.toolSearch,
       redirect: options.mcpRedirect ?? mcpRedirect(scope.location),
       ...mcpReach(scope, client.transport, pluginPlaces(home, HOME, people?.people)),
@@ -784,6 +784,7 @@ export async function start(
     }),
     pages,
     labels: await attachLabels({ ...agent, label: titles.label, vault: vault.state, intents }),
+    previews: createPreviews({ fetch: transport }),
     mcp: mcpRuntime,
     ...(users ? { users } : {}),
     secrets: hostSecrets(vault, names, [names, records, endpoints]),
@@ -801,11 +802,11 @@ export async function start(
 async function installCoding(
   registry: { install(extension: unknown): void },
   coding: readonly ToolRegistration[],
-  codemode: readonly ToolRegistration[],
-  chosen: { toolSearch?: boolean },
+  chosen: { tools: readonly ToolRegistration[]; toolSearch?: boolean },
   client: KernelClient,
   agentDir: string | undefined
 ) {
+  const codemode = chosen.tools;
   registry.install(codemodeExtension(codemode));
   const intents = intentsOn(await settingsFile(client, agentDir));
   registry.install(intentExtension([...coding, ...codemode], intents));

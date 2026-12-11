@@ -10,6 +10,7 @@ import { MemoryAdapter } from './memory-port.ts';
 import { MonitorAdapter } from './monitor-port.ts';
 import { type HostNotices, NoticesAdapter } from './notices-port.ts';
 import { PageAdapter, type PageOptions } from './page-port.ts';
+import { PreviewsAdapter } from './previews-port.ts';
 import { type Login, SettingsAdapter } from './settings-port.ts';
 import { SprinkleAdapter } from './sprinkle-port.ts';
 import { TrayAdapter } from './tray-port.ts';
@@ -60,6 +61,7 @@ export {
   type PageRun,
   type PageTarget,
 } from './page-port.ts';
+export { PreviewsAdapter } from './previews-port.ts';
 export { type Login, SETTINGS_KEY, SettingsAdapter } from './settings-port.ts';
 export { SprinkleAdapter } from './sprinkle-port.ts';
 export { TrayAdapter } from './tray-port.ts';
@@ -103,6 +105,7 @@ export function createAgentModel(
   page: PageAdapter | null;
   guests: GuestAdapter;
   seat?: GuestSeatShown;
+  previews?: PreviewsAdapter;
 } {
   const agent = new AgentAdapter(connection);
   const selected = agentSelection(agent);
@@ -112,6 +115,7 @@ export function createAgentModel(
     agent,
     guests: new GuestAdapter(connection, options.guests ?? null),
     ...seatOf(connection),
+    ...(connection.previews ? { previews: new PreviewsAdapter(connection) } : {}),
     approvals: new ApprovalsAdapter(connection, options.approvals),
     page: options.page && run ? new PageAdapter(connection, agent, { ...options.page, run }) : null,
     settings: new SettingsAdapter(

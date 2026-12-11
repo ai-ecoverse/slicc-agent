@@ -19,6 +19,7 @@ import type { ImportProgress, ImportResult } from './freezer/v6.ts';
 import type { GuestOpened, Proposed, ProposeRequest } from './guests/index.ts';
 import type { GuestDraft, GuestGates, GuestSeat, ShownAlwaysTool } from './guests/seats.ts';
 import type { MemoryEntry, MemoryScope, MemoryTag } from './memory/format.ts';
+import type { LinkPreview } from './previews/index.ts';
 import type { EntriesPage, EntriesRequest } from './remote/history.ts';
 import type { AgentRemote } from './remote/host.ts';
 import type { AgentPages } from './remote/pages.ts';
@@ -127,6 +128,7 @@ export interface AgentControl {
   agentCommands(agentId: string, context: Context): Promise<Command[]>;
   toolLabel(agentId: string, callIds: string[], context: Context): Promise<string | null>;
   stepLabel(agentId: string, callId: string, context: Context): Promise<string | null>;
+  preview(url: string, context: Context): Promise<LinkPreview | null>;
   entries(request: EntriesRequest, context: Context): Promise<EntriesPage>;
   guestOpen(draft: GuestDraft, context: Context): Promise<GuestOpened>;
   guestRevoke(id: string, context: Context): Promise<{ revoked: boolean }>;
@@ -337,6 +339,7 @@ export const CONTROL_METHODS = keys<AgentControl>({
   agentCommands: true,
   toolLabel: true,
   stepLabel: true,
+  preview: true,
   entries: true,
   guestOpen: true,
   guestRevoke: true,
@@ -386,7 +389,7 @@ export const AgentControl: Contract = contract(
     },
     seats: { owner: ['drive'], control: ['drive'], view: [] },
   },
-  { since: 3 }
+  { since: 3, added: { 4: ['preview'] } }
 );
 
 export type Delivered = 'run' | 'steer' | 'follow-up';

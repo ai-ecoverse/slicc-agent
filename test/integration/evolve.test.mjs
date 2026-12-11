@@ -85,7 +85,7 @@ test('a follower with older contracts than the owner connects and uses what it k
   assert.equal(seen.users, true, 'the transcript it follows has the prompt');
   assert.deepEqual(seen.control[0], ['drive']);
   assert.ok(seen.control[1].includes('send'));
-  assert.ok(!seen.control[1].includes('echo'), 'a method the owner added is absent for v3');
+  assert.ok(!seen.control[1].includes('echo'), 'a method the owner added is absent for v4');
   assert.equal(seen.control[2], null);
   assert.deepEqual(seen.transcript, [[], null]);
   assert.deepEqual(seen.rawSettings[0], []);
