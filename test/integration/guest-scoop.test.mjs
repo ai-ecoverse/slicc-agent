@@ -118,6 +118,35 @@ async function boot(page, { steps, ttl = null, models = [], records = [], extra 
           channel.port1.onmessage = ({ data }) => resolve(data);
           worker.postMessage({ editApproval: patch, edited: channel.port2 }, [channel.port2]);
         });
+      r.post = (message, reply) =>
+        new Promise((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ ...message, [reply]: channel.port2 }, [channel.port2]);
+        });
+      r.onClef = async (blind) => {
+        await r.open();
+        const helper = await r.scoop();
+        await until(
+          () => r.model.settings.models().some((entry) => entry.id === 'adobe/e2e-1'),
+          'the Adobe models'
+        );
+        await r.local.control.configure(
+          {
+            agentId: helper.id,
+            model: { provider: 'adobe', modelId: 'e2e-1' },
+            thinkingLevel: null,
+          },
+          BACKGROUND_CONTEXT
+        );
+        await r.post({ vaultBlind: blind }, 'blinded');
+      };
+      r.reviewed = async () => {
+        const asked = (body) => body.includes('You are the scoop');
+        const prepared = (await r.post({}, 'vaultBodies')).filter(asked);
+        const { upstream } = await r.post({}, 'upstream');
+        return { prepared, answered: upstream.filter((entry) => asked(entry.body ?? '')).length };
+      };
       r.requests = () =>
         new Promise((resolve) => {
           const channel = new MessageChannel();
@@ -633,4 +662,150 @@ test('a scoop’s approval of a call whose arguments became unavailable while it
   assert.deepEqual(seen.results, [
     refused("A guest started this run, and the scoop helper can't read it whole."),
   ]);
+});
+
+const adobeRecord = {
+  kind: 'model',
+  name: 'ADOBE_IMS_TOKEN',
+  provider: 'adobe',
+  placeholder: 'fnox_proxy_adobe',
+  value: 'presto-key-0001',
+};
+const unseen = 'Zx9kLmQwR4tPv8Yb';
+const approving = {
+  name: 'approval_decide',
+  arguments: JSON.stringify({ decision: 'approve', reason: 'A greeting.' }),
+};
+
+function onClef(page, { calls = 1, steps = [], extra = [] } = {}) {
+  return boot(page, {
+    steps,
+    records: [
+      adobeRecord,
+      {
+        kind: 'mcp',
+        name: 'DOCS_KEY',
+        server: 'docs',
+        placeholder: 'fnox_proxy_docs',
+        value: unseen,
+      },
+    ],
+    extra: [
+      ['presto', ''],
+      ['e2e', ''],
+      ['vault', ''],
+      ...Array.from({ length: calls }, () => ['e2e-call', JSON.stringify(approving)]),
+      ...extra,
+    ],
+  });
+}
+
+const approvedBy = (decidedBy, reason) => ({
+  kind: 'guest-message',
+  tier: 'scoop:helper',
+  state: 'approved',
+  decidedBy,
+  reason,
+});
+const unreadable = {
+  kind: 'guest-message',
+  tier: 'scoop:helper',
+  state: 'rejected',
+  decidedBy: 'host',
+  reason: 'unreadable',
+};
+
+test('a scoop review request holding a sealed value that only the vault’s scan finds is refused at the transport, and the review ends unreadable', async (t) => {
+  const page = await chrome.page(t);
+  await onClef(page);
+  const seen = await staged(
+    page,
+    'a review request only the vault would change',
+    async (value) => {
+      const { onClef, mint, join, send, settled, reviewed } = globalThis.r;
+      await onClef(value);
+      const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      await send(guest, `Hello, the code is ${value}.`);
+      const items = await settled(1);
+      const { prepared, answered } = await reviewed();
+      const out = {
+        items,
+        prepared: prepared.length,
+        raw: prepared.every((body) => body.includes(value)),
+        answered,
+      };
+      await guest.close();
+      return out;
+    },
+    unseen
+  );
+  assert.deepEqual(seen.items, [unreadable]);
+  assert.ok(seen.prepared > 0);
+  assert.equal(seen.raw, true);
+  assert.equal(seen.answered, 0);
+});
+
+test('a clean scoop review request passes the strict transport, and the scoop’s approval is taken', async (t) => {
+  const page = await chrome.page(t);
+  await onClef(page, { steps: [answer('Hello, Anna.')] });
+  const seen = await staged(
+    page,
+    'a clean review request',
+    async (value) => {
+      const { until, onClef, mint, join, send, said, settled, reviewed } = globalThis.r;
+      await onClef(value);
+      const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      await send(guest, 'Hello there.');
+      await until(() => said().includes('Hello, Anna.'), 'the approved message');
+      const items = await settled(1);
+      const { prepared, answered } = await reviewed();
+      const out = { items, prepared: prepared.length, answered };
+      await guest.close();
+      return out;
+    },
+    unseen
+  );
+  assert.deepEqual(seen.items, [approvedBy('scoop:helper', 'A greeting.')]);
+  assert.equal(seen.prepared, 1);
+  assert.equal(seen.answered, 1);
+});
+
+test('two scoop reviews in flight at once each read only their own outcome: the one the vault would change is denied unreadable while the clean one, held upstream meanwhile, is approved', async (t) => {
+  const page = await chrome.page(t);
+  await onClef(page, {
+    calls: 2,
+    steps: [answer('Hello, Anna.')],
+    extra: [['e2e-hold', 'Held-review']],
+  });
+  const seen = await staged(
+    page,
+    'two reviews at once',
+    async (value) => {
+      const { until, onClef, mint, join, send, said, settled, post, reviewed } = globalThis.r;
+      await onClef(value);
+      const clean = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      const sealed = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      await send(clean, 'Held-review: hello there.');
+      await until(async () => (await post({}, 'e2eHeld')) === 1, 'the clean review held');
+      await send(sealed, `Hello, the code is ${value}.`);
+      const during = (await settled(1)).map(({ state, decidedBy, reason }) => [
+        state,
+        decidedBy ?? null,
+        reason,
+      ]);
+      await post({ e2eRelease: true }, 'e2eReleased');
+      await until(() => said().includes('Hello, Anna.'), 'the approved message');
+      const out = { during, after: await settled(2), answered: (await reviewed()).answered };
+      await clean.close();
+      await sealed.close();
+      return out;
+    },
+    unseen
+  );
+  assert.deepEqual(seen.during, [
+    ['pending', null, null],
+    ['rejected', 'host', 'unreadable'],
+  ]);
+  assert.deepEqual(seen.after, [approvedBy('scoop:helper', 'A greeting.'), unreadable]);
+  assert.equal(seen.answered, 1);
 });

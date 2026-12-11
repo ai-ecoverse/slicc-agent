@@ -751,7 +751,15 @@ const clefRun = ({ input }) => ({
     usage: { input_tokens: 100, output_tokens: 0 },
   },
 });
-function model(request) {
+const e2eHolds = [];
+self.addEventListener('message', ({ data }) => {
+  data?.e2eHeld?.postMessage(e2eHolds.length);
+  if (data?.e2eRelease) {
+    for (const resolve of e2eHolds.splice(0)) resolve();
+    data.e2eReleased?.postMessage(true);
+  }
+});
+async function model(request) {
   const path = new URL(request.url).pathname;
   if (path === '/v1/config')
     return json({
@@ -774,6 +782,8 @@ function model(request) {
   const chunk = (delta, finish) =>
     `data: ${JSON.stringify({ id: 'e2e', object: 'chat.completion.chunk', created: 1, model: 'e2e-1', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
   const body = upstream.at(-1).body;
+  const holding = params.get('e2e-hold');
+  if (holding && body.includes(holding)) await new Promise((resolve) => e2eHolds.push(resolve));
   const side =
     body.includes('Give this chat a title') ||
     body.includes('Label this group') ||

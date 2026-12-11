@@ -10,9 +10,11 @@ import {
   type Extension,
   GenerationTask,
   type Harness,
+  type HookApi,
   hook,
   LiveDoc,
   type NextTaskState,
+  ProviderDoc,
   type TaskRuntime,
 } from '@earendil-works/pi-durable';
 import { lit, obj, str, union } from '@earendil-works/pi-schema';
@@ -29,6 +31,7 @@ import { longReason } from '../approvals/readable.ts';
 import { ApprovalsDoc, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
 import { type ScrubOptions, scrubExact, scrubValuesExact } from '../secrets/scrub.ts';
+import { strictLive, strictRefuse, strictSession } from '../secrets/strict.ts';
 import { taintsOf } from './guard.ts';
 import { GuestsDoc, seatIn } from './seats.ts';
 
@@ -37,6 +40,9 @@ export const SCOOP_APPROVALS = 'slicc-scoop-approvals';
 export const SCOOP_REVIEW_TASK = 'slicc.scoop-approval';
 export const SCOOP_REQUEST = 'scoop-approval:';
 const UNSHOWN = "The review request couldn't be shown to the scoop whole, so it wasn't sent.";
+
+const sessionOf = async (api: Pick<HookApi, 'snapshot' | 'conversationId'>, context: Context) =>
+  (await api.snapshot(ProviderDoc, api.conversationId, context))?.sessionId;
 
 export type ScoopReview = {
   approval: string;
@@ -417,16 +423,31 @@ export function scoopReviews(): ScoopReviews {
       tasks: [task],
       hooks: [
         hook(GenerationTask, {
+          async beforeRequest(_request, api, context) {
+            const review = await api.snapshot(ScoopReviewDoc, api.conversationId, context);
+            if (!review?.approval) return undefined;
+            const session = await sessionOf(api, context);
+            if (session)
+              strictSession(session, async () =>
+                deny(await lookup(), review.approval, REASONS.unreadable)
+              );
+            return undefined;
+          },
           async beforeProviderRequest(request, api, context) {
             const review = await api.snapshot(ScoopReviewDoc, api.conversationId, context);
             if (!review?.approval) return undefined;
+            const session = await sessionOf(api, context);
             const signal = context.abortSignal;
-            const payload = await reviewPayload(
-              request.payload,
-              review.nonces ?? [],
-              signal ? { signal } : {}
-            );
+            const payload =
+              session && strictLive(session)
+                ? await reviewPayload(
+                    request.payload,
+                    review.nonces ?? [],
+                    signal ? { signal } : {}
+                  )
+                : null;
             if (payload === null) {
+              if (session) strictRefuse(session);
               await deny(await lookup(), review.approval, REASONS.unreadable).catch(
                 () => undefined
               );
