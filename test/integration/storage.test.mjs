@@ -196,6 +196,40 @@ test('an open of a profile an agent before 10 marked, with no profile number, re
   assert.deepEqual(marker.marker, { durableSchema: 3, profile: 1, agent: '10.0.0' });
 });
 
+test('a pool that agent 10 used, whose marker is gone, gets a marker with profile 1 again when it reopens, and keeps its conversation', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const first = await page.evaluate(
+    start,
+    'directory=/.slicc/test-i&prompt=Hi&answer=Hello.&agent=10.0.0'
+  );
+  assert.equal(first.error, undefined);
+  const seen = await page.evaluate(
+    async ({ read, query }) => {
+      const slicc = await (await navigator.storage.getDirectory()).getDirectoryHandle('.slicc');
+      await slicc.removeEntry('test-i-profile.json');
+      const gone = await new Function(`return (${read})`)()('/.slicc/test-i-profile.json');
+      const data = await new Promise((resolve) => {
+        const worker = new Worker(`/dist-test/storage-worker.js?${query}`, { type: 'module' });
+        worker.onmessage = (event) => {
+          worker.terminate();
+          resolve(event.data);
+        };
+      });
+      return {
+        gone,
+        data,
+        marker: await new Function(`return (${read})`)()('/.slicc/test-i-profile.json'),
+      };
+    },
+    { read: profile.toString(), query: 'directory=/.slicc/test-i&agent=10.0.1' }
+  );
+  assert.equal(seen.gone, null);
+  assert.equal(seen.data.error, undefined);
+  assert.deepEqual(seen.data.kinds, first.kinds);
+  assert.deepEqual(seen.marker, { durableSchema: 3, profile: 1, agent: '10.0.1' });
+});
+
 test('a session document changed well over a hundred times reads the same after the worker restarts', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
