@@ -56,6 +56,7 @@ import type { McpRuntime } from './mcp/index.ts';
 import type { MemoryEntry, MemoryScope } from './memory/format.ts';
 import type { MemoryRuntime } from './memory/index.ts';
 import { createMonitor, type MonitorOptions } from './monitor/index.ts';
+import type { Previews } from './previews/index.ts';
 import { viewRemote } from './readonly.ts';
 import { linkDecide } from './remote/decide.ts';
 import { type AgentRemote, createRemote, type RemoteHost } from './remote/host.ts';
@@ -345,6 +346,7 @@ export type HostOptions = {
   uploads?: Uploads;
   thumbnail?: Thumbnail;
   labels?: LabelsRuntime;
+  previews?: Previews;
   runs?: { kernel: RunKernel & { protocol?: readonly number[] }; boot: string | null } & RunTimes;
   remoteLimit?: number;
 } & ApprovalOptions;
@@ -523,7 +525,12 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     guests,
     texts.error
   );
-  const control: AgentControl = { ...made, ...runs.controls };
+  const previews = options.previews;
+  const control: AgentControl = {
+    ...made,
+    ...runs.controls,
+    preview: async (url, using) => (previews ? previews.preview(url, using) : null),
+  };
   const imports =
     options.freezer && shownImports(options.freezer.importing, options.secrets?.vault);
   options.freezer?.showErrors?.(texts.error);

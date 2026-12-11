@@ -56,6 +56,7 @@ const DRIVE = [
   'memoryRemove',
   'memorySave',
   'newChat',
+  'preview',
   'reset',
   'resolveAgentLick',
   'resolveLick',

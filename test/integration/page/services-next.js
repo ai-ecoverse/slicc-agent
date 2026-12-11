@@ -29,7 +29,7 @@ export const AgentControl = contract(
     },
     seats: { owner: ['drive'], control: ['drive'], view: [] },
   },
-  { since: 3, added: { 4: ['echo'] } }
+  { since: 3, added: { 4: ['preview'], 5: ['echo'] } }
 );
 
 const follower = typeof window === 'object';

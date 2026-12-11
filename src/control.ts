@@ -619,7 +619,7 @@ export function createAgentControl(
   shown: ShownText = unshown
 ): Omit<
   AgentControl,
-  'approvalPolicySet' | 'approvalRunNotice' | 'ownerAlways' | 'ownerAlwaysForget'
+  'approvalPolicySet' | 'approvalRunNotice' | 'ownerAlways' | 'ownerAlwaysForget' | 'preview'
 > & {
   sendTo(request: SendRequest, conversation: number, context: Context): Promise<SendResponse>;
 } {

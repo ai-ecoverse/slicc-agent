@@ -34,10 +34,10 @@ const CONTROL = `export const AgentControl: Contract = contract(
     },
     seats: { owner: ['drive'], control: ['drive'], view: [] },
   },
-  { since: 3 }
+  { since: 3, added: { 4: ['preview'] } }
 );`;
 
-const declaredAs = (history) => CONTROL.replace('{ since: 3 }', history);
+const declaredAs = (history) => CONTROL.replace("{ since: 3, added: { 4: ['preview'] } }", history);
 
 const git = (dir, ...args) => {
   const run = spawnSync(
@@ -138,34 +138,40 @@ test('a method added to a contract without a new version fails lint:contracts, a
   assert.notEqual(run.status, 0, run.out);
   assert.match(
     run.out,
-    /slicc\.agent\.control v3 changed \(a71f3f58132f9335 -> [0-9a-f]{16}\): declare the new members as v4 \(added: \{ 4: \[\.\.\.\] \}\), or start a new history above v3 \(since: 4\) for a break/
+    /slicc\.agent\.control v4 changed \(e09790cdca100756 -> [0-9a-f]{16}\): declare the new members as v5 \(added: \{ 5: \[\.\.\.\] \}\), or start a new history above v4 \(since: 5\) for a break/
   );
   const written = lint(dir, '--write');
   assert.notEqual(written.status, 0, written.out);
   assert.deepEqual(lockOf(dir), JSON.parse(committed));
 });
 
-test('a method added as a new version passes lint:contracts once --write records it, with the tick that gives it, and keeps v3 and the variant versions below it as they were', () => {
+test('a method added as a new version passes lint:contracts once --write records it, with the tick that gives it, and keeps v4 and the versions below it as they were', () => {
   const dir = tree('added', {
     services: (text) =>
-      withEcho(text).replace(CONTROL, declaredAs("{ since: 3, added: { 4: ['echo'] } }")),
+      withEcho(text).replace(
+        CONTROL,
+        declaredAs("{ since: 3, added: { 4: ['preview'], 5: ['echo'] } }")
+      ),
   });
   const run = lint(dir);
   assert.notEqual(run.status, 0, run.out);
   assert.match(
     run.out,
-    /slicc\.agent\.control v4 is not in contracts\.lock\.json: run node scripts\/check-contracts\.mjs --write/
+    /slicc\.agent\.control v5 is not in contracts\.lock\.json: run node scripts\/check-contracts\.mjs --write/
   );
   const written = lint(dir, '--write');
   assert.equal(written.status, 0, written.out);
   const control = lockOf(dir)['slicc.agent.control'];
   const was = JSON.parse(committed)['slicc.agent.control'];
-  for (const version of ['1', '2', '3']) assert.deepEqual(control[version], was[version]);
+  for (const version of ['1', '2', '3', '4']) assert.deepEqual(control[version], was[version]);
   assert.equal(control['3'].fingerprint, 'a71f3f58132f9335');
-  assert.match(control['4'].fingerprint, /^[0-9a-f]{16}$/);
-  assert.ok(control['4'].methods.includes('echo'));
-  assert.ok(control['4'].ticks.drive.includes('echo'));
-  assert.ok(!control['3'].methods.includes('echo'));
+  assert.equal(control['4'].fingerprint, 'e09790cdca100756');
+  assert.match(control['5'].fingerprint, /^[0-9a-f]{16}$/);
+  assert.ok(control['5'].methods.includes('echo'));
+  assert.ok(control['5'].ticks.drive.includes('echo'));
+  assert.ok(!control['4'].methods.includes('echo'));
+  assert.ok(control['4'].methods.includes('preview'));
+  assert.ok(!control['3'].methods.includes('preview'));
   assert.equal(lint(dir).status, 0);
   const text = readFileSync(join(dir, LOCK), 'utf8');
   const biome = spawnSync(
@@ -178,30 +184,30 @@ test('a method added as a new version passes lint:contracts once --write records
 });
 
 test('a contract whose history restarts above its locked versions is an explicit break lint:contracts records, and one that reuses a locked version fails', () => {
-  const restart = (text) => text.replace(CONTROL, declaredAs('{ since: 4 }'));
+  const restart = (text) => text.replace(CONTROL, declaredAs('{ since: 5 }'));
   const restarted = tree('restarted', { services: restart });
   assert.notEqual(lint(restarted).status, 0);
   const written = lint(restarted, '--write');
   assert.equal(written.status, 0, written.out);
   const control = lockOf(restarted)['slicc.agent.control'];
-  assert.deepEqual(Object.keys(control), ['1', '2', '3', '4']);
+  assert.deepEqual(Object.keys(control), ['1', '2', '3', '4', '5']);
   const lock = JSON.parse(committed);
-  lock['slicc.agent.control']['4'] = { fingerprint: '0000000000000000' };
+  lock['slicc.agent.control']['5'] = { fingerprint: '0000000000000000' };
   const reused = tree('reused', { lock: JSON.stringify(lock), services: restart });
   const run = lint(reused);
   assert.notEqual(run.status, 0, run.out);
-  assert.match(run.out, /slicc\.agent\.control v4 changed \(0000000000000000 -> /);
+  assert.match(run.out, /slicc\.agent\.control v5 changed \(0000000000000000 -> /);
 });
 
 test('a locked contract that is no longer served, or a locked version that vanished, fails lint:contracts', () => {
   const lock = JSON.parse(committed);
   lock['slicc.agent.gone'] = { 1: { fingerprint: '0000000000000000' } };
-  lock['slicc.agent.control']['4'] = { fingerprint: '0000000000000000' };
+  lock['slicc.agent.control']['5'] = { fingerprint: '0000000000000000' };
   const dir = tree('vanished', { lock: JSON.stringify(lock) });
   const run = lint(dir, '--write');
   assert.notEqual(run.status, 0, run.out);
   assert.match(run.out, /slicc\.agent\.gone is in contracts\.lock\.json but no longer served/);
-  assert.match(run.out, /slicc\.agent\.control v4 was removed: versions are only added/);
+  assert.match(run.out, /slicc\.agent\.control v5 was removed: versions are only added/);
 });
 
 test('a recorded version whose fingerprint and members are edited in the lock to match a changed contract fails lint:contracts against the base branch', async () => {
@@ -257,7 +263,7 @@ test('members edited in the lock without a fingerprint change fail lint:contract
 });
 
 test('a recorded version or contract removed from the lock fails lint:contracts against the base, even where src no longer has it', () => {
-  const restart = (text) => text.replace(CONTROL, declaredAs('{ since: 4 }'));
+  const restart = (text) => text.replace(CONTROL, declaredAs('{ since: 5 }'));
   const dir = tree('dropped', { services: restart });
   assert.equal(lint(dir, '--write').status, 0);
   commit(dir, 'restarted');
@@ -281,7 +287,10 @@ test('a new contract and a new version pass lint:contracts against a base that l
   const dir = tree('fresh', {
     base: null,
     services: (text) =>
-      withEcho(text).replace(CONTROL, declaredAs("{ since: 3, added: { 4: ['echo'] } }")),
+      withEcho(text).replace(
+        CONTROL,
+        declaredAs("{ since: 3, added: { 4: ['preview'], 5: ['echo'] } }")
+      ),
   });
   const lock = JSON.parse(committed);
   delete lock['slicc.agent.sudo'];
@@ -296,7 +305,7 @@ test('a new contract and a new version pass lint:contracts against a base that l
   assert.notEqual(run.status, 0, run.out);
   assert.match(
     run.out,
-    /slicc\.agent\.control v4 is recorded in contracts\.lock\.json on origin\/main/
+    /slicc\.agent\.control v5 is recorded in contracts\.lock\.json on origin\/main/
   );
 });
 
@@ -352,7 +361,7 @@ test('a src that declares plain members and ticks without variants records each 
   assert.notEqual(unwritten.status, 0, unwritten.out);
   assert.match(
     unwritten.out,
-    /slicc\.agent\.control v4 is not in contracts\.lock\.json: run node scripts\/check-contracts\.mjs --write/
+    /slicc\.agent\.control v5 is not in contracts\.lock\.json: run node scripts\/check-contracts\.mjs --write/
   );
   const written = lint(dir, '--write');
   assert.equal(written.status, 0, written.out);
@@ -361,7 +370,7 @@ test('a src that declares plain members and ticks without variants records each 
   for (const [name, versions] of Object.entries(was))
     for (const [version, entry] of Object.entries(versions))
       assert.deepEqual(lock[name][version], entry, `${name} v${version}`);
-  assert.deepEqual(lock['slicc.agent.control']['4'], {
+  assert.deepEqual(lock['slicc.agent.control']['5'], {
     fingerprint: 'aaaaaaaaaaaaaaa0',
     methods: ['abort', 'send', 'wait'],
     ticks: { drive: ['abort', 'send'] },
@@ -381,18 +390,18 @@ test('a src that declares plain members and ticks without variants records each 
   assert.equal(biome.stdout, text, 'a lock with both shapes is formatted as biome formats it');
   commit(dir, 'ticked');
   const edited = lockOf(dir);
-  edited['slicc.agent.control']['4'].ticks.drive.push('wait');
+  edited['slicc.agent.control']['5'].ticks.drive.push('wait');
   edited['slicc.agent.control']['2'].variants.view.methods.push('send');
   writeFileSync(join(dir, LOCK), JSON.stringify(edited));
   const run = lint(dir);
   assert.notEqual(run.status, 0, run.out);
   assert.match(
     run.out,
-    /slicc\.agent\.control v4 has other members in contracts\.lock\.json than on HEAD \(\+ticks\.drive\.wait\): a recorded version is never edited/
+    /slicc\.agent\.control v5 has other members in contracts\.lock\.json than on HEAD \(\+ticks\.drive\.wait\): a recorded version is never edited/
   );
   assert.match(
     run.out,
-    /slicc\.agent\.control v4 has other members in contracts\.lock\.json than in src \(\+ticks\.drive\.wait\)/
+    /slicc\.agent\.control v5 has other members in contracts\.lock\.json than in src \(\+ticks\.drive\.wait\)/
   );
   assert.match(
     run.out,

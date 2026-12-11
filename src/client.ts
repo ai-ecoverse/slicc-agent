@@ -97,6 +97,7 @@ export interface AgentConnection {
   readonly settings: AgentSettings;
   readonly remote?: AgentRemote;
   readonly history?: boolean;
+  readonly previews?: boolean;
   readonly pages?: AgentPages;
   readonly inventory?: State<InventoryState>;
   readonly closed: Promise<Error | undefined>;
@@ -342,6 +343,7 @@ export async function connectAgent(
     settings,
     remote,
     history: offers(controlHandle, 'entries'),
+    previews: offers(controlHandle, 'preview'),
     pages,
     ...(inventoryHandle.granted.has('listing')
       ? { inventory: client.follow<InventoryState>(inventoryHandle.inventory) }

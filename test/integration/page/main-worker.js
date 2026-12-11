@@ -286,6 +286,7 @@ const upstream = [];
 self.addEventListener('message', ({ data }) => {
   data?.requests?.postMessage(requests);
   data?.served?.postMessage(served);
+  data?.wire?.postMessage(wire);
   data?.upstream?.postMessage({
     upstream,
     errors: self.fakeVault?.errors ?? [],
@@ -714,6 +715,98 @@ const json = (body) => ({
     yield new TextEncoder().encode(JSON.stringify(body));
   })(),
 });
+const PREVIEW_HOSTS = new Set([
+  'harbor-notes.dev',
+  'registry.npmjs.org',
+  'static-production.npmjs.com',
+  'www.youtube.com',
+  'i.ytimg.com',
+  'accounts.harbor-notes.dev',
+]);
+const hop = (location, status = 302) =>
+  fixturePage(status, 'text/html', [], { headers: [['location', location]] });
+const PNG = Uint8Array.from(
+  atob(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  ),
+  (char) => char.charCodeAt(0)
+);
+const previewHits = new Map();
+const fixturePage = (status, type, parts, extra = {}) => ({
+  status,
+  headers: [['content-type', type], ...(extra.headers ?? [])],
+  body: (async function* () {
+    for (const part of parts)
+      yield typeof part === 'string' ? new TextEncoder().encode(part) : part;
+  })(),
+});
+const FORECAST = `<!doctype html><html><head><meta charset="utf-8">
+<title>Ignored title</title>
+<script>var x = '<meta property="og:title" content="Wrong">';</script>
+<!-- <meta property="og:description" content="Commented out"> -->
+<meta property="og:title" content="Tide windows &amp; ferries">
+<meta property="og:description" content="Seven days of tide windows for every harbor.">
+<meta property="og:site_name" content="Harbor Notes">
+<meta property="og:image" content="/cover.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta property="article:published_time" content="2026-10-04T07:30:00Z">
+<link rel="icon" href="/icon.png" sizes="32x32">
+</head><body>`;
+const previewPage = (request) => {
+  const { host, pathname } = new URL(request.url);
+  const hits = (previewHits.get(pathname) ?? 0) + 1;
+  previewHits.set(pathname, hits);
+  if (host === 'registry.npmjs.org')
+    return json({
+      name: 'tide-table',
+      version: '3.2.0',
+      description: 'Harmonic tides.',
+      author: 'Mara Quill <mara@harbor-notes.dev>',
+    });
+  if (host === 'www.youtube.com' && pathname === '/oembed')
+    return json({
+      title: 'Fog over the harbor',
+      author_name: 'Harbor Notes',
+      provider_name: 'YouTube',
+      type: 'video',
+      thumbnail_url: 'https://i.ytimg.com/vi/abc/hq.png',
+    });
+  if (host === 'accounts.harbor-notes.dev')
+    return fixturePage(200, 'text/html', ['<title>Welcome back</title>']);
+  if (host !== 'harbor-notes.dev' || pathname.endsWith('.png') || pathname.endsWith('.ico'))
+    return fixturePage(200, 'image/png', [PNG]);
+  if (pathname === '/forecast')
+    return fixturePage(200, 'text/html; charset=utf-8', [
+      FORECAST,
+      '<p>body</p>'.repeat(50000),
+      '</body></html>',
+    ]);
+  if (pathname === '/plain')
+    return fixturePage(200, 'text/html; charset=windows-1252', [
+      Uint8Array.from(
+        [...'<html><head><title>Caf']
+          .map((char) => char.charCodeAt(0))
+          .concat([
+            0xe9,
+            ...[
+              ...' notes</title><meta name="description" content="Opening hours."></head></html>',
+            ].map((char) => char.charCodeAt(0)),
+          ])
+      ),
+    ]);
+  if (pathname === '/counter') return fixturePage(200, 'text/html', [`<title>Hit ${hits}</title>`]);
+  if (pathname === '/private') return hop('https://accounts.harbor-notes.dev/start');
+  if (pathname === '/moved') return hop('/forecast', 301);
+  if (pathname === '/inward') return hop('http://127.0.0.1:8080/private-action', 307);
+  if (pathname === '/hostile')
+    return fixturePage(200, 'text/html', ['<title>Hostile</title>', '<script>'.repeat(187500)]);
+  if (pathname === '/report.pdf')
+    return fixturePage(200, 'application/pdf', ['%PDF-1.7'], {
+      headers: [['content-length', '2431118']],
+    });
+  if (pathname === '/busy') return fixturePage(503, 'text/html', ['busy']);
+  return fixturePage(404, 'text/html', ['<title>Not found</title>']);
+};
 const json401 = () => ({
   ...json({ error: { message: 'Invalid token', type: 'authentication_error' } }),
   status: 401,
@@ -959,7 +1052,8 @@ const followed = async (request, answer) => {
   return { ...next, url: next.url ?? url, redirected: true };
 };
 const proven =
-  (params.has('vault') || follows || params.has('gateway')) && !params.has('unproven')
+  (params.has('vault') || follows || params.has('gateway') || params.has('previews')) &&
+  !params.has('unproven')
     ? { redirectPolicy: true }
     : JSON.parse(params.get('unproven') || '{}');
 const wire = [];
@@ -982,6 +1076,15 @@ const relay = {
     const answer = params.has('moved') ? moved(request) : undefined;
     if (answer && follows && !request.redirect && answer.status) return followed(request, answer);
     if (answer) return answer;
+    if (params.has('previews') && new URL(request.url).hostname === '127.0.0.1')
+      return fixturePage(204, 'text/plain', []);
+    if (params.has('previews') && PREVIEW_HOSTS.has(new URL(request.url).host)) {
+      const page = previewPage(request);
+      const location = page.headers.find(([name]) => name === 'location')?.[1];
+      if (!location || request.redirect === 'manual') return page;
+      const url = new URL(location, request.url).href;
+      return { ...(await relay.fetch({ ...request, url })), url, redirected: true };
+    }
     if (AUTH_HOSTS.has(new URL(request.url).host)) return signIn(request);
     const { host, pathname } = new URL(request.url);
     if (GITHUB_HOSTS.has(host) || (host === COPILOT_API && !pathname.endsWith('/chat/completions')))
@@ -1056,7 +1159,12 @@ const bootAs = (client) =>
     },
   });
 const relayedAttach =
-  relayed || params.has('gateway') || registry.length || params.has('xai') || presto
+  relayed ||
+  params.has('gateway') ||
+  registry.length ||
+  params.has('xai') ||
+  presto ||
+  params.has('previews')
     ? async (port) => Object.assign(await attachKernel(port), { transport: relay, ...routed })
     : params.has('no-sudo-run')
       ? async (port) => olderKernel(await attachKernel(port))
