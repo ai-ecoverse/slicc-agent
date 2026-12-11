@@ -798,7 +798,11 @@ test('a GitHub Copilot sign-in exchanges in the worker, seals its plan as a sett
       const preferred = copilot()
         .filter((entry) => entry.default)
         .map((entry) => entry.id);
-      const reply = await window.reply(it.agent, 'github-copilot/gemini-4-argon', 'Hello Copilot.');
+      const reply = await window.reply(
+        it.agent,
+        'github-copilot/gemini-4-carbon',
+        'Hello Copilot.'
+      );
       const { upstream } = await it.log();
       const github = upstream.filter((entry) => /github(copilot)?\.com\//.test(entry.url ?? ''));
       const turn = github.find((entry) => entry.url.endsWith('/chat/completions'));
@@ -840,8 +844,8 @@ test('a GitHub Copilot sign-in exchanges in the worker, seals its plan as a sett
   assert.equal(seen.secret, null);
   assert.deepEqual(seen.shown, { url: 'https://github.com/login/device', code: 'CODE-0001' });
   assert.equal(seen.failure, null);
-  assert.deepEqual(seen.preferred, ['github-copilot/gemini-4-argon']);
-  assert.deepEqual(seen.offeredModels, ['github-copilot/gemini-4-argon']);
+  assert.deepEqual(seen.preferred, ['github-copilot/gemini-4-carbon']);
+  assert.deepEqual(seen.offeredModels, ['github-copilot/gemini-4-carbon']);
   assert.equal(seen.reply, 'From api.business.githubcopilot.com.');
   assert.deepEqual(seen.calls.slice(0, 2), [
     'POST https://github.com/login/device/code',
@@ -857,7 +861,7 @@ test('a GitHub Copilot sign-in exchanges in the worker, seals its plan as a sett
   );
   assert.deepEqual(seen.settings, {
     COPILOT_ENDPOINT: 'business',
-    COPILOT_MODELS_1: 'gemini-4-argon',
+    COPILOT_MODELS_1: 'gemini-4-carbon',
   });
   assert.equal(seen.resigned, null);
   assert.deepEqual(seen.leaks, []);
@@ -918,7 +922,7 @@ const copilotRecord = (settings) =>
 
 test('a GitHub Copilot sign-in keeps the models its account offers, and Settings offers and prefers only those', async (t) => {
   const page = await opened(t);
-  const offers = JSON.stringify(['gpt-6.1-sol', 'gemini-4-argon', 'not-in-the-catalog']);
+  const offers = JSON.stringify(['gpt-6.1-sol', 'gemini-4-carbon', 'not-in-the-catalog']);
   const seen = await staged(
     page,
     'a GitHub Copilot sign-in with some models',
@@ -926,11 +930,11 @@ test('a GitHub Copilot sign-in keeps the models its account offers, and Settings
     `${QUERY}&copilot-models=${encodeURIComponent(offers)}`
   );
   assert.equal(seen.failure, null);
-  assert.deepEqual(seen.models, ['github-copilot/gemini-4-argon', 'github-copilot/gpt-6.1-sol']);
-  assert.deepEqual(seen.preferred, ['github-copilot/gemini-4-argon']);
+  assert.deepEqual(seen.models, ['github-copilot/gemini-4-carbon', 'github-copilot/gpt-6.1-sol']);
+  assert.deepEqual(seen.preferred, ['github-copilot/gemini-4-carbon']);
   assert.deepEqual(seen.settings, {
     COPILOT_ENDPOINT: 'business',
-    COPILOT_MODELS_1: 'gpt-6.1-sol,gemini-4-argon,not-in-the-catalog',
+    COPILOT_MODELS_1: 'gpt-6.1-sol,gemini-4-carbon,not-in-the-catalog',
   });
   assert.deepEqual(seen.leaks, []);
 });
@@ -939,7 +943,7 @@ test('after a reload, a GitHub Copilot account’s kept models limit its choices
   const page = await opened(t);
   const settings = {
     COPILOT_ENDPOINT: 'business',
-    COPILOT_MODELS_1: 'gpt-6.1-sol,gemini-4-argon',
+    COPILOT_MODELS_1: 'gpt-6.1-sol,gemini-4-carbon',
   };
   const seen = await staged(
     page,
@@ -947,9 +951,9 @@ test('after a reload, a GitHub Copilot account’s kept models limit its choices
     copilotBoot,
     `${QUERY}&boot-default&${copilotRecord(settings)}`
   );
-  assert.equal(seen.cone, 'github-copilot/gemini-4-argon');
-  assert.deepEqual(seen.models, ['github-copilot/gemini-4-argon', 'github-copilot/gpt-6.1-sol']);
-  assert.deepEqual(seen.preferred, ['github-copilot/gemini-4-argon']);
+  assert.equal(seen.cone, 'github-copilot/gemini-4-carbon');
+  assert.deepEqual(seen.models, ['github-copilot/gemini-4-carbon', 'github-copilot/gpt-6.1-sol']);
+  assert.deepEqual(seen.preferred, ['github-copilot/gemini-4-carbon']);
   assert.deepEqual(seen.leaks, []);
 });
 
@@ -963,7 +967,7 @@ test('a GitHub Copilot account without known models keeps the whole catalog and 
   );
   assert.equal(booted.cone, 'github-copilot/claude-sonnet-5.5');
   assert.ok(booted.models.length > 2);
-  assert.ok(booted.models.includes('github-copilot/gemini-4-argon'));
+  assert.ok(booted.models.includes('github-copilot/gemini-4-carbon'));
   assert.deepEqual(booted.preferred, ['github-copilot/claude-sonnet-5.5']);
   assert.deepEqual(booted.leaks, []);
 });
@@ -978,7 +982,7 @@ test('a GitHub Copilot sign-in whose account names no models keeps the whole cat
   );
   assert.equal(signed.failure, null);
   assert.ok(signed.models.length > 2);
-  assert.ok(signed.models.includes('github-copilot/gemini-4-argon'));
+  assert.ok(signed.models.includes('github-copilot/gemini-4-carbon'));
   assert.ok(signed.models.includes('github-copilot/gpt-6.1-sol'));
   assert.deepEqual(signed.preferred, ['github-copilot/claude-sonnet-5.5']);
   assert.deepEqual(signed.settings, { COPILOT_ENDPOINT: 'business' });

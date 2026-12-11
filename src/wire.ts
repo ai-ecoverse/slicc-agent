@@ -13,7 +13,7 @@ export interface PortEndpoint {
 
 export const WIRE = 2;
 
-export const CHORD_PROTOCOL = 4;
+export const CHORD_PROTOCOL = 5;
 
 export const CALL_WINDOW = 256;
 

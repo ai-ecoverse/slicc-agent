@@ -6,7 +6,7 @@ import { launch, staged } from './chrome.mjs';
 const chrome = await launch();
 after(() => chrome.close());
 
-test('the agent and a page client announce Chord link protocol 4 and a call window of 256 in their link hello, not Chord 1.8’s default of 10,000', async (t) => {
+test('the agent and a page client announce Chord link protocol 5 and a call window of 256 in their link hello, not Chord 1.9’s default of 10,000', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await staged(page, 'the call window', async () => {
@@ -54,11 +54,11 @@ test('the agent and a page client announce Chord link protocol 4 and a call wind
     await owner.release();
     return { ownerSeat, guestSeat, client: first, answer };
   });
-  assert.deepEqual(seen.ownerSeat, { protocol: 4, calls: 256 });
-  assert.deepEqual(seen.guestSeat, { protocol: 4, calls: 256 });
+  assert.deepEqual(seen.ownerSeat, { protocol: 5, calls: 256 });
+  assert.deepEqual(seen.guestSeat, { protocol: 5, calls: 256 });
   const client = binaryCodec.decode(Uint8Array.from(seen.client));
   assert.equal(client.kind, 'hello');
-  assert.equal(client.protocol, 4);
+  assert.equal(client.protocol, 5);
   assert.equal(client.calls, 256);
   assert.equal(seen.answer, 'Here.');
 });

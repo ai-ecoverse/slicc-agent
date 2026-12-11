@@ -161,7 +161,7 @@ test('a follower with newer contracts than the owner binds the older versions th
   assert.deepEqual(seen.aborted, { value: null });
 });
 
-test('a hello is matched on wire and Chord only: contracts and other fields are ignored, another wire or Chord (agent 8’s 1 included) is refused with version, and a server that is not a string of at most 4096 characters is refused with version', async (t) => {
+test('a hello is matched on wire and Chord only: contracts and other fields are ignored, another wire or Chord (agent 8’s 1 and agent 9’s 4 included) is refused with version, and a server that is not a string of at most 4096 characters is refused with version', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await staged(page, 'hellos', async () => {
@@ -179,6 +179,7 @@ test('a hello is matched on wire and Chord only: contracts and other fields are 
       wire: { wire: 3 },
       chord: { chord: 2 },
       eight: { chord: 1, contracts: 'slicc.agent.control@49e0d5ccf51d6e87' },
+      nine: { chord: 4 },
       server: { server: 's'.repeat(4097) },
       named: { server: 7 },
     };
@@ -206,6 +207,7 @@ test('a hello is matched on wire and Chord only: contracts and other fields are 
     wire: 'version',
     chord: 'version',
     eight: 'version',
+    nine: 'version',
     server: 'version',
     named: 'version',
   });

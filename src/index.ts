@@ -164,6 +164,7 @@ export {
   type TransportResponse,
   transportFetch,
 } from './net.ts';
+export { PROFILE } from './opfs-pool.ts';
 export {
   AGENT_LOCK,
   type AgentOwner,

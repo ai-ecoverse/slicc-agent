@@ -9,6 +9,7 @@ export const readFile = missing;
 export const createRequire = missing;
 export default missing;
 export const spawn = missing;
+export const spawnSync = missing;
 export const createServer = missing;
 export const randomBytes = missing;
 export const createHash = missing;
