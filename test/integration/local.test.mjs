@@ -250,9 +250,14 @@ test('a local OpenAI-compatible server on the kernel loopback is added without a
   assert.match(seen.public_, /^An http:\/\/ address must be on this machine/);
   assert.match(seen.userinfo, /without a user name or password/);
   assert.match(seen.silent, /^Couldn’t reach http:\/\/8821\.kernel\.localhost\/v1\/models: /);
-  assert.match(seen.silent, /OLLAMA_ORIGINS=https:\/\/seven\.sliccy\.ai/);
+  assert.ok(
+    seen.silent.includes(
+      `let SLICC reach it: OLLAMA_ORIGINS=${new URL(chrome.url).origin} for Ollama`
+    ),
+    seen.silent
+  );
   assert.equal(seen.context, 'Enter the context window as a number of tokens, such as 32768.');
-  assert.match(seen.keyed, /^Seven’s vault sends keys over https:\/\/ only/);
+  assert.match(seen.keyed, /^SLICC’s vault sends keys over https:\/\/ only/);
   assert.equal(seen.account.identity, 'No key, context under 16k tokens');
   assert.equal(
     seen.account.fields.find((field) => field.name === 'endpoint').value,
@@ -271,7 +276,7 @@ test('a local OpenAI-compatible server on the kernel loopback is added without a
   assert.equal(seen.verdict.via, 'classifier');
   assert.equal(seen.verdict.level, 1);
   assert.equal(seen.gone, 0);
-  assert.match(seen.lateKey.late, /^Seven’s vault sends keys over https:\/\/ only/);
+  assert.match(seen.lateKey.late, /^SLICC’s vault sends keys over https:\/\/ only/);
   assert.equal(seen.lateKey.status, 'disconnected');
   assert.equal(seen.lateKey.models, 0);
   const chats = seen.requests.filter((entry) => entry.target === '/v1/chat/completions');
@@ -476,7 +481,7 @@ for (const release of ['1.28.2', '1.28.1']) {
     );
     assert.match(seen.public_, /^An http:\/\/ address must be on this machine/);
     if (!fresh) {
-      assert.match(seen.refused, /^Seven’s vault sends keys over https:\/\/ only/);
+      assert.match(seen.refused, /^SLICC’s vault sends keys over https:\/\/ only/);
       assert.notEqual(seen.status, 'connected');
       assert.ok(seen.requests.every((entry) => entry.authorization === null));
       return;

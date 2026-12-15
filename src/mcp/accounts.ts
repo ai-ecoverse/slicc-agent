@@ -10,7 +10,7 @@ import type { McpFile } from './file.ts';
 import { MCP_ACCOUNT } from './label.ts';
 import { beginSignIn, finishSignIn, type McpSignIn, type StoredOAuth } from './oauth.ts';
 
-export const TOKENS_IN_VAULT = "MCP tokens are kept in seven's vault: update seven";
+export const TOKENS_IN_VAULT = "MCP tokens are kept in SLICC's vault: update SLICC";
 
 export interface McpAccounts {
   accounts(): Promise<AccountState[]>;

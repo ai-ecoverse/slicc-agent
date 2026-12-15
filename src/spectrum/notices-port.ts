@@ -24,7 +24,7 @@ export function movedNotice(accounts: readonly MovedName[]): Notice {
   return {
     id: KEYS_MOVED,
     tone: 'info',
-    title: "Your keys moved to seven's vault.",
+    title: "Your keys moved to SLICC's vault.",
     body: `Add them again in Settings › Accounts: ${movedList(accounts)}.`,
     actions: [],
   };

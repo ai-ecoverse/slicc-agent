@@ -118,6 +118,9 @@ test('an API-key provider is offered, added with its key in the vault, answers a
       nvidia,
       zai,
       zaiCodingCn,
+      openCode: ['opencode', 'opencode-go'].map(
+        (id) => offered.find((entry) => entry.id === id).description
+      ),
       added,
       nvidiaAccount,
       groqReply,
@@ -142,6 +145,8 @@ test('an API-key provider is offered, added with its key in the vault, answers a
   assert.equal(seen.nvidia.needs, 'cors-free-transport');
   assert.equal(seen.zai.needs, 'cors-free-transport');
   assert.equal(seen.zaiCodingCn.needs, 'cors-free-transport');
+  for (const description of seen.openCode)
+    assert.ok(description.includes('Needs SLICC’s vault 1.12.2 or later.'));
   assert.equal(seen.added.store, 'vault');
   assert.equal(seen.added.vaultName, 'GROQ_API_KEY');
   assert.equal(seen.nvidiaAccount.needs, 'cors-free-transport');

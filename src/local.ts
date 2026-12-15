@@ -45,10 +45,9 @@ const FAR =
 const FACADE = `Use <port>.kernel.localhost with a port from 1 to 65535 other than ${FACADE_PORT}, the CDP facade.`;
 
 export const KEY_OVER_HTTP =
-  'Seven’s vault sends keys over https:// only, so this http:// endpoint can’t take a key yet. Remove the account and add it again without a key, or use an https:// endpoint.';
+  'SLICC’s vault sends keys over https:// only, so this http:// endpoint can’t take a key yet. Remove the account and add it again without a key, or use an https:// endpoint.';
 
-export const ORIGINS_HINT =
-  'If the server is running, let seven reach it: OLLAMA_ORIGINS=https://seven.sliccy.ai for Ollama, Enable CORS in LM Studio, --allowed-origins for vLLM, ORTLLAMA_ORIGINS for ortllama, or link slicc.';
+export const ORIGINS_HINT = `If the server is running, let SLICC reach it: OLLAMA_ORIGINS=${globalThis.location?.origin ?? 'https://www.sliccy.ai'} for Ollama, Enable CORS in LM Studio, --allowed-origins for vLLM, ORTLLAMA_ORIGINS for ortllama, or link slicc.`;
 
 const V4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/;
 

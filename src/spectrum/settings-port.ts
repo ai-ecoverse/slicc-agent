@@ -49,7 +49,7 @@ export type Login = (
   options: { signal: AbortSignal }
 ) => Promise<string | Sealed>;
 
-export const SIGN_IN_NEEDS_VAULT = "Adobe sign-in needs seven's vault: update seven";
+export const SIGN_IN_NEEDS_VAULT = "Adobe sign-in needs SLICC's vault: update SLICC";
 export const UNFINISHED = SIGN_IN_UNFINISHED;
 export const NOTHING_TO_CONNECT =
   "This MCP server has no sign-in to connect: it needs none, or it's off in mcp.json.";

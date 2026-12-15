@@ -171,7 +171,7 @@ async function placeSkills(run: Run, skills: Map<string, string[]>, primary: Uni
     const name = skillName(six);
     if (!name || validateName(name).length || seen.has(name)) {
       run.notes.skipped.push(
-        `the skill ${six}: its name doesn't fit seven's rule (a-z, 0-9 and -)`
+        `the skill ${six}: its name doesn't fit SLICC's rule (a-z, 0-9 and -)`
       );
       continue;
     }
@@ -405,7 +405,7 @@ function nextSteps(run: Run, mounts: readonly string[]): string[] {
       : []),
     ...(notes.webhooks.length
       ? [
-          "Turn a webhook on by renaming <name>.json.v6 to <name>.json, then point its sender at seven's webhook URL.",
+          "Turn a webhook on by renaming <name>.json.v6 to <name>.json, then point its sender at SLICC's webhook URL.",
         ]
       : []),
     ...(sprinkles.length

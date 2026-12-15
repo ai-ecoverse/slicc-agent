@@ -152,7 +152,7 @@ test('a 3.x credential store is wiped at the 4.x start, with one dismissible not
   );
   await start(page);
   const text = await page.until(() => window.noticeText());
-  assert.match(text, /Your keys moved to seven's vault\./);
+  assert.match(text, /Your keys moved to SLICC's vault\./);
   assert.match(
     text,
     /Add them again in Settings › Accounts: Adobe, Bedrock, and the MCP server github\./

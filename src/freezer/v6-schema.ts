@@ -437,7 +437,7 @@ export function checkManifest(value: unknown, version: 1 | 2 = 1): Manifest {
   need(obj(value) && value.format === 'slicc-profile', 'this is not a SLICC 6 profile export');
   need(
     !(typeof value.version === 'number' && value.version > 2),
-    'This export is from a newer SLICC 6; update seven.'
+    'This export is from a newer SLICC 6; update SLICC.'
   );
   need(
     value.version !== 2 || version === 2,

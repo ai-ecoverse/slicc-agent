@@ -441,7 +441,7 @@ export const KEY_PROVIDERS: readonly KeyProvider[] = [
     make: opencodeProvider,
     env: 'OPENCODE_API_KEY',
     description:
-      'Models curated for coding agents by OpenCode Zen. Needs seven’s vault 1.12.2 or later.',
+      'Models curated for coding agents by OpenCode Zen. Needs SLICC’s vault 1.12.2 or later.',
     keyUrl: 'https://opencode.ai/auth',
     cors: false,
   },
@@ -450,7 +450,7 @@ export const KEY_PROVIDERS: readonly KeyProvider[] = [
     make: opencodeGoProvider,
     env: 'OPENCODE_API_KEY',
     description:
-      'Open models on the OpenCode Go subscription. Needs seven’s vault 1.12.2 or later.',
+      'Open models on the OpenCode Go subscription. Needs SLICC’s vault 1.12.2 or later.',
     keyUrl: 'https://opencode.ai/auth',
     cors: false,
   },

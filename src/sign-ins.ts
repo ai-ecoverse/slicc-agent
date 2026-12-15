@@ -13,7 +13,7 @@ export const SIGN_IN_UNFINISHED = "The sign-in didn't finish. Try again.";
 export const NAME_TAKEN = "This name holds another provider's key.";
 export const SIGN_IN_LOCKED = 'Unlock the vault to sign in.';
 export const SIGN_IN_UNKEPT = "The vault didn't keep the sign-in. Try again.";
-export const DEVICE_NEEDS_VAULT = "Signing in needs seven's vault: update seven";
+export const DEVICE_NEEDS_VAULT = "Signing in needs SLICC's vault: update SLICC";
 
 export interface DeviceSignIn {
   url: string;

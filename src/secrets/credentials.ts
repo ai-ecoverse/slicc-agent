@@ -6,7 +6,7 @@ import type { VaultRecords } from './records.ts';
 const RECORD_ENV: readonly string[] = [CODEX_ACCOUNT, COPILOT_ENDPOINT, ...COPILOT_MODELS];
 
 export const KEYS_IN_VAULT =
-  "model keys are kept in seven's vault: enter them in Settings › Accounts";
+  "model keys are kept in SLICC's vault: enter them in Settings › Accounts";
 
 export type FieldsOf = (providerId: string) => Readonly<Record<string, string>> | undefined;
 

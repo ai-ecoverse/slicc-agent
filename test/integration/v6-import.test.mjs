@@ -225,7 +225,7 @@ const refusals = [
   [
     'a newer version',
     () => profile({ overrides: { version: 3 } }),
-    /This export is from a newer SLICC 6; update seven\./,
+    /This export is from a newer SLICC 6; update SLICC\./,
   ],
   [
     'the directory form in a zip',
@@ -486,6 +486,7 @@ test('freezer import turns a SLICC 6 profile into frozen cones, with files, memo
     'These never move: the GitHub token.',
     '- Mount these folders again: /mnt/photos.',
     '- Add these MCP servers again: docs (https://mcp.example.com/sse).',
+    "- Turn a webhook on by renaming <name>.json.v6 to <name>.json, then point its sender at SLICC's webhook URL.",
     '- These sprinkles call SLICC APIs other than slicc.lick and may need edits: dashboard (slicc.readFile).',
   ])
     assert.ok(seen.report.includes(part), `the report lacks ${part}:\n${seen.report}`);
