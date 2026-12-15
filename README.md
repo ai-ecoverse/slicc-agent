@@ -1,6 +1,6 @@
 # slicc-agent
 
-SLICC's agent core: the part of [SLICC](https://www.sliccy.ai) that talks to models, runs tools and remembers every conversation. It is built on pi's [durable](https://github.com/earendil-works/pi/tree/main/packages/durable) harness and runs in a dedicated web worker inside seven (`seven.sliccy.ai`), next to [slicc-kernel](https://github.com/ai-ecoverse/slicc-kernel), which gives it bash and files, and [slicc-spectrum](https://github.com/ai-ecoverse/slicc-spectrum), which draws its chat, settings and panels. [slicc-bios](https://github.com/ai-ecoverse/slicc-bios) installs and starts it.
+SLICC's agent core: the part of [SLICC](https://www.sliccy.ai) that talks to models, runs tools and remembers every conversation. It is built on pi's [durable](https://github.com/earendil-works/pi/tree/main/packages/durable) harness and runs in a dedicated web worker in SLICC, next to [slicc-kernel](https://github.com/ai-ecoverse/slicc-kernel), which gives it bash and files, and [slicc-spectrum](https://github.com/ai-ecoverse/slicc-spectrum), which draws its chat, settings and panels. [slicc-bios](https://github.com/ai-ecoverse/slicc-bios) installs and starts it.
 
 ## Why it exists
 
@@ -19,7 +19,7 @@ The package is unbundled ESM, one file per source file, so slicc-bios installs i
 | `@ai-ecoverse/slicc-agent` | the worker side: `openAgent`, storage, `hostAgent`, `serveConnections`, the kernel environment |
 | `@ai-ecoverse/slicc-agent/page` | the page side, without the agent's runtime: `startAgent`, `connectAgent`, `connectGuest`, `remoteControl` |
 | `@ai-ecoverse/slicc-agent/spectrum` | `createAgentModel`, which turns a connection into slicc-spectrum's ports |
-| `@ai-ecoverse/slicc-agent/agent-worker` | the complete worker seven starts |
+| `@ai-ecoverse/slicc-agent/agent-worker` | the complete worker SLICC starts |
 | `@ai-ecoverse/slicc-agent/testing` | a raw link client for refusal tests |
 
 These entries and their types change only additively within a major version.
@@ -59,7 +59,7 @@ One tab at a time owns the worker (a Web Lock); other tabs and devices follow it
 
 | You want to | Go to |
 |---|---|
-| boot seven, install packages, see the Approvals panel | [slicc-bios](https://github.com/ai-ecoverse/slicc-bios) |
+| boot SLICC, install packages, see the Approvals panel | [slicc-bios](https://github.com/ai-ecoverse/slicc-bios) |
 | understand processes, users, sudo and the transport | [slicc-kernel](https://github.com/ai-ecoverse/slicc-kernel) |
 | change the chat, settings or panels | [slicc-spectrum](https://github.com/ai-ecoverse/slicc-spectrum) |
 | know how secrets are sealed and filled | [slicc-vault](https://github.com/ai-ecoverse/slicc-vault) |
@@ -88,7 +88,7 @@ The page owns the one kernel and the worker attaches to it (pass `kernel: { conn
 
 **Images from command output.** A stdout line that is exactly `<img:/absolute/path>` makes `bash` attach that PNG, JPEG, GIF or WebP to its result, read with the agent's own permissions, at most 4 per command. [slicc-capture](https://github.com/ai-ecoverse/slicc-capture) and [slicc-open](https://github.com/ai-ecoverse/slicc-open) print such lines. Runs a guest started never honour them.
 
-### The worker seven starts
+### The worker SLICC starts
 
 `@ai-ecoverse/slicc-agent/agent-worker` is the complete worker; `runAgentWorker(self, options)` lets you replace its parts. It routes cross-origin requests through the kernel's transport (a linked `slicc`, the extension or the page's fetch) and opens the credentials and the session.
 
@@ -200,7 +200,7 @@ SLICC's resident advisor is a scoop with the `gelatiere` role. `gelatiere init` 
 
 ### The browser
 
-In seven, bios puts [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp)'s `playwright-cli` on PATH, pointed at the [SLICC extension](https://github.com/ai-ecoverse/slicc-extension), so agents can use your browser with your logins. The built-in `browser` skill teaches them to touch only their own tabs, and which actions need your yes first. `read` of an image returns the image, and `<img:PATH>` lines in command output show inline (see [Images from command output](#bash-and-files-on-slicc-kernel)). SLICC's own pages are off limits.
+The BIOS puts [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp)'s `playwright-cli` on PATH, pointed at the [SLICC extension](https://github.com/ai-ecoverse/slicc-extension), so agents can use your browser with your logins. The built-in `browser` skill teaches them to touch only their own tabs, and which actions need your yes first. `read` of an image returns the image, and `<img:PATH>` lines in command output show inline (see [Images from command output](#bash-and-files-on-slicc-kernel)). SLICC's own pages are off limits.
 
 ### The freezer
 

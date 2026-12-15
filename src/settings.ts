@@ -66,8 +66,8 @@ const NO_SERVERS = {
   reason: 'this agent has no MCP servers',
 };
 
-export const SIGN_IN_NEEDS_VAULT = "Adobe sign-in needs seven's vault: update seven";
-export const KEY_NEEDS_VAULT = "API keys are kept in seven's vault: update seven";
+export const SIGN_IN_NEEDS_VAULT = "Adobe sign-in needs SLICC's vault: update SLICC";
+export const KEY_NEEDS_VAULT = "API keys are kept in SLICC's vault: update SLICC";
 
 function offeredModels(
   models: MutableModels,

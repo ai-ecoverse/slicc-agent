@@ -192,7 +192,7 @@ test('on the page route a server with CORS works and one without CORS is reporte
     );
     const blocked = seen.licks.filter((lick) => lick.title === `MCP server "closed" can't connect`);
     assert.equal(blocked.length, 1);
-    assert.match(blocked[0].text, /no CORS headers/);
+    assert.match(blocked[0].text, /^SLICC reaches it .*no CORS headers/);
     assert.ok(open.fake.state.requests.some((request) => request.body?.method === 'tools/call'));
   } finally {
     open.close();

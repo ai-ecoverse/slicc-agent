@@ -541,7 +541,7 @@ export function mcpFetch(vault: Port, inner: Fetch, server: string): Fetch {
   };
 }
 
-export const NO_VAULT_SIGN_IN = "MCP sign-in needs seven's vault: update seven";
+export const NO_VAULT_SIGN_IN = "MCP sign-in needs SLICC's vault: update SLICC";
 
 function oauthOf(url: string, params: URLSearchParams): OAuthConfig {
   const scope = params.get('scope');

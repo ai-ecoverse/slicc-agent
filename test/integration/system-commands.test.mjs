@@ -65,6 +65,7 @@ const lines = (system) =>
 
 test('without upskill or apropos, the system section says slicc-man adds man and apropos, and nothing about upskill', async (t) => {
   const system = await systemWith(await chrome.page(t), []);
+  assert.match(system, /You run in SLICC, with slicc-agent /);
   assert.deepEqual(lines(system), [INSTALL]);
   assert.doesNotMatch(system, /upskill|`man <command>`/);
 });

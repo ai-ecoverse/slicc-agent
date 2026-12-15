@@ -1025,7 +1025,7 @@ async function sourceOf(
   const file = await opfsFile(info.value.path, deps.opfs);
   if (file?.size === info.value.size) return blobSource(file);
   if (info.value.size > LIMITS.file)
-    throw new ImportError(`${source.path} isn't on seven's own disk; copy the zip to /tmp first`);
+    throw new ImportError(`${source.path} isn't on SLICC's own disk; copy the zip to /tmp first`);
   const read = await env.readBinaryFile(info.value.path, context);
   if (!read.ok) throw new ImportError(`can't read ${source.path}: ${read.error.message}`);
   return bytesSource(read.value);
