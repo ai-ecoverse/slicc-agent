@@ -12,7 +12,7 @@ SLICC runs a whole agent in a browser tab, so the agent has to survive reloads, 
 npm install @ai-ecoverse/slicc-agent
 ```
 
-The package is unbundled ESM, one file per source file, so slicc-bios installs it from its lockfile like any package. It needs a browser with dedicated workers, OPFS and Web Locks; developing it needs Node 24 or later. `@ai-ecoverse/slicc-kernel` (`>=1.172.2 <2`) is a peer dependency (see [The kernel](#the-kernel)), and `@ai-ecoverse/slicc-spectrum` (`^2.29.0`) an optional one, for types only.
+The package is ESM with no dependencies of its own: the agent's modules are one file per source file in `dist/`, and everything they import from npm is bundled into `dist/vendor/`, with its licenses in `dist/THIRD-PARTY-NOTICES.txt`. So installing it writes one package of a few hundred files, not the 70-odd packages and 16,000 files it used to bring, which makes slicc-bios's cold install of the agent about ten times faster. It needs a browser with dedicated workers, OPFS and Web Locks; developing it needs Node 24 or later. `@ai-ecoverse/slicc-kernel` (`>=1.172.2 <2`) is a peer dependency (see [The kernel](#the-kernel)), and `@ai-ecoverse/slicc-spectrum` (`^2.29.0`) an optional one, for types only.
 
 | Entry point | What it is |
 |---|---|

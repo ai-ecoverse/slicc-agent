@@ -7,7 +7,7 @@ const ROOT = `node_modules/${CHORD}`;
 
 export function chords(lock) {
   return Object.entries(lock.packages ?? {})
-    .filter(([path, entry]) => (path === ROOT || path.endsWith(`/${ROOT}`)) && !entry.dev)
+    .filter(([path]) => path === ROOT || path.endsWith(`/${ROOT}`))
     .map(([path, entry]) => ({ path, version: entry.version }));
 }
 

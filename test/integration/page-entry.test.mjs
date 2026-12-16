@@ -8,6 +8,7 @@ import { build } from 'esbuild';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const dist = join(root, 'dist');
 const vault = '@ai-ecoverse/slicc-vault';
+const BUNDLED = /^\/\/ (node_modules\/\S+)$/gm;
 
 const walk = (dir, suffix) => {
   const out = [];
@@ -31,7 +32,13 @@ test('the page and spectrum entries load neither the agent runtime nor model pro
     external: ['node:*'],
     logLevel: 'silent',
   });
-  const inputs = Object.keys(metafile.inputs);
+  const files = Object.keys(metafile.inputs);
+  const inputs = [
+    ...files,
+    ...files.flatMap((file) =>
+      [...readFileSync(join(root, file), 'utf8').matchAll(BUNDLED)].map(([, origin]) => origin)
+    ),
+  ];
   const heavy = inputs.filter((path) =>
     /@earendil-works\/pi-(ai|durable)\/|@sqlite\.org|@aws-sdk|openai|@anthropic-ai|@google/.test(
       path

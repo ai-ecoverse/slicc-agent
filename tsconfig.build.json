@@ -6,7 +6,7 @@
     "declaration": true,
     "emitDeclarationOnly": true,
     "rewriteRelativeImportExtensions": true,
-    "outDir": "dist/types",
+    "outDir": "build/types",
     "rootDir": "src"
   }
 }

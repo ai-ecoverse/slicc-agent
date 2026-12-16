@@ -1,3 +1,4 @@
+import './lazy-imports.ts';
 import type { Provider } from '@earendil-works/pi-ai';
 import { antLingProvider } from '@earendil-works/pi-ai/providers/ant-ling';
 import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
