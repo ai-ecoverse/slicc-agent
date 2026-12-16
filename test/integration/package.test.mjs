@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { builtinModules } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -180,4 +190,54 @@ test("Chromium loads the published agent's page, spectrum and core entries from 
   });
   assert.deepEqual(page.errors, []);
   t.diagnostic(`${tarball.filename}: ${files.length} files, ${tarball.size} bytes packed`);
+});
+
+const PEER_FILE = /node_modules\/@ai-ecoverse\/slicc-(kernel|spectrum)\//;
+const CONSUMER = `import * as core from '@ai-ecoverse/slicc-agent';
+import * as page from '@ai-ecoverse/slicc-agent/page';
+import * as spectrum from '@ai-ecoverse/slicc-agent/spectrum';
+import * as worker from '@ai-ecoverse/slicc-agent/agent-worker';
+import * as testing from '@ai-ecoverse/slicc-agent/testing';
+import type { AgentConnection } from '@ai-ecoverse/slicc-agent/page';
+import type { Agent, AgentOptions } from '@ai-ecoverse/slicc-agent';
+
+type IsAny<T> = 0 extends 1 & T ? true : false;
+export const typed: [IsAny<AgentConnection>, IsAny<Agent>, IsAny<AgentOptions['models']>, IsAny<AgentConnection['transcript']>] = [false, false, false, false];
+export const entries = [core.openAgent, page.connectAgent, spectrum.createAgentModel, worker, testing];
+`;
+
+test('a TypeScript consumer with only the peers installed type-checks every public entry of the published agent, without skipLibCheck, and its types are not any (errors inside the peers’ own declarations aside)', () => {
+  const consumer = join(scratch, 'consumer');
+  const scope = join(consumer, 'node_modules/@ai-ecoverse');
+  mkdirSync(scope, { recursive: true });
+  symlinkSync(pkg, join(scope, 'slicc-agent'), 'dir');
+  for (const name of peers)
+    symlinkSync(join(root, 'node_modules', name), join(consumer, 'node_modules', name), 'dir');
+  writeFileSync(join(consumer, 'consumer.ts'), CONSUMER);
+  writeFileSync(
+    join(consumer, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        target: 'ES2024',
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        lib: ['ES2024', 'DOM', 'DOM.Iterable'],
+        types: [],
+        strict: true,
+        skipLibCheck: false,
+        preserveSymlinks: true,
+        noEmit: true,
+      },
+      files: ['consumer.ts'],
+    })
+  );
+  writeFileSync(join(consumer, 'package.json'), '{ "type": "module" }\n');
+  const checked = spawnSync(join(root, 'node_modules/.bin/tsc'), ['-p', consumer], {
+    cwd: consumer,
+    encoding: 'utf8',
+  });
+  const lines = `${checked.stdout}${checked.stderr}`.trim().split('\n');
+  const ours = lines.filter((line) => /error TS/.test(line) && !PEER_FILE.test(line));
+  assert.deepEqual(ours, []);
+  assert.ok(checked.status === 0 || lines.some((line) => PEER_FILE.test(line)), lines.join('\n'));
 });
