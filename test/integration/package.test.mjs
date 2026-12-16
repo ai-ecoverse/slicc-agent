@@ -18,7 +18,8 @@ const packed = spawnSync(
     encoding: 'utf8',
   }
 );
-const [tarball] = JSON.parse(packed.stdout || '[{}]');
+const listed = JSON.parse(packed.stdout || '[{}]');
+const [tarball] = Array.isArray(listed) ? listed : Object.values(listed);
 spawnSync('tar', ['-xzf', join(scratch, tarball.filename ?? 'missing.tgz'), '-C', scratch]);
 const pkg = join(scratch, 'package');
 const chrome = await launch({
