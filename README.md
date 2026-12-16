@@ -54,6 +54,7 @@ One tab at a time owns the worker (a Web Lock); other tabs and devices follow it
 - **The network is fenced.** Cookies travel only on requests that ask for them, MCP never reaches the page's own origin, and SLICC's own pages are off limits to the browser tools.
 - **The profile marker.** Before pi durable opens the session pool, every open writes `<directory>-profile.json` next to it (`/.slicc/agent-profile.json` by default) with `durableSchema` and an integer `profile` (10.x writes 1; a missing one counts as 0). Neither is ever lowered. The marker travels with its pool, so whatever copies a pool must copy it too. A host refuses an agent whose `profile` is lower.
 - **Upgrades are one-way.** Each pi durable upgrade that changes the session database can't be rolled back. See [Upgrading pi durable](#upgrading-pi-durable).
+- **The bundle has an inventory.** `dist/vendor/inventory.json` lists each bundled package with the `version`, `resolved` and `integrity` package-lock.json locks, its `license` and the `files` that hold it; a build that disagrees with the lockfile or the notices fails.
 
 ## Where to go next
 

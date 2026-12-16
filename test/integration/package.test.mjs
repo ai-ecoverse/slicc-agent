@@ -118,6 +118,42 @@ test("the published agent's third-party notices name every package bundled into 
   assert.deepEqual(missing, []);
 });
 
+test("the published agent's dist/vendor/inventory.json lists each package bundled into it, sorted by name, with the version, resolved URL and integrity package-lock.json locks, its license, and every packed file that holds its code or its wasm, and lists no file the package lacks", () => {
+  const inventory = JSON.parse(readFileSync(join(pkg, 'dist/vendor/inventory.json'), 'utf8'));
+  const notices = readFileSync(join(pkg, 'dist/THIRD-PARTY-NOTICES.txt'), 'utf8');
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+  const { packages } = inventory;
+  assert.equal(inventory.format, 1);
+  assert.ok(packages.length > 20, `only ${packages.length} packages are listed`);
+  const names = packages.map(({ name }) => name);
+  assert.deepEqual(names, [...names].sort());
+  const problems = new Set();
+  for (const name of modules) {
+    const origins = new Set(
+      [...readFileSync(join(pkg, name), 'utf8').matchAll(ORIGIN)].map(([, origin]) => origin)
+    );
+    for (const origin of origins) {
+      const locked = lock.packages[origin] ?? {};
+      const named = locked.name ?? origin.split('node_modules/').at(-1);
+      const entry = packages.find((one) => one.name === named && one.version === locked.version);
+      if (!entry) problems.add(`${named}@${locked.version}, in ${name}, isn't listed`);
+      else if (entry.resolved !== locked.resolved || entry.integrity !== locked.integrity)
+        problems.add(`${named}@${locked.version} isn't listed as package-lock.json locks it`);
+      else if (!entry.files.includes(name)) problems.add(`${named} doesn't list ${name}`);
+    }
+  }
+  for (const wasm of files.filter((name) => name.endsWith('.wasm')))
+    if (!packages.some((entry) => entry.files.includes(wasm))) problems.add(`${wasm} isn't listed`);
+  for (const entry of packages) {
+    if (!entry.license) problems.add(`${entry.name} has no license`);
+    if (!notices.includes(`${entry.name}@${entry.version} (${entry.license})`))
+      problems.add(`${entry.name}@${entry.version} isn't in the notices`);
+    for (const file of entry.files)
+      if (!files.includes(file)) problems.add(`${entry.name} lists ${file}, which isn't packed`);
+  }
+  assert.deepEqual([...problems], []);
+});
+
 function stubs() {
   const named = new Map();
   for (const name of modules) {
