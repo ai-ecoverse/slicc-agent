@@ -204,9 +204,32 @@ import type { Agent, AgentOptions } from '@ai-ecoverse/slicc-agent';
 type IsAny<T> = 0 extends 1 & T ? true : false;
 export const typed: [IsAny<AgentConnection>, IsAny<Agent>, IsAny<AgentOptions['models']>, IsAny<AgentConnection['transcript']>] = [false, false, false, false];
 export const entries = [core.openAgent, page.connectAgent, spectrum.createAgentModel, worker, testing];
+
+export async function quickStart(kernel: page.KernelSource, storage: Storage) {
+  const owner = await page.startAgent({
+    worker: () => new Worker(new URL('@ai-ecoverse/slicc-agent/agent-worker', import.meta.url), { type: 'module' }),
+    kernel,
+  });
+  const agent = await owner.connect();
+  const model = spectrum.createAgentModel(agent, { storage });
+  await agent.prompt('What is in /home?');
+  const follower = await page.connectAgent(await owner.port({ readOnly: true }));
+  const followed = spectrum.createAgentModel(follower, { storage });
+  const fromCore: core.AgentConnection = await core.connectAgent(await owner.port());
+  const toPage: page.AgentConnection = fromCore;
+  return [model, followed, toPage];
+}
+
+export async function ownWorker(scope: core.WorkerScope) {
+  const opened = await core.openAgent({ storage: await core.openOpfsSqliteStorage() } as core.AgentOptions);
+  const host = core.hostAgent(opened);
+  core.serveConnections(scope, host);
+  const served: typeof worker.host = host;
+  return served;
+}
 `;
 
-test('a TypeScript consumer with only the peers installed type-checks every public entry of the published agent, without skipLibCheck, and its types are not any (errors inside the peers’ own declarations aside)', () => {
+test('a TypeScript consumer with only the peers installed type-checks every public entry of the published agent and the README’s hand-offs between them (a /page connection into /spectrum’s createAgentModel, the core’s connection as /page’s, the core’s host as /agent-worker’s), without skipLibCheck, and its types are not any (errors inside the peers’ own declarations aside)', () => {
   const consumer = join(scratch, 'consumer');
   const scope = join(consumer, 'node_modules/@ai-ecoverse');
   mkdirSync(scope, { recursive: true });
