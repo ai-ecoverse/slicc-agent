@@ -336,7 +336,7 @@ export function disabledBySettings(text: string | undefined, tool = CODEMODE): b
 export type Fetcher = (url: string) => Promise<Response>;
 
 export function wasmCandidates(from: URL): string[] {
-  const out: string[] = [];
+  const out = [new URL('vendor/quickjs.wasm', from).href];
   let dir = new URL('.', from);
   for (;;) {
     out.push(new URL('node_modules/quickjs-wasi/quickjs.wasm', dir).href);

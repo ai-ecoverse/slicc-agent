@@ -43,7 +43,7 @@ jobs:
       review-prompt: |
         SLICC-AGENT
 
-        This repository is slicc-agent (`@ai-ecoverse/slicc-agent`): SLICC's agent core on pi durable. Seven (seven.sliccy.ai) loads its `dist/` unbundled from OPFS, through slicc-bios, and runs it in an agent worker next to slicc-kernel: the cone and its scoops, sessions in SQLite, remoting between tabs and devices, guests and their approvals, licks, workflows, skills, the providers and the vault. The integration tests in `test/integration/` and the code are the spec, and AGENTS.md has the repo rules: read the tests and code the change touches first. README.md is for people. `git diff origin/main...HEAD`, or `$RUNNER_TEMP/review/context/pr.diff`, is the change.
+        This repository is slicc-agent (`@ai-ecoverse/slicc-agent`): SLICC's agent core on pi durable. Seven (seven.sliccy.ai) loads its `dist/` from OPFS, through slicc-bios (its own modules one file per source file, its npm dependencies bundled into `dist/vendor/` by `build.mjs`, so the package has no `dependencies`), and runs it in an agent worker next to slicc-kernel: the cone and its scoops, sessions in SQLite, remoting between tabs and devices, guests and their approvals, licks, workflows, skills, the providers and the vault. The integration tests in `test/integration/` and the code are the spec, and AGENTS.md has the repo rules: read the tests and code the change touches first. README.md is for people. `git diff origin/main...HEAD`, or `$RUNNER_TEMP/review/context/pr.diff`, is the change.
 
         There is no certification after you: once this pull request passes the merge queue, semantic-release publishes it to npm from `main`, and slicc-bios pins that release. Review it as the last check before it ships.
 

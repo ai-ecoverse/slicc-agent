@@ -1,3 +1,4 @@
+import './lazy-imports.ts';
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Credential, CredentialStore, ModelsStore, Provider } from '@earendil-works/pi-ai';
