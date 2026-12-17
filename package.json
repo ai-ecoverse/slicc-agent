@@ -108,7 +108,7 @@
     "fake-indexeddb": "6.2.9",
     "lefthook": "2.3.2",
     "monocart-coverage-reports": "3.3.1",
-    "playwright-core": "1.65.2",
+    "playwright-core": "1.66.0",
     "semantic-release": "26.0.2",
     "syntaxase-wasm": "0.1.8",
     "typebox": "1.4.9",
