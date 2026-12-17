@@ -1,8 +1,8 @@
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { builtinModules } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
-import { bundled, closure } from './scripts/inventory.mjs';
+import { closure, publish } from './scripts/inventory.mjs';
 
 const SRC = resolve('src');
 const DIST = resolve('dist');
@@ -109,14 +109,11 @@ for (const { file, to } of WASM) {
   await copyFile(inModules(file), join(DIST, to));
   copies.push({ input: posix(inModules(file)), file: posix(join(DIST, to)) });
 }
-const checked = await bundled({
-  root: process.cwd(),
+await publish({
   held: closure(outputs, copies),
+  lock: JSON.parse(await readFile('package-lock.json', 'utf8')),
+  dir: process.cwd(),
   preamble: `${manifest.name} bundles these packages into dist/${VENDOR}/ and its modules.`,
 });
-if (checked.problems.length)
-  throw new Error(`the bundled packages fail their checks:\n  ${checked.problems.join('\n  ')}`);
-await writeFile(join(DIST, 'THIRD-PARTY-NOTICES.txt'), checked.notices);
-await writeFile(join(DIST, VENDOR, 'inventory.json'), checked.inventory);
 await mkdir('dist/oauth', { recursive: true });
 await copyFile('src/oauth/mcp-callback.html', 'dist/oauth/mcp-callback.html');
