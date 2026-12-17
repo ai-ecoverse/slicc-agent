@@ -92,7 +92,7 @@ The page owns the one kernel and the worker attaches to it (pass `kernel: { conn
 
 `@ai-ecoverse/slicc-agent/agent-worker` is the complete worker; `runAgentWorker(self, options)` lets you replace its parts. It routes cross-origin requests through the kernel's transport (a linked `slicc`, the extension or the page's fetch) and opens the credentials and the session.
 
-**Providers** in Settings › Accounts: AWS Bedrock (the default), Adobe, every pi-ai provider that takes an API key (Anthropic, OpenAI, Mistral, OpenRouter and more), Azure, subscription sign-ins (xAI, Kimi For Coding, ChatGPT, GitHub Copilot), and `local`, any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM, [slicc-ortllama](https://github.com/ai-ecoverse/slicc-ortllama)), on plain `http:` only on loopback, private networks and the tailnet. Providers that don't answer a browser need a linked `slicc` or the extension; Settings says so.
+**Providers** in Settings › Accounts: AWS Bedrock (the default), Adobe, every provider pi-ai ships except Google Vertex AI (Anthropic, OpenAI, Gemini, Mistral, OpenRouter, Radius and more), Azure, sign-ins (xAI, Kimi For Coding, ChatGPT, GitHub Copilot, and OpenRouter, which mints a key for SLICC and needs SLICC's vault 1.33.0 or later), and `local`, any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM, [slicc-ortllama](https://github.com/ai-ecoverse/slicc-ortllama)), on plain `http:` only on loopback, private networks and the tailnet. Providers that don't answer a browser need a linked `slicc` or the extension; Settings says so.
 
 ### In slicc-spectrum
 

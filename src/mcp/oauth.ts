@@ -11,10 +11,13 @@ import {
   selectResource,
   stepUpScope,
 } from '@earendil-works/pi-mcp/oauth';
+import { pkce, randomState } from '../oauth/pkce.ts';
 import type { PlainStore } from '../secrets/store.ts';
 import type { McpSignIn } from '../services.ts';
 import type { McpServerConfig } from './config.ts';
 import { credentialKey } from './credentials.ts';
+
+export { pkce, randomState };
 
 type Provider = Parameters<typeof authorizeMcp>[0];
 type Tokens = Awaited<ReturnType<Provider['tokens']>>;
@@ -88,24 +91,6 @@ export function authProvider(provider: StoredOAuth, server: OAuthServer): AuthPr
       await inFlight;
     },
   };
-}
-
-const bytesToBase64Url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-
-const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
-
-export async function pkce(): Promise<{ verifier: string; challenge: string }> {
-  const verifier = bytesToBase64Url(random(32));
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-  return { verifier, challenge: bytesToBase64Url(new Uint8Array(digest)) };
-}
-
-export function randomState(): string {
-  return [...random(32)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export interface OAuthServer {

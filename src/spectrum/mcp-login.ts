@@ -1,8 +1,9 @@
+import { CALLBACK_CHANNEL, CALLBACK_NAME_KEY, CALLBACK_WINDOW_KEY } from '../oauth/callback.ts';
 import type { McpSignIn, SignIn } from '../services.ts';
 import { askBase, askHold, markerUrl, refusal, unlessRefused } from './held.ts';
 
-export const MCP_CHANNEL = 'slicc-mcp-oauth';
-export const MCP_NAME_KEY = 'slicc-mcp-oauth:';
+export const MCP_CHANNEL = CALLBACK_CHANNEL;
+export const MCP_NAME_KEY = CALLBACK_NAME_KEY;
 export const SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000;
 
 export interface Popup {
@@ -19,12 +20,28 @@ export interface SignInWindow {
   open(url: string): Popup | null;
   base(marker: string, signal: AbortSignal): Promise<boolean>;
   hold(marker: string, signal: AbortSignal, based: boolean): Promise<boolean>;
+  remember?(state: string, name: string | null): void;
+  bind?(popup: Popup, state: string): void;
 }
 
 export interface McpLoginHost extends SignInWindow {
   channel(): Channel;
-  remember?(state: string, name: string | null): void;
   timeoutMs?: number;
+}
+
+export function bindSignIn(popup: Popup, state: string): void {
+  try {
+    (popup as Popup & { sessionStorage?: Storage }).sessionStorage?.setItem(
+      CALLBACK_WINDOW_KEY,
+      state
+    );
+  } catch {}
+}
+
+export function rememberSignIn(state: string, name: string | null): void {
+  const key = `${MCP_NAME_KEY}${state}`;
+  if (name === null) globalThis.localStorage?.removeItem(key);
+  else globalThis.localStorage?.setItem(key, name);
 }
 
 const browser: McpLoginHost = {
@@ -32,11 +49,7 @@ const browser: McpLoginHost = {
   base: (marker, signal) => askBase(marker, signal),
   hold: (marker, signal, based) => askHold(marker, signal, { based }),
   channel: () => new BroadcastChannel(MCP_CHANNEL) as unknown as Channel,
-  remember: (state, name) => {
-    const key = `${MCP_NAME_KEY}${state}`;
-    if (name === null) globalThis.localStorage?.removeItem(key);
-    else globalThis.localStorage?.setItem(key, name);
-  },
+  remember: rememberSignIn,
 };
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);

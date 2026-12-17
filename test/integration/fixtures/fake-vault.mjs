@@ -157,7 +157,13 @@ export function serveVault(port, values, version = 1, options = {}) {
           (Boolean(options.mcp) || (loopback(url) && loopback(new URL(entry.url)))))
     );
   };
-  const SIGN_INS = ['xai', 'kimi-coding', 'openai-codex', 'github-copilot'];
+  const SIGN_INS = options.signIns ?? [
+    'xai',
+    'kimi-coding',
+    'openai-codex',
+    'github-copilot',
+    'openrouter',
+  ];
   const stashed = new Map();
   const dead = new Set();
   const signIn = (message) => {

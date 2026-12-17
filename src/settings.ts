@@ -3,19 +3,15 @@ import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Credential, CredentialStore, ModelsStore, Provider } from '@earendil-works/pi-ai';
 import { createModels, type MutableModels } from '@earendil-works/pi-ai/models';
-import { amazonBedrockProvider } from '@earendil-works/pi-ai/providers/amazon-bedrock';
 import {
   ADOBE,
   ADOBE_PROXY,
   adobeConfig,
   adobeIdentity,
-  adobeProvider,
   adobeUsage,
   type Budget,
 } from './adobe.ts';
 import { abortableBedrock } from './bedrock.ts';
-import { codexProvider } from './codex.ts';
-import { copilotProvider } from './copilot.ts';
 import { type DeviceFlows, deviceFlows } from './device.ts';
 import { KEY_OVER_HTTP, LOCAL, LOCAL_BASE, listLocal, localBase, SMALL_CONTEXT } from './local.ts';
 import type { McpAccounts } from './mcp/index.ts';
@@ -26,16 +22,16 @@ import {
   ADDED_FIRST,
   DEFAULT_REGION,
   type FieldSpec,
-  KEY_PROVIDERS,
   LISTINGS,
   type Listing,
+  sliccProviders,
 } from './providers.ts';
 import { absent, keylessFetch } from './secrets/fetch.ts';
 import type { KeysMoved } from './secrets/legacy.ts';
 import type { VaultRecords } from './secrets/records.ts';
 import type { PlainStore } from './secrets/store.ts';
 import { strictProvider } from './secrets/strict.ts';
-import type { Vault } from './secrets/vault.ts';
+import { releaseAtLeast, type Vault } from './secrets/vault.ts';
 import type {
   AccountField,
   AccountState,
@@ -45,11 +41,17 @@ import type {
   ProviderOption,
   SettingsState,
 } from './services.ts';
-import { DEVICE_NEEDS_VAULT, DEVICE_SIGN_INS } from './sign-ins.ts';
+import {
+  DEVICE_NEEDS_VAULT,
+  DEVICE_SIGN_INS,
+  SIGN_IN_UNSUPPORTED,
+  SIGN_INS_FROM,
+} from './sign-ins.ts';
 import { createState } from './state.ts';
 import { XAI, xaiUsage } from './supergrok.ts';
 
 export { BEDROCK, PREFERRED_MODELS, preferredModel } from './preferred.ts';
+export { sliccProviders } from './providers.ts';
 
 export const DEFAULT_MODEL = { provider: BEDROCK, modelId: 'us.anthropic.claude-sonnet-5-5' };
 export const DEFAULT_REGIONS: Readonly<Record<string, string>> = { [BEDROCK]: DEFAULT_REGION };
@@ -101,16 +103,6 @@ const signIn = new Set([ADOBE]);
 const oauth = (providerId: string) => signIn.has(providerId) || DEVICE_SIGN_INS.has(providerId);
 const SIGN_IN_CORS_FREE = new Set(['xai']);
 const BUDGET_EVERY = 5 * 60 * 1000;
-
-export function sliccProviders(version?: string): Provider[] {
-  return [
-    amazonBedrockProvider() as Provider,
-    adobeProvider({ version }),
-    ...KEY_PROVIDERS.map((entry) => entry.make()),
-    codexProvider(),
-    copilotProvider(),
-  ];
-}
 
 export function withDefaultRegions(credentials: CredentialStore): CredentialStore {
   return {
@@ -488,6 +480,20 @@ function blockedBy(reach: Reach | undefined): (providerId: string) => boolean {
   return (providerId) => Boolean(LISTINGS.get(providerId)?.corsFree) && reach?.free() === false;
 }
 
+function signInRefusal(
+  provider: Provider,
+  vault: Pick<Vault, 'connected' | 'release'> | undefined,
+  blocked: boolean,
+  reach: Reach | undefined
+): Error | undefined {
+  if (!vault || absent(vault)) return new Error(DEVICE_NEEDS_VAULT);
+  const from = SIGN_INS_FROM[provider.id];
+  if (from && !releaseAtLeast(vault.release, from)) return new Error(SIGN_IN_UNSUPPORTED);
+  if (blocked || (SIGN_IN_CORS_FREE.has(provider.id) && reach?.free() === false))
+    return new Error(`${provider.name} sign-in needs the cors-free transport.`);
+  return undefined;
+}
+
 export async function createAgentSettings(
   models: MutableModels,
   sources: SettingsSources,
@@ -498,7 +504,7 @@ export async function createAgentSettings(
     mcp?: McpAccounts;
     moved?: KeysMoved;
     reach?: Reach;
-    vault?: Pick<Vault, 'connected' | 'grantProvider'>;
+    vault?: Pick<Vault, 'connected' | 'grantProvider' | 'release'>;
     flows?: DeviceFlows;
     grok?: UsageReader;
     now?: () => number;
@@ -514,9 +520,8 @@ export async function createAgentSettings(
     const provider = providers.find((candidate) => candidate.id === providerId);
     const name = LISTINGS.get(providerId)?.vaultName;
     if (!provider || !name) return Promise.resolve(null);
-    if (!vault || absent(vault)) return Promise.reject(new Error(DEVICE_NEEDS_VAULT));
-    if (blocked(providerId) || (SIGN_IN_CORS_FREE.has(providerId) && reach?.free() === false))
-      return Promise.reject(new Error(`${provider.name} sign-in needs the cors-free transport.`));
+    const refused = signInRefusal(provider, vault, blocked(providerId), reach);
+    if (refused) return Promise.reject(refused);
     return fields
       .add(providerId)
       .then(() => refresh(context))
