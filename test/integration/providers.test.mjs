@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { launch } from './chrome.mjs';
 
 const chrome = await launch();
@@ -471,7 +472,7 @@ test('OpenRouter and OpenCode requests are attributed to SLICC', async (t) => {
         placeholder: `fnox_proxy_${id}`,
         value: `sk-${id}-key-0001`,
       });
-      await settings.connect(id);
+      await settings.connect(id, undefined, undefined, { method: 'key' });
       await window.until(
         () => settings.accounts().find((entry) => entry.id === id)?.status === 'connected'
       );
@@ -493,4 +494,65 @@ test('OpenRouter and OpenCode requests are attributed to SLICC', async (t) => {
   assert.ok(sent('opencode.ai').length > 0);
   for (const entry of sent('opencode.ai'))
     assert.deepEqual(entry.attribution, { 'x-opencode-client': 'SLICC' });
+});
+
+test('Settings offers every provider pi-ai ships except Google Vertex AI, with Adobe and local, and a Gemini key from the vault answers a turn', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const seen = await page.evaluate(async (query) => {
+    const { owner, settings, agent, put, log } = await window.openRegistry(query);
+    await window.until(() => settings.providers().length > 0);
+    const offered = settings.providers();
+    const gemini = offered.find((option) => option.id === 'google');
+    await put({
+      kind: 'model',
+      name: gemini.vaultName,
+      provider: 'google',
+      placeholder: 'fnox_proxy_gemini',
+      value: 'gemini-key-0001',
+    });
+    await settings.connect('google');
+    await window.until(
+      () => settings.accounts().find((account) => account.id === 'google')?.status === 'connected'
+    );
+    const chosen = settings
+      .models()
+      .find((entry) => entry.id.startsWith('google/') && entry.default)?.id;
+    const reply = await window.reply(agent, chosen, 'Hello Gemini.');
+    const { upstream } = await log();
+    const result = {
+      ids: offered.map((option) => option.id),
+      gemini: JSON.parse(
+        JSON.stringify({
+          name: gemini.name,
+          auth: gemini.auth,
+          keyUrl: gemini.keyUrl,
+          vaultName: gemini.vaultName,
+          needs: gemini.needs,
+        })
+      ),
+      chosen,
+      reply,
+      sent: upstream
+        .filter((entry) => new URL(entry.url).host === 'generativelanguage.googleapis.com')
+        .map((entry) => entry.key),
+    };
+    await owner.release();
+    return result;
+  }, QUERY);
+  const shipped = builtinProviders()
+    .map((provider) => provider.id)
+    .filter((id) => id !== 'google-vertex');
+  assert.deepEqual([...seen.ids].sort(), [...shipped, 'adobe', 'local'].sort());
+  assert.deepEqual(seen.gemini, {
+    name: 'Google',
+    auth: 'api-key',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    vaultName: 'GEMINI_API_KEY',
+  });
+  assert.equal(seen.chosen, 'google/gemini-3.1-pro-preview');
+  assert.equal(seen.reply, 'From generativelanguage.googleapis.com.');
+  assert.ok(seen.sent.length > 0);
+  assert.ok(seen.sent.every((key) => key === 'gemini-key-0001'));
 });

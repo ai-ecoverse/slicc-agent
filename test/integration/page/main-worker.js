@@ -115,6 +115,20 @@ function signIn(request) {
   if (device.mode === 'approve') return reply(200, issue(provider));
   return reply(400, { error: 'authorization_pending' });
 }
+const OPENROUTER_KEYS = 'https://openrouter.ai/api/v1/auth/keys';
+function openrouterKeys(request) {
+  const text = new TextDecoder().decode(request.body ?? new Uint8Array());
+  const body = JSON.parse(text || '{}');
+  upstream.push({ url: request.url, method: request.method, exchange: body });
+  if (
+    body.code !== 'or-code-e2e' ||
+    body.code_challenge_method !== 'S256' ||
+    typeof body.code_verifier !== 'string'
+  )
+    return reply(403, { error: { message: 'Invalid code or code_verifier', code: 403 } });
+  device.issued += 1;
+  return reply(200, { key: `sk-or-v1-SECRET${device.issued}VALUE`, user_id: 'user-e2e' });
+}
 const GITHUB_HOSTS = new Set(['github.com', 'api.github.com']);
 const COPILOT_API = 'api.business.githubcopilot.com';
 function github(request) {
@@ -1004,6 +1018,28 @@ const completions = (request) => {
     })(),
   };
 };
+const GEMINI_HOST = 'generativelanguage.googleapis.com';
+const gemini = (request) => {
+  const key = request.headers.find(([name]) => name.toLowerCase() === 'x-goog-api-key')?.[1];
+  upstream.push({ url: request.url, key: key ?? null });
+  const chunk = {
+    candidates: [
+      {
+        content: { role: 'model', parts: [{ text: `From ${GEMINI_HOST}.` }] },
+        finishReason: 'STOP',
+        index: 0,
+      },
+    ],
+    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+  };
+  return {
+    status: 200,
+    headers: [['content-type', 'text/event-stream']],
+    body: (async function* () {
+      yield new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\r\n\r\n`);
+    })(),
+  };
+};
 const LOCAL_HOST = 'llm.test';
 const localModels = (request) => {
   const authorization =
@@ -1086,11 +1122,13 @@ const relay = {
       return { ...(await relay.fetch({ ...request, url })), url, redirected: true };
     }
     if (AUTH_HOSTS.has(new URL(request.url).host)) return signIn(request);
+    if (request.url === OPENROUTER_KEYS) return openrouterKeys(request);
     const { host, pathname } = new URL(request.url);
     if (GITHUB_HOSTS.has(host) || (host === COPILOT_API && !pathname.endsWith('/chat/completions')))
       return github(request);
     if (new URL(request.url).host === GROK_HOST) return billing(request);
     if (new URL(request.url).host === 'chatgpt.com') return codexTurn(request);
+    if (registry.length && new URL(request.url).host === GEMINI_HOST) return gemini(request);
     if (registry.length && new URL(request.url).pathname.endsWith('/chat/completions'))
       return completions(request);
     if (registry.length && new URL(request.url).host === LOCAL_HOST) return localModels(request);
@@ -1633,6 +1671,7 @@ if (!params.has('novault')) {
     ...(params.has('vault-mcp') ? { mcp: JSON.parse(params.get('vault-mcp')) } : {}),
     ...(params.has('vault-http') ? { httpModels: true } : {}),
     ...(params.has('vault-reserialize') ? { reserialize: true } : {}),
+    ...(params.has('vault-sign-ins') ? { signIns: JSON.parse(params.get('vault-sign-ins')) } : {}),
     ...(params.has('vault') ? {} : { httpMcp: true }),
   });
   self.fakeVault = fake;

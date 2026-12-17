@@ -12,6 +12,7 @@ import {
   SIGN_IN_REFUSED,
   SIGN_IN_UNFINISHED,
   SIGN_IN_UNKEPT,
+  SIGN_IN_UNSUPPORTED,
 } from './sign-ins.ts';
 
 export const ATTACH_MS = 60_000;
@@ -45,6 +46,8 @@ const cancelled = () => new DOMException('The sign-in was cancelled.', 'AbortErr
 
 export function keptError(error: unknown): Error {
   if (error instanceof VaultRefusal && error.code === 'EEXIST') return new Kept(NAME_TAKEN);
+  if (error instanceof VaultRefusal && error.code === 'ENOTSUP')
+    return new Kept(SIGN_IN_UNSUPPORTED);
   if (error instanceof VaultRefusal && error.code === 'EACCES' && /lock/i.test(error.message))
     return new Kept(SIGN_IN_LOCKED);
   return new Kept(SIGN_IN_UNKEPT);
@@ -88,6 +91,13 @@ function follow(signal: AbortSignal | undefined, controller: AbortController): (
 
 const DEVICE_CODE = 'device_code';
 
+export function promptOf(event: AuthEvent): DeviceSignIn | undefined {
+  if (event.type === DEVICE_CODE) return { url: event.verificationUri, code: event.userCode };
+  if (event.type !== 'auth_url') return undefined;
+  const state = URL.parse(event.url)?.searchParams.get('state');
+  return { url: event.url, ...(state ? { state } : {}) };
+}
+
 export function deviceFlows(
   grant: Grant,
   options: { attachMs?: number; now?: () => number } = {}
@@ -116,13 +126,14 @@ export function deviceFlows(
       const shown = Promise.withResolvers<DeviceSignIn>();
       const attached = Promise.withResolvers<void>();
       const notify = (event: AuthEvent) => {
-        if (event.type !== DEVICE_CODE) return;
-        if (!httpsUrl(event.verificationUri)) {
+        const prompt = promptOf(event);
+        if (prompt === undefined) return;
+        if (!httpsUrl(prompt.url)) {
           shown.reject(new Error(SIGN_IN_UNFINISHED));
           controller.abort(new Error(SIGN_IN_UNFINISHED));
           return;
         }
-        shown.resolve({ url: event.verificationUri, code: event.userCode });
+        shown.resolve(prompt);
       };
       const prompt = async (asked: AuthPrompt) => {
         if (asked.type === 'select' && asked.options.some((option) => option.id === DEVICE_CODE))

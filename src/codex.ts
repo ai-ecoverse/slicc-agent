@@ -11,8 +11,7 @@ export function codexKey(placeholder: string, account: string): string {
   return `${MARK}.${claims}.${placeholder}`;
 }
 
-export function codexProvider(): Provider {
-  const base = openaiCodexProvider() as Provider;
+export function codexProvider(base: Provider = openaiCodexProvider() as Provider): Provider {
   return {
     ...base,
     name: 'ChatGPT',

@@ -28,14 +28,18 @@ export const HTTP_KEYS_FROM = '1.28.2';
 
 const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
 
-export function keysOverHttp(release: string | undefined): boolean {
+export function releaseAtLeast(release: string | undefined, wanted: string): boolean {
   const given = RELEASE.exec(release ?? '')
     ?.slice(1)
     .map(Number);
-  const from = (RELEASE.exec(HTTP_KEYS_FROM) as RegExpExecArray).slice(1).map(Number);
+  const from = (RELEASE.exec(wanted) as RegExpExecArray).slice(1).map(Number);
   if (!given) return false;
   const at = given.findIndex((part, index) => part !== from[index]);
   return at < 0 || (given[at] as number) > (from[at] as number);
+}
+
+export function keysOverHttp(release: string | undefined): boolean {
+  return releaseAtLeast(release, HTTP_KEYS_FROM);
 }
 export const WAITING = 'waiting for the vault';
 

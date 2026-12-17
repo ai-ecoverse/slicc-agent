@@ -75,6 +75,7 @@ import {
   transportFetch,
   transportReach,
 } from './net.ts';
+import { MCP_CALLBACK, mcpRedirect } from './oauth/callback.ts';
 import { type PluginPlace, pluginPlaces } from './plugins/plugins.ts';
 import { createPreviews } from './previews/index.ts';
 import { sliccPrompt } from './prompt.ts';
@@ -237,13 +238,7 @@ export function seesImages(models: Pick<Models, 'getModel'>, ref: ModelRef | und
   return found ? found.input.includes('image') : true;
 }
 
-export const MCP_CALLBACK = 'oauth/mcp-callback';
-const PACKAGE_ROOT = 'opt/agent/node_modules/';
-
-export function mcpRedirect({ origin, href = origin }: AgentWorkerScope['location']): string {
-  const root = href.indexOf(PACKAGE_ROOT);
-  return new URL(MCP_CALLBACK, root < 0 ? origin : href.slice(0, root)).href;
-}
+export { MCP_CALLBACK, mcpRedirect };
 
 type Extended = { extensions: PiExtensions };
 

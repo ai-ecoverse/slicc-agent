@@ -1034,3 +1034,250 @@ test('Settings shows an xAI sign-in’s code and its page link while the account
   assert.deepEqual(seen.links, ['https://accounts.x.ai/device?user_code=CODE-0001']);
   assert.equal(seen.failure, null);
 });
+
+const OPENROUTER_QUERY = `${QUERY}&vault-release=1.33.0`;
+
+const openrouterPage = () => {
+  window.openrouterAnswer = async (started, answer) => {
+    await window.until(
+      () => started.popup.location.href.startsWith('https://openrouter.ai/'),
+      'the OpenRouter page'
+    );
+    const authorize = new URL(started.popup.location.href);
+    const state = authorize.searchParams.get('state');
+    const remembered = localStorage.getItem(`slicc-mcp-oauth:${state}`);
+    const callback = new BroadcastChannel('slicc-mcp-oauth');
+    callback.postMessage({ code: 'or-code-e2e', state: 'another sign-in' });
+    callback.postMessage({ ...answer, state });
+    const failure = await started.done;
+    callback.close();
+    return { authorize, state, remembered, failure };
+  };
+};
+
+test('an OpenRouter sign-in sends its window to OpenRouter with a PKCE challenge, exchanges the code its callback hands back, keeps the key in the vault and a turn uses it by placeholder', async (t) => {
+  const page = await opened(t);
+  await page.init(openrouterPage);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'an OpenRouter sign-in',
+    async (query) => {
+      const it = await window.openSignIns(query);
+      const offered = it.settings.providers().find((option) => option.id === 'openrouter');
+      const started = await it.signIn('openrouter');
+      const shown = await it.shown('openrouter');
+      const { authorize, state, remembered, failure } = await window.openrouterAnswer(started, {
+        code: 'or-code-e2e',
+      });
+      await window.until(() => it.account('openrouter')?.status === 'connected');
+      const after = it.account('openrouter');
+      const chosen = it.settings
+        .models()
+        .find((entry) => entry.id.startsWith('openrouter/') && entry.default);
+      const reply = await window.reply(it.agent, chosen.id, 'Hello OpenRouter.');
+      const { upstream } = await it.log();
+      const exchanges = upstream.filter(
+        (entry) => entry.url === 'https://openrouter.ai/api/v1/auth/keys'
+      );
+      const verifier = exchanges[0]?.exchange.code_verifier ?? '';
+      const digest = new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+      );
+      const challenge = btoa(String.fromCharCode(...digest))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      const records = await it.records();
+      const result = {
+        offered: { auth: offered.auth, keyUrl: Boolean(offered.keyUrl) },
+        opened: started.opened,
+        shown: {
+          status: shown.status,
+          auth: shown.auth,
+          secret: shown.secret,
+          signIn: shown.signIn,
+        },
+        href: authorize.href,
+        authorize: {
+          at: `${authorize.origin}${authorize.pathname}`,
+          params: [...authorize.searchParams.keys()].sort(),
+          callback: authorize.searchParams.get('callback_url'),
+          method: authorize.searchParams.get('code_challenge_method'),
+          label: authorize.searchParams.get('key_label'),
+        },
+        origin: location.origin,
+        state: /^[0-9a-f]{64}$/.test(state),
+        remembered,
+        forgotten: localStorage.getItem(`slicc-mcp-oauth:${state}`),
+        failure,
+        closed: started.popup.closed,
+        after: { status: after.status, identity: after.identity, signIn: after.signIn ?? null },
+        exchanges: exchanges.map(({ method, exchange }) => ({
+          method,
+          code: exchange.code,
+          challengeMethod: exchange.code_challenge_method,
+        })),
+        pkce: challenge === authorize.searchParams.get('code_challenge'),
+        reply,
+        sent: upstream
+          .filter((entry) => entry.url?.startsWith('https://openrouter.ai/api/v1/chat/'))
+          .at(-1)?.authorization,
+        sealed: records
+          .filter((entry) => entry.name.startsWith('OPENROUTER_API_KEY'))
+          .map(({ kind, name, provider, source }) =>
+            JSON.parse(JSON.stringify({ kind, name, provider, source }))
+          ),
+        leaks: await it.leaks(),
+      };
+      await it.owner.release();
+      return result;
+    },
+    OPENROUTER_QUERY
+  );
+  assert.deepEqual(seen.offered, { auth: 'oauth', keyUrl: true });
+  assert.equal(seen.opened, 1);
+  assert.deepEqual(seen.shown, {
+    status: 'signing-in',
+    auth: 'oauth',
+    secret: 'api-key',
+    signIn: { url: seen.href },
+  });
+  assert.deepEqual(seen.authorize, {
+    at: 'https://openrouter.ai/auth',
+    params: ['callback_url', 'code_challenge', 'code_challenge_method', 'key_label', 'state'],
+    callback: `${seen.origin}/oauth/mcp-callback`,
+    method: 'S256',
+    label: 'SLICC',
+  });
+  assert.equal(seen.state, true);
+  assert.equal(seen.remembered, 'OpenRouter');
+  assert.equal(seen.forgotten, null);
+  assert.equal(seen.failure, null);
+  assert.equal(seen.closed, true);
+  assert.deepEqual(seen.after, { status: 'connected', identity: 'API key', signIn: null });
+  assert.deepEqual(seen.exchanges, [
+    { method: 'POST', code: 'or-code-e2e', challengeMethod: 'S256' },
+  ]);
+  assert.equal(seen.pkce, true);
+  assert.equal(seen.reply, 'From openrouter.ai.');
+  assert.equal(seen.sent, 'Bearer sk-or-v1-SECRET1VALUE');
+  assert.deepEqual(seen.sealed, [
+    {
+      kind: 'model',
+      name: 'OPENROUTER_API_KEY',
+      provider: 'openrouter',
+      source: 'oauth:openrouter',
+    },
+  ]);
+  assert.deepEqual(seen.leaks, []);
+});
+
+test('an OpenRouter sign-in that OpenRouter answers with an error, or whose code the exchange refuses, reads "The sign-in was refused." and keeps nothing', async (t) => {
+  const page = await opened(t);
+  await page.init(openrouterPage);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'refused OpenRouter sign-ins',
+    async (query) => {
+      const it = await window.openSignIns(query);
+      const denied = await window.openrouterAnswer(await it.signIn('openrouter'), {
+        error: 'access_denied',
+        error_description: 'The user denied access',
+      });
+      const afterDenial = it.account('openrouter');
+      const bad = await window.openrouterAnswer(await it.signIn('openrouter'), {
+        code: 'or-code-stale',
+      });
+      const { upstream } = await it.log();
+      const result = {
+        denied: denied.failure,
+        afterDenial: { status: afterDenial.status, signIn: afterDenial.signIn ?? null },
+        bad: bad.failure,
+        status: it.account('openrouter').status,
+        exchanges: upstream
+          .filter((entry) => entry.url === 'https://openrouter.ai/api/v1/auth/keys')
+          .map((entry) => entry.exchange.code),
+        records: (await it.records()).map((entry) => entry.name),
+        leaks: await it.leaks(),
+      };
+      await it.owner.release();
+      return result;
+    },
+    OPENROUTER_QUERY
+  );
+  assert.deepEqual(seen.denied, { name: 'Error', message: 'The sign-in was refused.' });
+  assert.deepEqual(seen.afterDenial, { status: 'disconnected', signIn: null });
+  assert.deepEqual(seen.bad, { name: 'Error', message: 'The sign-in was refused.' });
+  assert.equal(seen.status, 'disconnected');
+  assert.deepEqual(seen.exchanges, ['or-code-stale']);
+  assert.deepEqual(seen.records, []);
+  assert.deepEqual(seen.leaks, []);
+});
+
+test('an OpenRouter sign-in with a vault older than its sign-in asks to update SLICC before its window reaches OpenRouter', async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'an OpenRouter sign-in with an older vault',
+    async (query) => {
+      const it = await window.openSignIns(query);
+      const started = await it.signIn('openrouter');
+      const failure = await started.done;
+      const { upstream } = await it.log();
+      const result = {
+        failure,
+        href: started.popup.location.href,
+        closed: started.popup.closed,
+        status: it.account('openrouter')?.status ?? null,
+        exchanges: upstream.filter((entry) => entry.url?.startsWith('https://openrouter.ai/')),
+        records: (await it.records()).map((entry) => entry.name),
+      };
+      await it.owner.release();
+      return result;
+    },
+    `${QUERY}&vault-release=1.32.5`
+  );
+  assert.deepEqual(seen.failure, {
+    name: 'Error',
+    message: 'This sign-in needs a newer SLICC vault: update SLICC.',
+  });
+  assert.match(seen.href, /^about:blank#slicc-sign-in-[0-9a-f-]{36}$/);
+  assert.equal(seen.closed, true);
+  assert.notEqual(seen.status, 'connected');
+  assert.deepEqual(seen.exchanges, []);
+  assert.deepEqual(seen.records, []);
+});
+
+test('an OpenRouter sign-in the vault has no sign-in for asks to update SLICC and keeps nothing', async (t) => {
+  const page = await opened(t);
+  await page.init(openrouterPage);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'an OpenRouter sign-in the vault refuses',
+    async (query) => {
+      const it = await window.openSignIns(query);
+      const { failure } = await window.openrouterAnswer(await it.signIn('openrouter'), {
+        code: 'or-code-e2e',
+      });
+      const result = {
+        failure,
+        status: it.account('openrouter').status,
+        records: (await it.records()).map((entry) => entry.name),
+        leaks: await it.leaks(),
+      };
+      await it.owner.release();
+      return result;
+    },
+    `${OPENROUTER_QUERY}&vault-sign-ins=${encodeURIComponent(JSON.stringify(['xai']))}`
+  );
+  assert.deepEqual(seen.failure, {
+    name: 'Error',
+    message: 'This sign-in needs a newer SLICC vault: update SLICC.',
+  });
+  assert.equal(seen.status, 'disconnected');
+  assert.deepEqual(seen.records, []);
+  assert.deepEqual(seen.leaks, []);
+});

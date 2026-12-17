@@ -69,8 +69,7 @@ export function copilotModels(credential: Credential | undefined): ReadonlySet<s
   return chunks.length ? new Set(chunks.join(',').split(',')) : undefined;
 }
 
-export function copilotProvider(): Provider {
-  const base = githubCopilotProvider() as Provider;
+export function copilotProvider(base: Provider = githubCopilotProvider() as Provider): Provider {
   return {
     ...base,
     filterModels: (models, credential) => {

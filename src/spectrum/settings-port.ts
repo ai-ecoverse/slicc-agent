@@ -26,7 +26,13 @@ import type { AgentAdapter } from './agent-port.ts';
 import { attempt } from './attempt.ts';
 import { Emitter } from './emitter.ts';
 import { askBase, askHold, markerUrl, refusal, unlessRefused } from './held.ts';
-import { mcpLogin, type Popup, type SignInWindow, untilAborted } from './mcp-login.ts';
+import {
+  mcpLogin,
+  type Popup,
+  rememberSignIn,
+  type SignInWindow,
+  untilAborted,
+} from './mcp-login.ts';
 
 export const SETTINGS_KEY = 'slicc-agent.settings';
 
@@ -58,6 +64,7 @@ const signInWindow: SignInWindow = {
   open: (url) => globalThis.open?.(url, 'slicc-sign-in', 'popup,width=520,height=720') ?? null,
   base: (marker, signal) => askBase(marker, signal),
   hold: (marker, signal, based) => askHold(marker, signal, { based }),
+  remember: rememberSignIn,
 };
 
 export function readable(error: unknown): Error {
@@ -292,6 +299,7 @@ export class SettingsAdapter extends Emitter<Events> implements SettingsPort {
     const controller = this.#begin(id);
     const { signal } = controller;
     let popup: Popup | null = null;
+    let state: string | undefined;
     try {
       const based = await this.#window.base(marker, signal);
       signal.throwIfAborted();
@@ -313,6 +321,10 @@ export class SettingsAdapter extends Emitter<Events> implements SettingsPort {
       if (!started || !httpsUrl(started.url)) throw new Error(UNFINISHED);
       await untilAborted(refused, signal);
       const code = typeof started.code === 'string' && started.code ? started.code : undefined;
+      if (typeof started.state === 'string' && started.state) {
+        state = started.state;
+        this.#window.remember?.(state, this.#named(id));
+      }
       this.#prompts.set(id, { url: started.url, ...(code ? { code } : {}) });
       this.emit('accounts', this.accounts());
       if (popup) popup.location.href = started.url;
@@ -321,9 +333,18 @@ export class SettingsAdapter extends Emitter<Events> implements SettingsPort {
       signal.throwIfAborted();
       throw readable(error);
     } finally {
+      if (state) this.#window.remember?.(state, null);
       popup?.close();
       this.#end(id, controller);
     }
+  }
+
+  #named(id: string): string {
+    return (
+      this.#state().accounts.find((account) => account.id === id)?.provider ??
+      this.providers().find((option) => option.id === id)?.name ??
+      id
+    );
   }
 
   async #signIn(id: string, login: Login): Promise<string | Sealed> {
