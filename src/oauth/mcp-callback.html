@@ -83,6 +83,16 @@
     const answer = {};
     for (const key of ['code', 'state', 'iss', 'error', 'error_description'])
       if (params.has(key)) answer[key] = params.get(key);
+    const bound = (() => {
+      try {
+        const kept = sessionStorage.getItem('slicc-sign-in-state');
+        sessionStorage.removeItem('slicc-sign-in-state');
+        return kept;
+      } catch {
+        return null;
+      }
+    })();
+    if (!answer.state && answer.error && bound) answer.state = bound;
     const main = document.querySelector('main');
     const show = (state, title, text, mark) => {
       main.dataset.state = state;

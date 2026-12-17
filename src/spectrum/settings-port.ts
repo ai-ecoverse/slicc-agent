@@ -27,6 +27,7 @@ import { attempt } from './attempt.ts';
 import { Emitter } from './emitter.ts';
 import { askBase, askHold, markerUrl, refusal, unlessRefused } from './held.ts';
 import {
+  bindSignIn,
   mcpLogin,
   type Popup,
   rememberSignIn,
@@ -65,6 +66,7 @@ const signInWindow: SignInWindow = {
   base: (marker, signal) => askBase(marker, signal),
   hold: (marker, signal, based) => askHold(marker, signal, { based }),
   remember: rememberSignIn,
+  bind: bindSignIn,
 };
 
 export function readable(error: unknown): Error {
@@ -327,6 +329,7 @@ export class SettingsAdapter extends Emitter<Events> implements SettingsPort {
       }
       this.#prompts.set(id, { url: started.url, ...(code ? { code } : {}) });
       this.emit('accounts', this.accounts());
+      if (popup && state) this.#window.bind?.(popup, state);
       if (popup) popup.location.href = started.url;
       await untilAborted(this.#settings.connect(id, null, given, context), signal);
     } catch (error) {

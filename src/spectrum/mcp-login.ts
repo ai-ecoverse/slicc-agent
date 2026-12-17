@@ -1,4 +1,4 @@
-import { CALLBACK_CHANNEL, CALLBACK_NAME_KEY } from '../oauth/callback.ts';
+import { CALLBACK_CHANNEL, CALLBACK_NAME_KEY, CALLBACK_WINDOW_KEY } from '../oauth/callback.ts';
 import type { McpSignIn, SignIn } from '../services.ts';
 import { askBase, askHold, markerUrl, refusal, unlessRefused } from './held.ts';
 
@@ -21,11 +21,21 @@ export interface SignInWindow {
   base(marker: string, signal: AbortSignal): Promise<boolean>;
   hold(marker: string, signal: AbortSignal, based: boolean): Promise<boolean>;
   remember?(state: string, name: string | null): void;
+  bind?(popup: Popup, state: string): void;
 }
 
 export interface McpLoginHost extends SignInWindow {
   channel(): Channel;
   timeoutMs?: number;
+}
+
+export function bindSignIn(popup: Popup, state: string): void {
+  try {
+    (popup as Popup & { sessionStorage?: Storage }).sessionStorage?.setItem(
+      CALLBACK_WINDOW_KEY,
+      state
+    );
+  } catch {}
 }
 
 export function rememberSignIn(state: string, name: string | null): void {

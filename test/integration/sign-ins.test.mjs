@@ -57,6 +57,7 @@ const helpers = () => {
       window.answerHold(data.marker, window.holding);
   };
   window.opens = [];
+  window.nativeOpen = window.open.bind(window);
   window.open = (url, name) => {
     const popup = {
       closed: false,
@@ -1173,27 +1174,118 @@ test('an OpenRouter sign-in sends its window to OpenRouter with a PKCE challenge
   assert.deepEqual(seen.leaks, []);
 });
 
-test('an OpenRouter sign-in that OpenRouter answers with an error, or whose code the exchange refuses, reads "The sign-in was refused." and keeps nothing', async (t) => {
+test('an OpenRouter denial, which carries no state, refuses the sign-in whose window it lands in, and a stateless error in another window hands nothing over', async (t) => {
+  const page = await opened(t);
+  await page.evaluate(async (query) => {
+    window.it = await window.openSignIns(query);
+  }, OPENROUTER_QUERY);
+  for (const name of ['bound', 'stray'])
+    await page.send('Runtime.evaluate', {
+      expression: `window.${name} = window.nativeOpen('about:blank', 'or-${name}'), null`,
+      userGesture: true,
+    });
+  const seen = await staged(page, 'an OpenRouter denial', async () => {
+    const { it, bound, stray } = window;
+    const fake = window.open;
+    window.open = (url, name) => {
+      window.open = fake;
+      let href = url;
+      const popup = {
+        closed: false,
+        get sessionStorage() {
+          return bound.sessionStorage;
+        },
+        location: {
+          get href() {
+            return href;
+          },
+          set href(value) {
+            href = value;
+            if (!value.startsWith('https://')) bound.location.href = value;
+          },
+        },
+        close() {
+          popup.closed = true;
+          bound.close();
+        },
+      };
+      window.opens.push({ url, name, popup });
+      return popup;
+    };
+    const started = await it.signIn('openrouter');
+    await window.until(
+      () => started.popup.location.href.startsWith('https://openrouter.ai/'),
+      'the OpenRouter page'
+    );
+    const state = new URL(started.popup.location.href).searchParams.get('state');
+    const shown = (win) => win.document?.querySelector('main')?.dataset.state;
+    const denial =
+      '/dist/oauth/mcp-callback.html?error=access_denied&error_description=The+user+denied+access';
+    stray.location.href = `${denial}#stay`;
+    await window.until(
+      () => shown(stray) && shown(stray) !== 'signing-in',
+      'the stray callback page'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const strayed = {
+      page: shown(stray),
+      title: stray.document.querySelector('h1').textContent,
+      status: it.account('openrouter').status,
+      remembered: localStorage.getItem(`slicc-mcp-oauth:${state}`),
+    };
+    stray.close();
+    bound.location.href = `${denial}#stay`;
+    const failure = await Promise.race([
+      started.done,
+      new Promise((resolve) => setTimeout(() => resolve('still signing in'), 10000)),
+    ]);
+    await window.until(
+      () => bound.closed || (shown(bound) && shown(bound) !== 'signing-in'),
+      'the bound callback page'
+    );
+    const result = {
+      bound: state === bound.sessionStorage?.getItem('slicc-sign-in-state') ? 'kept' : 'used',
+      strayed,
+      failure,
+      after: {
+        status: it.account('openrouter').status,
+        signIn: it.account('openrouter').signIn ?? null,
+      },
+      forgotten: localStorage.getItem(`slicc-mcp-oauth:${state}`),
+      records: (await it.records()).map((entry) => entry.name),
+      leaks: await it.leaks(),
+    };
+    await it.owner.release();
+    return result;
+  });
+  assert.deepEqual(seen.strayed, {
+    page: 'failed',
+    title: 'Nothing to sign in',
+    status: 'signing-in',
+    remembered: 'OpenRouter',
+  });
+  assert.deepEqual(seen.failure, { name: 'Error', message: 'The sign-in was refused.' });
+  assert.equal(seen.bound, 'used');
+  assert.deepEqual(seen.after, { status: 'disconnected', signIn: null });
+  assert.equal(seen.forgotten, null);
+  assert.deepEqual(seen.records, []);
+  assert.deepEqual(seen.leaks, []);
+});
+
+test('an OpenRouter sign-in whose code the exchange refuses reads "The sign-in was refused." and keeps nothing', async (t) => {
   const page = await opened(t);
   await page.init(openrouterPage);
   await page.goto('/');
   const seen = await staged(
     page,
-    'refused OpenRouter sign-ins',
+    'a refused OpenRouter exchange',
     async (query) => {
       const it = await window.openSignIns(query);
-      const denied = await window.openrouterAnswer(await it.signIn('openrouter'), {
-        error: 'access_denied',
-        error_description: 'The user denied access',
-      });
-      const afterDenial = it.account('openrouter');
       const bad = await window.openrouterAnswer(await it.signIn('openrouter'), {
         code: 'or-code-stale',
       });
       const { upstream } = await it.log();
       const result = {
-        denied: denied.failure,
-        afterDenial: { status: afterDenial.status, signIn: afterDenial.signIn ?? null },
         bad: bad.failure,
         status: it.account('openrouter').status,
         exchanges: upstream
@@ -1207,8 +1299,6 @@ test('an OpenRouter sign-in that OpenRouter answers with an error, or whose code
     },
     OPENROUTER_QUERY
   );
-  assert.deepEqual(seen.denied, { name: 'Error', message: 'The sign-in was refused.' });
-  assert.deepEqual(seen.afterDenial, { status: 'disconnected', signIn: null });
   assert.deepEqual(seen.bad, { name: 'Error', message: 'The sign-in was refused.' });
   assert.equal(seen.status, 'disconnected');
   assert.deepEqual(seen.exchanges, ['or-code-stale']);

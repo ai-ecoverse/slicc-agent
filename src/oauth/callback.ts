@@ -1,5 +1,6 @@
 export const CALLBACK_CHANNEL = 'slicc-mcp-oauth';
 export const CALLBACK_NAME_KEY = 'slicc-mcp-oauth:';
+export const CALLBACK_WINDOW_KEY = 'slicc-sign-in-state';
 export const MCP_CALLBACK = 'oauth/mcp-callback';
 const PACKAGE_ROOT = 'opt/agent/node_modules/';
 
