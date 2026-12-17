@@ -192,7 +192,7 @@ test("Chromium loads the published agent's page, spectrum and core entries from 
   t.diagnostic(`${tarball.filename}: ${files.length} files, ${tarball.size} bytes packed`);
 });
 
-const PEER_FILE = /node_modules\/@ai-ecoverse\/slicc-(kernel|spectrum)\//;
+const KERNEL_FILE = /node_modules\/@ai-ecoverse\/slicc-kernel\//;
 const CONSUMER = `import * as core from '@ai-ecoverse/slicc-agent';
 import * as page from '@ai-ecoverse/slicc-agent/page';
 import * as spectrum from '@ai-ecoverse/slicc-agent/spectrum';
@@ -229,7 +229,7 @@ export async function ownWorker(scope: core.WorkerScope) {
 }
 `;
 
-test('a TypeScript consumer with only the peers installed type-checks every public entry of the published agent and the README’s hand-offs between them (a /page connection into /spectrum’s createAgentModel, the core’s connection as /page’s, the core’s host as /agent-worker’s), without skipLibCheck, and its types are not any (errors inside the peers’ own declarations aside)', () => {
+test('a TypeScript consumer with only the peers installed type-checks every public entry of the published agent and the README’s hand-offs between them (a /page connection into /spectrum’s createAgentModel, the core’s connection as /page’s, the core’s host as /agent-worker’s), without skipLibCheck, and its types are not any (errors inside slicc-kernel’s own declarations aside, but not slicc-spectrum’s)', () => {
   const consumer = join(scratch, 'consumer');
   const scope = join(consumer, 'node_modules/@ai-ecoverse');
   mkdirSync(scope, { recursive: true });
@@ -260,7 +260,7 @@ test('a TypeScript consumer with only the peers installed type-checks every publ
     encoding: 'utf8',
   });
   const lines = `${checked.stdout}${checked.stderr}`.trim().split('\n');
-  const ours = lines.filter((line) => /error TS/.test(line) && !PEER_FILE.test(line));
+  const ours = lines.filter((line) => /error TS/.test(line) && !KERNEL_FILE.test(line));
   assert.deepEqual(ours, []);
-  assert.ok(checked.status === 0 || lines.some((line) => PEER_FILE.test(line)), lines.join('\n'));
+  assert.ok(checked.status === 0 || lines.some((line) => KERNEL_FILE.test(line)), lines.join('\n'));
 });
