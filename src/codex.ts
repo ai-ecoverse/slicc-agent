@@ -1,5 +1,6 @@
 import type { Provider } from '@earendil-works/pi-ai';
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex';
+import { headerList } from './net.ts';
 import { CODEX_ACCOUNT } from './sign-ins.ts';
 
 const CLAIM = 'https://api.openai.com/auth';
@@ -41,10 +42,14 @@ export function codexProvider(base: Provider = openaiCodexProvider() as Provider
 export function codexFetch(inner: typeof fetch): typeof fetch {
   return (input, init) => {
     const request = new Request(input, init);
+    const headers = headerList(request, input, init);
     const carried = CARRIED.exec(request.headers.get('authorization') ?? '');
-    if (!carried) return inner(request);
-    const headers = new Headers(request.headers);
-    headers.set('authorization', `Bearer ${carried[1]}`);
-    return inner(new Request(request, { headers }));
+    if (!carried) return inner(request, { headers });
+    const authorization = `Bearer ${carried[1]}`;
+    return inner(request, {
+      headers: headers.map(([name, value]) =>
+        name === 'authorization' ? [name, authorization] : [name, value]
+      ),
+    });
   };
 }
