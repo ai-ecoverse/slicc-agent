@@ -75,7 +75,7 @@ test('codemode finds QuickJS past a candidate path that a fallback host answers 
   assert.match(seen.results[0], /^Script completed\nWall time \d+\.\d seconds\nOutput:\n2$/);
 });
 
-test("a script's tool calls run as pi tool calls: each shows live to followers, and a long bash output comes back as its tail with the spill file", async (t) => {
+test("a script's tool calls run as pi tool calls: each shows live to followers, and a long bash output comes back as its start and end with the spill file", async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await staged(page, 'a script’s tool calls run', async () => {
@@ -112,6 +112,6 @@ test("a script's tool calls run as pi tool calls: each shows live to followers, 
   });
   assert.equal(seen.answer, 'Done.');
   assert.equal(seen.results.length, 1);
-  assert.match(seen.results[0], /Output:\nslow-done 0 true 1001 spilled$/);
+  assert.match(seen.results[0], /Output:\nslow-done 0 true 1 spilled$/);
   assert.ok(seen.live.includes('bash sleep 2; echo slow-done'), JSON.stringify(seen.live));
 });

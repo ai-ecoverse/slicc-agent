@@ -88,6 +88,8 @@ The page owns the one kernel and the worker attaches to it (pass `kernel: { conn
 
 **Images from command output.** A stdout line that is exactly `<img:/absolute/path>` makes `bash` attach that PNG, JPEG, GIF or WebP to its result, read with the agent's own permissions, at most 4 per command. [slicc-capture](https://github.com/ai-ecoverse/slicc-capture) and [slicc-open](https://github.com/ai-ecoverse/slicc-open) print such lines. Runs a guest started never honour them.
 
+**What the tools tell the model.** Long `bash` output keeps its start and its end (2,000 lines or 50 KB in all, a third from the start), with the dropped lines named and the full output saved to a file, and a progress bar keeps only its last frame. `edit` returns the changed lines, `write` what it wrote, and a `read` image comes with its path. Argument names other agents use (`file_path`, `old_string`, `cmd`, `timeoutSeconds`, …) work, and a call with wrong arguments also lists the arguments the tool takes. These changes follow [the Harness Leaderboard's trajectory findings](https://huggingface.co/blog/harness-hub/introducing-oppi-a-pi-plugin-optimized-for-the-har).
+
 ### The worker SLICC starts
 
 `@ai-ecoverse/slicc-agent/agent-worker` is the complete worker; `runAgentWorker(self, options)` lets you replace its parts. It routes cross-origin requests through the kernel's transport (a linked `slicc`, the extension or the page's fetch) and opens the credentials and the session.
