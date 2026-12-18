@@ -109,3 +109,52 @@ test('tool results tell the model more: argument aliases, loud missing arguments
   assert.deepEqual(read.kinds.slice(0, 2), ['text', 'image']);
   assert.match(read.text, /^\/tmp\/dot\.png \(image\/png, 70 bytes\)/);
 });
+
+test('a partial line shows live before the command ends, and a later frame replaces it in the result', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const steps = [
+    call('bash', {
+      command:
+        "printf 'Downloading...'; sleep 2; printf ' done\\n50%%'; sleep 2; printf '\\r100%%\\n'",
+    }),
+    { answer: 'Done.' },
+  ];
+  const seen = await staged(
+    page,
+    'a partial line shows live',
+    async (steps) => {
+      const { bootKernel } = await import('/kernel.js');
+      await import('/dist-test/page.js');
+      const kernel = await bootKernel();
+      const params = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
+      const owner = await startTracked({
+        worker: () => new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' }),
+        kernel: { connect: () => kernel.connect() },
+      });
+      const connection = await owner.connect();
+      const live = new Set();
+      const watching = setInterval(() => {
+        for (const slot of connection.transcript.value?.docs?.['pi.live']?.tools ?? [])
+          if (typeof slot.output === 'string') live.add(slot.output);
+      }, 20);
+      await connection.prompt('Download it.');
+      clearInterval(watching);
+      const result = connection.transcript.value.entries
+        .filter((entry) => entry.kind === 'pi.tool-result')
+        .map((entry) => entry.model[0].content.map((part) => part.text ?? '').join(''));
+      await owner.release();
+      return { live: [...live], result };
+    },
+    steps
+  );
+  assert.ok(
+    seen.live.some((text) => text === 'Downloading...'),
+    JSON.stringify(seen.live)
+  );
+  assert.ok(
+    seen.live.some((text) => text === 'Downloading... done\n50%'),
+    JSON.stringify(seen.live)
+  );
+  assert.deepEqual(seen.result, ['Downloading... done\n100%\n']);
+});

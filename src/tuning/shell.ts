@@ -1,5 +1,5 @@
 import type { Context } from '@earendil-works/chord/context';
-import { utf8ByteLength } from '@earendil-works/chord/output';
+import { OutputBuffer, utf8ByteLength } from '@earendil-works/chord/output';
 import { type ToolRegistration, type Wrap, wrapTool } from '@earendil-works/pi-durable';
 import type { ExecutionEnv, ShellExecOptions } from '@earendil-works/pi-durable/env';
 import { withExec } from '../kernel/with-exec.ts';
@@ -10,6 +10,7 @@ type Diagnostic = { severity: string; message: string; code?: string };
 type Limits = { maxBytes: number; maxLines: number };
 
 export const PENDING_MAX = 4096;
+export const QUIET_MS = 300;
 export const LIMITS: Limits = { maxBytes: 51200, maxLines: 2000 };
 const IMAGE_LINE = /^<img:.+>\r?$/;
 
@@ -19,31 +20,58 @@ export function frame(line: string): string {
   return '';
 }
 
+export type Piece = { done: string; live: string };
+
 export class Frames {
   #pending = '';
+  #shown = '';
 
-  push(text: string): string {
+  #after(line: string): string {
+    if (!this.#shown) return line;
+    return line.startsWith(this.#shown) ? line.slice(this.#shown.length) : `\r${line}`;
+  }
+
+  push(text: string): Piece {
     const joined = this.#pending + text;
     const end = joined.lastIndexOf('\n');
-    const done = end === -1 ? '' : joined.slice(0, end + 1);
+    const lines = end === -1 ? [] : joined.slice(0, end).split('\n').map(frame);
     let rest = end === -1 ? joined : joined.slice(end + 1);
     if (rest.includes('\r')) {
       const last = frame(rest);
       rest = rest.endsWith('\r') ? `${last}\r` : last;
     }
-    let out = done ? `${done.slice(0, -1).split('\n').map(frame).join('\n')}\n` : '';
+    let done = lines.length ? `${lines.join('\n')}\n` : '';
+    let live = '';
+    if (lines.length) {
+      const [first, ...others] = lines as [string, ...string[]];
+      live = `${[this.#after(first), ...others].join('\n')}\n`;
+      this.#shown = '';
+    }
     if (rest.length > PENDING_MAX) {
-      out += rest.replace(/\r$/, '');
+      const kept = rest.replace(/\r$/, '');
+      done += kept;
+      live += this.#after(kept);
+      this.#shown = '';
       rest = '';
     }
     this.#pending = rest;
-    return out;
+    return { done, live };
   }
 
-  end(): string {
-    const rest = frame(this.#pending);
+  flush(): string {
+    const line = frame(this.#pending);
+    if (!line || line === this.#shown) return '';
+    const live = this.#after(line);
+    this.#shown = line;
+    return live;
+  }
+
+  end(): Piece {
+    const done = frame(this.#pending);
+    const live = done ? this.#after(done) : '';
     this.#pending = '';
-    return rest;
+    this.#shown = '';
+    return { done, live };
   }
 }
 
@@ -167,29 +195,54 @@ function replaced(output: readonly Block[] | undefined, text: string): Block[] {
   });
 }
 
-function shaped(env: ExecutionEnv, head: Head): ExecutionEnv {
+type OnOutput = NonNullable<ShellExecOptions['onOutput']>;
+type Info = Parameters<OnOutput>[2];
+
+function shaped(env: ExecutionEnv, kept: (text: string) => void): ExecutionEnv {
   const exec: ExecutionEnv['exec'] = async (command, options, context) => {
     const streams = { stdout: new Frames(), stderr: new Frames() };
-    let last:
-      | { at: Context; info: Parameters<NonNullable<ShellExecOptions['onOutput']>>[2] }
-      | undefined;
-    const emit: NonNullable<ShellExecOptions['onOutput']> = (text, at, info) => {
-      if (!text) return;
-      head.push(text);
-      options?.onOutput?.(text, at, info);
+    const timers = new Map<Info['stream'], ReturnType<typeof setTimeout>>();
+    let last: { at: Context; info: Info } | undefined;
+    const live: OnOutput = (text, at, info) => {
+      if (text) options?.onOutput?.(text, at, info);
     };
-    const onOutput: NonNullable<ShellExecOptions['onOutput']> = (text, at, info) => {
+    const quiet = (at: Context, info: Info) => {
+      clearTimeout(timers.get(info.stream));
+      timers.set(
+        info.stream,
+        setTimeout(() => live(streams[info.stream].flush(), at, info), QUIET_MS)
+      );
+    };
+    const onOutput: OnOutput = (text, at, info) => {
       last = { at, info };
-      emit(streams[info.stream].push(text), at, info);
+      const piece = streams[info.stream].push(text);
+      kept(piece.done);
+      live(piece.live, at, info);
+      quiet(at, info);
     };
     try {
       return await env.exec(command, { ...options, onOutput }, context);
     } finally {
-      for (const stream of ['stdout', 'stderr'] as const)
-        emit(streams[stream].end(), last?.at ?? context, { ...last?.info, stream });
+      for (const timer of timers.values()) clearTimeout(timer);
+      for (const stream of ['stdout', 'stderr'] as const) {
+        const piece = streams[stream].end();
+        kept(piece.done);
+        live(piece.live, last?.at ?? context, { ...last?.info, stream });
+      }
     }
   };
   return withExec(env, exec);
+}
+
+function rewritten(result: Result, text: string): Result {
+  const structured = result.structuredOutput;
+  return {
+    ...result,
+    output: replaced(result.output as readonly Block[] | undefined, text),
+    ...(structured && typeof structured === 'object' && !Array.isArray(structured)
+      ? { structuredOutput: { ...structured, output: text } }
+      : {}),
+  } as Result;
 }
 
 function truncation(diagnostic: Diagnostic): boolean {
@@ -207,16 +260,30 @@ export function shellOutput(bash: ToolRegistration): Wrap {
         maxBytes: Math.floor(limits.maxBytes / 3),
         maxLines: Math.floor(limits.maxLines / 3),
       });
+      const canonical = new OutputBuffer({ ...limits, retain: 'tail' });
+      const kept = (text: string) => {
+        if (!text) return;
+        head.push(text);
+        canonical.push(text);
+      };
+      const retainedOutput = () => {
+        const snapshot = canonical.snapshot();
+        return { text: snapshot.text, truncated: snapshot.droppedBytes > 0 };
+      };
       const wrapped = Object.create(api, {
-        env: { value: shaped(api.env, head) },
+        env: { value: shaped(api.env, kept) },
         outputWindow: { value: undefined },
+        retainedOutput: { value: retainedOutput },
       });
       const result = await inner.execute(args, wrapped, context);
       if (result.kind !== undefined) return result;
-      const retained = api.retainedOutput();
-      if (!retained.truncated) return result;
-      const text = joined(head, textOf(result) ?? retained.text, retained.text, limits);
-      const structured = result.structuredOutput;
+      const retained = retainedOutput();
+      const raw = textOf(result) ?? retained.text;
+      if (!retained.truncated)
+        return result.output === undefined && api.retainedOutput().text !== raw
+          ? rewritten(result, raw)
+          : result;
+      const text = joined(head, raw, retained.text, limits);
       const diagnostics = ((result.diagnostics ?? []) as Diagnostic[]).filter(
         (diagnostic) => !truncation(diagnostic)
       );
@@ -225,19 +292,8 @@ export function shellOutput(bash: ToolRegistration): Wrap {
           ? `Output truncated to its start and end: lines ${text.first}–${text.last} of ${head.total} dropped\nsed -n '${text.first},${text.last}p' on the full output prints them.`
           : 'Output truncated to its start and end: part of it dropped';
       return {
-        ...result,
-        output: replaced(result.output as readonly Block[] | undefined, text.text),
-        diagnostics: [
-          ...diagnostics,
-          {
-            severity: 'warn',
-            code: 'truncated',
-            message,
-          },
-        ],
-        ...(structured && typeof structured === 'object' && !Array.isArray(structured)
-          ? { structuredOutput: { ...structured, output: text.text } }
-          : {}),
+        ...rewritten(result, text.text),
+        diagnostics: [...diagnostics, { severity: 'warn', code: 'truncated', message }],
       } as Result;
     },
   }));
