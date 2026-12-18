@@ -780,7 +780,7 @@ test('a ChatGPT sign-in seals the account id as a setting, and a turn sends the 
   assert.deepEqual(seen.leaks, []);
 });
 
-test('a GitHub Copilot sign-in exchanges in the worker, seals its plan as a setting, and a turn goes to that plan’s host without a User-Agent', async (t) => {
+test('a GitHub Copilot sign-in exchanges in the worker, seals its plan as a setting, and the exchange and the turn carry pi-ai’s Copilot User-Agent', async (t) => {
   const page = await opened(t);
   const seen = await staged(
     page,
@@ -826,7 +826,7 @@ test('a GitHub Copilot sign-in exchanges in the worker, seals its plan as a sett
         offeredModels: copilot().map((entry) => entry.id),
         reply,
         calls: github.map((entry) => `${entry.method ?? 'POST'} ${entry.url}`),
-        agents: github.filter((entry) => entry.names.includes('user-agent')).length,
+        agents: [...new Set(github.map((entry) => entry.agent))],
         authorization: turn?.authorization,
         settings: sealed?.settings,
         leaks: await it.leaks(),
@@ -855,7 +855,7 @@ test('a GitHub Copilot sign-in exchanges in the worker, seals its plan as a sett
   assert.ok(seen.calls.includes('GET https://api.github.com/copilot_internal/v2/token'));
   assert.ok(seen.calls.includes('GET https://api.business.githubcopilot.com/models'));
   assert.equal(seen.calls.at(-1), 'POST https://api.business.githubcopilot.com/chat/completions');
-  assert.equal(seen.agents, 0);
+  assert.deepEqual(seen.agents, ['GitHubCopilotChat/0.35.0']);
   assert.match(
     seen.authorization,
     /^Bearer tid=e2e;proxy-ep=proxy\.business\.githubcopilot\.com;sig=SECRET\d+VALUE$/

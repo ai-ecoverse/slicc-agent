@@ -137,6 +137,7 @@ function github(request) {
     url: request.url,
     method: request.method,
     names: request.headers.map(([name]) => name.toLowerCase()),
+    agent: request.headers.find(([name]) => name.toLowerCase() === 'user-agent')?.[1] ?? null,
   });
   if (url.pathname === '/login/device/code')
     return reply(200, {
@@ -996,6 +997,7 @@ const completions = (request) => {
     url: request.url,
     authorization,
     names: request.headers.map(([name]) => name.toLowerCase()),
+    agent: request.headers.find(([name]) => name.toLowerCase() === 'user-agent')?.[1] ?? null,
     attribution: Object.fromEntries(
       request.headers
         .map(([name, value]) => [name.toLowerCase(), value])
