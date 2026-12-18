@@ -553,16 +553,18 @@ export function watchCones(
   let stopped = false;
   let line = Promise.resolve();
   const ensure = () => {
-    line = line
-      .then(async () => {
-        if (stopped) return;
-        await host.harness.commit(async (tx) => {
-          for (const [id, cone] of Object.entries(host.agents.state().cones))
-            for (const watcher of watchers)
-              await watcher.watch(tx, cone.conversation as ConversationId, { cone: id });
-        }, context);
-      })
-      .catch(() => undefined);
+    line = line.then(async () => {
+      for (const [id, cone] of Object.entries(host.agents.state().cones))
+        for (const watcher of watchers) {
+          if (stopped) return;
+          await host.harness
+            .commit(
+              (tx) => watcher.watch(tx, cone.conversation as ConversationId, { cone: id }),
+              context
+            )
+            .catch(() => undefined);
+        }
+    });
   };
   const off = host.agents.onChange(ensure);
   ensure();

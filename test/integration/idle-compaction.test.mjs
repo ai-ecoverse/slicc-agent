@@ -116,3 +116,50 @@ test('idle compaction: a cone left idle past compaction.idleMinutes is compacted
   assert.equal(seen.label, 'compaction idle watch');
   assert.match(seen.summary, /Summary of the chat\./);
 });
+
+test('idle watches: a cone whose chat is cleared while another cone is watched gets its memory, compaction and dream watches again', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const seen = await staged(page, 'the cleared cone', async () => {
+    const { bootKernel } = await import('/kernel.js');
+    await import('/dist-test/page.js');
+    const kernel = await bootKernel();
+    const params = new URLSearchParams([['answer', 'Hello back.']]);
+    const owner = await startTracked({
+      worker: () => new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' }),
+      kernel: { connect: () => kernel.connect() },
+    });
+    const connection = await owner.connect();
+    const model = createAgentModel(connection, { storage: localStorage });
+    const off = model.monitor.on('snapshot', () => {});
+    const sources = [connection.monitor, heard(model.monitor, 'snapshot')];
+    const kinds = ['slicc.memory-idle', 'slicc.compact-idle', 'slicc.dream-idle'];
+    const watches = (agentId, old = new Set()) =>
+      (connection.monitor.value?.tasks ?? []).filter(
+        (row) => kinds.includes(row.kind) && row.agentId === agentId && !old.has(row.id)
+      );
+    const all = (agentId, old) => {
+      const rows = watches(agentId, old);
+      return kinds.every((kind) => rows.some((row) => row.kind === kind)) ? rows : undefined;
+    };
+    stage('a turn and a second cone');
+    await connection.prompt('Hello.');
+    const other = await connection.control.createCone('other', BACKGROUND_CONTEXT);
+    const first = await when(sources, () => all('cone'), 'the first cone watched');
+    await when(sources, () => all(other.id), 'the second cone watched');
+    stage('a new chat in the first cone');
+    await connection.control.newChat('cone', BACKGROUND_CONTEXT);
+    const old = new Set(first.map((row) => row.id));
+    const again = await when(sources, () => all('cone', old), 'the cleared cone watched again');
+    const others = all(other.id);
+    off();
+    await owner.release();
+    return {
+      again: again.map((row) => row.kind).sort(),
+      others: (others ?? []).map((row) => row.kind).sort(),
+    };
+  });
+  const kinds = ['slicc.compact-idle', 'slicc.dream-idle', 'slicc.memory-idle'];
+  assert.deepEqual(seen.again, kinds);
+  assert.deepEqual(seen.others, kinds);
+});
