@@ -28,7 +28,7 @@ export class Frames {
 
   #after(line: string): string {
     if (!this.#shown) return line;
-    return line.startsWith(this.#shown) ? line.slice(this.#shown.length) : `\r${line}`;
+    return line.startsWith(this.#shown) ? line.slice(this.#shown.length) : `\n${line}`;
   }
 
   push(text: string): Piece {
@@ -245,6 +245,16 @@ function rewritten(result: Result, text: string): Result {
   } as Result;
 }
 
+async function ran(run: () => Promise<Result>, context: Context): Promise<Result> {
+  try {
+    return await run();
+  } catch (error) {
+    if (context.abortSignal?.aborted) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    return { isError: true, diagnostics: [{ severity: 'error', code: 'tool_error', message }] };
+  }
+}
+
 function truncation(diagnostic: Diagnostic): boolean {
   return diagnostic.code === 'truncated';
 }
@@ -275,7 +285,7 @@ export function shellOutput(bash: ToolRegistration): Wrap {
         outputWindow: { value: undefined },
         retainedOutput: { value: retainedOutput },
       });
-      const result = await inner.execute(args, wrapped, context);
+      const result = await ran(() => inner.execute(args, wrapped, context), context);
       if (result.kind !== undefined) return result;
       const retained = retainedOutput();
       const raw = textOf(result) ?? retained.text;

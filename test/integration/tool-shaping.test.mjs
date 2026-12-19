@@ -110,13 +110,17 @@ test('tool results tell the model more: argument aliases, loud missing arguments
   assert.match(read.text, /^\/tmp\/dot\.png \(image\/png, 70 bytes\)/);
 });
 
-test('a partial line shows live before the command ends, and a later frame replaces it in the result', async (t) => {
+test('a partial line shows live before the command ends, a later frame gets its own live line, and the result and a timed-out meter keep the last frame', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const steps = [
     call('bash', {
       command:
-        "printf 'Downloading...'; sleep 2; printf ' done\\n50%%'; sleep 2; printf '\\r100%%\\n'",
+        "printf 'Downloading...'; sleep 2; printf ' done\\n50%%'; sleep 2; printf '\\r100%%'; sleep 2; printf '\\n'",
+    }),
+    call('bash', {
+      command: 'for i in 1 2; do printf "\\r$i/3"; sleep 1; done; sleep 100',
+      timeout: 2.5,
     }),
     { answer: 'Done.' },
   ];
@@ -156,5 +160,13 @@ test('a partial line shows live before the command ends, and a later frame repla
     seen.live.some((text) => text === 'Downloading... done\n50%'),
     JSON.stringify(seen.live)
   );
-  assert.deepEqual(seen.result, ['Downloading... done\n100%\n']);
+  assert.ok(
+    seen.live.some((text) => text === 'Downloading... done\n50%\n100%'),
+    JSON.stringify(seen.live)
+  );
+  assert.equal(seen.result[0], 'Downloading... done\n100%\n');
+  assert.match(
+    seen.result[1],
+    /^2\/3<harness>\n\[error\] Command timed out after 2\.5 seconds\n<\/harness>$/
+  );
 });
