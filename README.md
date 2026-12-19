@@ -269,6 +269,6 @@ Each pi durable upgrade that changes the session database is one-way: an older a
 |---|---|---|---|
 | 7.x, 8.x | 1.4 – 1.6 | 2 | not past 6.19.13 |
 | 9.x | 1.8 | 3 | not past 9.0 |
-| 10.x | 1.9 | 3, `profile` 1 | bios won't start 9.x on it |
+| 10.x | 1.9 – 1.10 | 3, `profile` 1 | bios won't start 9.x on it |
 
 `profile` or `durableSchema` rise only in a major release whose notes say so.
