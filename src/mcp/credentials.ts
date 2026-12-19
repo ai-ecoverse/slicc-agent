@@ -33,8 +33,7 @@ export function heldRecords(server: string, config: McpServerConfig, records: Mc
 }
 
 export type Resolved =
-  | { ok: true; headers: Record<string, string> }
-  | { ok: false; missing: string[] };
+  { ok: true; headers: Record<string, string> } | { ok: false; missing: string[] };
 
 export function resolveHeaders(
   server: string,

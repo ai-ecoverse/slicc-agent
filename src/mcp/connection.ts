@@ -20,12 +20,7 @@ import { DEFAULT_TIMEOUT_SECONDS, type McpServerEntry, usesOAuth } from './confi
 import { secretNames } from './credentials.ts';
 
 export type ServerState =
-  | 'connecting'
-  | 'connected'
-  | 'needs-auth'
-  | 'needs-secret'
-  | 'failed'
-  | 'closed';
+  'connecting' | 'connected' | 'needs-auth' | 'needs-secret' | 'failed' | 'closed';
 
 export type TransportFactory = (
   entry: McpServerEntry

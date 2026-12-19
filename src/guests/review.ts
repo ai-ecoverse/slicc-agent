@@ -28,12 +28,7 @@ import { GUEST_REQUEST } from './guard.ts';
 import { type GuestGate, GuestsDoc, liveSeat, seatIn } from './seats.ts';
 
 export type ReviewState =
-  | 'queued'
-  | 'pending'
-  | 'approved'
-  | 'rejected'
-  | 'unanswered'
-  | 'withdrawn';
+  'queued' | 'pending' | 'approved' | 'rejected' | 'unanswered' | 'withdrawn';
 
 export type Review = {
   id: string;
@@ -83,10 +78,7 @@ export interface ReviewHost {
 
 type Input = { review: string };
 type Phase =
-  | { phase: 'turn'; after?: number }
-  | { phase: 'ask' }
-  | { phase: 'decide' }
-  | { phase: 'deliver' };
+  { phase: 'turn'; after?: number } | { phase: 'ask' } | { phase: 'decide' } | { phase: 'deliver' };
 type Runtime = TaskRuntime<Input, Phase, null, object>;
 type Next = NextTaskState<Phase, null>;
 

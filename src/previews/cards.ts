@@ -34,14 +34,7 @@ import {
 } from './providers.ts';
 
 export type PreviewKind =
-  | 'page'
-  | 'article'
-  | 'video'
-  | 'post'
-  | 'image'
-  | 'file'
-  | 'package'
-  | 'repository';
+  'page' | 'article' | 'video' | 'post' | 'image' | 'file' | 'package' | 'repository';
 
 export interface LinkPreview {
   url: string;

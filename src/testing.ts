@@ -8,14 +8,7 @@ export type { Hello, PortEndpoint } from './wire.ts';
 export type RawMessage = { readonly kind: string; readonly [field: string]: unknown };
 
 export type RawService =
-  | 'control'
-  | 'transcript'
-  | 'settings'
-  | 'remote'
-  | 'pages'
-  | 'guest'
-  | 'inventory'
-  | 'sudo';
+  'control' | 'transcript' | 'settings' | 'remote' | 'pages' | 'guest' | 'inventory' | 'sudo';
 
 export type RawAnswer = { value: unknown } | { error: { code: string; message: string } };
 
@@ -74,8 +67,7 @@ const contractOf = (service: RawService, version?: number) => {
 };
 
 type WireError =
-  | { kind: 'chord'; error: unknown }
-  | { kind: 'plugin'; code: string; message: string };
+  { kind: 'chord'; error: unknown } | { kind: 'plugin'; code: string; message: string };
 
 const errorOf = (wire: WireError): { code: string; message: string } => {
   const raw = (wire.kind === 'chord' ? wire.error : wire) as { code?: unknown; message?: unknown };

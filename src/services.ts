@@ -277,8 +277,7 @@ export interface AgentsSummary {
 }
 
 export type LickResolved =
-  | { done: true; text: string; error: null }
-  | { done: false; text: null; error: string };
+  { done: true; text: string; error: null } | { done: false; text: null; error: string };
 
 export interface WebhookRequest {
   id: string | null;

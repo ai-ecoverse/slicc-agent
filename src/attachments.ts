@@ -22,8 +22,7 @@ export interface ShownAttachment {
 }
 
 export type Part =
-  | { type: 'text'; text: string }
-  | { type: 'image'; data: string; mimeType: string };
+  { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 
 export interface Saver {
   sees: boolean;
