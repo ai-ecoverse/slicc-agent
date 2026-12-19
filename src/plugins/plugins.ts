@@ -55,8 +55,7 @@ export interface FoundPlugins {
 }
 
 export type Located =
-  | { outside: true; real: string }
-  | { outside: false; real: string; kind: FileKind };
+  { outside: true; real: string } | { outside: false; real: string; kind: FileKind };
 
 export function pluginsOf(home: string): string {
   return `${home}/.agents/plugins`;

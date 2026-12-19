@@ -54,8 +54,7 @@ export * from './present.ts';
 export * from './record.ts';
 
 export type ApprovalDecided =
-  | { done: true; state: ApprovalState; error: null }
-  | { done: false; state: null; error: string };
+  { done: true; state: ApprovalState; error: null } | { done: false; state: null; error: string };
 
 export type Decider = DecidedBy | { by: DecidedBy; device?: string };
 

@@ -721,7 +721,15 @@ test('the Network panel invites a guest through the agent adapter, shows the lin
   await page.until(() =>
     Boolean(globalThis.ui.find('li[data-seat="seat-1"][data-connected="true"]'))
   );
-  const row = await page.evaluate(() => globalThis.ui.find('li[data-seat="seat-1"]').innerText);
+  const row = await page.evaluate(() => {
+    const seat = globalThis.ui.find('li[data-seat="seat-1"]');
+    const walk = document.createTreeWalker(seat, NodeFilter.SHOW_TEXT);
+    const shown = [];
+    while (walk.nextNode())
+      if (walk.currentNode.parentElement.checkVisibility({ visibilityProperty: true }))
+        shown.push(walk.currentNode.data);
+    return shown.join(' ').replace(/\s+/g, ' ');
+  });
   assert.match(row, /Anna/);
   assert.match(row, /sliccy/);
   assert.match(row, /Expires in 7 days/);

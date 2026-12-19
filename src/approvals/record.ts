@@ -9,12 +9,7 @@ import { stoppable } from './stoppable.ts';
 export { fits, JUDGE_ALLOW, personal, REASONS, stoppable };
 
 export type ApprovalKind =
-  | 'guest-message'
-  | 'guest-tool'
-  | 'owner-tool'
-  | 'sudo'
-  | 'capture'
-  | 'extension';
+  'guest-message' | 'guest-tool' | 'owner-tool' | 'sudo' | 'capture' | 'extension';
 
 export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'unanswered' | 'withdrawn';
 

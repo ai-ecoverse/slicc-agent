@@ -34,8 +34,7 @@ export type ApprovalPolicyChange = {
 };
 
 export type ApprovalPolicySet =
-  | { policy: ApprovalPolicy; error: null }
-  | { policy: null; error: string };
+  { policy: ApprovalPolicy; error: null } | { policy: null; error: string };
 
 export const DEFAULT_APPROVAL_POLICY: ApprovalPolicy = {
   guests: DEFAULT_GUEST_POLICY,

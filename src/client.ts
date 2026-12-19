@@ -145,9 +145,7 @@ export const READY_MS = 60_000;
 const REFUSALS = new Set(['contract_mismatch', 'unavailable']);
 
 type Binding =
-  | { kind: 'live' }
-  | { kind: 'refused'; error: ChordError }
-  | { kind: 'failed'; error: unknown };
+  { kind: 'live' } | { kind: 'refused'; error: ChordError } | { kind: 'failed'; error: unknown };
 
 function settled(state: RefState): Binding | undefined {
   if (state.kind === 'live') return { kind: 'live' };

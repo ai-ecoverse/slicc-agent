@@ -805,8 +805,7 @@ type Prepared = {
 };
 
 type Classified =
-  | { answers: Answers; cost: number | null }
-  | { error: string; cost?: number | null };
+  { answers: Answers; cost: number | null } | { error: string; cost?: number | null };
 
 const sum = (...costs: (number | null | undefined)[]) =>
   costs.every((cost) => cost == null) ? null : costs.reduce<number>((a, b) => a + (b ?? 0), 0);
