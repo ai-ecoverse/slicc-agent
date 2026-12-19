@@ -16,3 +16,8 @@ export interface Clock {
   now(): number;
   setTimer(callback: () => void, delayMs: number): () => void;
 }
+
+export const systemTimer: Clock['setTimer'] = (callback, delayMs) => {
+  const timer = setTimeout(callback, delayMs);
+  return () => clearTimeout(timer);
+};

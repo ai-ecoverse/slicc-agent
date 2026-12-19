@@ -115,6 +115,10 @@ test('a bash card shows no harness block, its exit as a badge and its failed pro
   assert.deepEqual(signalled.exit, { code: 143, signal: 'SIGTERM' });
   assert.equal(signalled.notes, undefined);
   assert.doesNotMatch(listing.output, /<\/?harness>/);
+  assert.match(
+    listing.output,
+    /\n\[… lines \d+–\d+ of 2400 omitted \([\d.]+KB\); sed -n '\d+,\d+p' \S+ prints them …\]\n/
+  );
   assert.ok(
     listing.notes.some((note) => note.severity === 'info' && /^Full output in /.test(note.text))
   );
@@ -125,7 +129,7 @@ test('a bash card shows no harness block, its exit as a badge and its failed pro
   );
   assert.match(
     seen.notes[0].text,
-    /^Warning: Output truncated: lines [\d,]+–[\d,]+ of [\d,]+ dropped from the middle$/
+    /^Warning: Output truncated: lines [\d,]+–[\d,]+ of 2,400 \([\d.]+KB\) omitted from the middle$/
   );
   assert.equal(seen.notes[1].text, `Note: ${listing.notes[1].text}`);
   assert.deepEqual(seen.exits, [

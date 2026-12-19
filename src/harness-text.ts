@@ -6,6 +6,8 @@ export interface Diagnostic {
 type Part = { type: string; text?: string };
 
 const LINE = /^\[(error|warn|info)\] (.*)$/;
+export const OMITTED =
+  /^\[… (?:lines (\d+)–(\d+) of (\d+) omitted \((\d+(?:\.\d)?[KM]?B)\)|(\d+(?:\.\d)?[KM]?B) omitted); .* …\]$/m;
 
 export function rendered(diagnostics: readonly Diagnostic[]): string {
   return `<harness>\n${diagnostics.map((item) => `[${item.severity}] ${item.message}`).join('\n')}\n</harness>`;
