@@ -4,6 +4,7 @@ import { type ToolRegistration, type Wrap, wrapTool } from '@earendil-works/pi-d
 import type { ExecutionEnv, ShellExecOptions } from '@earendil-works/pi-durable/env';
 
 import { gatedRun } from '../guests/guard.ts';
+import { OMITTED } from '../harness-text.ts';
 import { withExec } from '../kernel/with-exec.ts';
 import { fitted, MAX_BASE64, MAX_WIDTH, mimeOf, type Shrink } from './fit.ts';
 
@@ -128,6 +129,15 @@ export async function shown(
   };
 }
 
+export function started({ text, truncated }: { text: string; truncated: boolean }): string {
+  if (!truncated) return text;
+  const rows = text.split('\n');
+  const note = rows.findIndex((row) => OMITTED.test(row));
+  if (note === -1) return text;
+  const head = rows.slice(0, note).filter((row) => !MARKER.test(row));
+  return [...head, ...rows.slice(note)].join('\n');
+}
+
 export function placed(
   text: string,
   markers: Pick<Markers, 'count' | 'first' | 'recent'>,
@@ -175,8 +185,14 @@ function lineOf(all: readonly Shown[], gated: boolean) {
 
 type Shadow = { buffer: OutputBuffer; limits: OutputLimits };
 
-function bounded(text: string, shadow: Shadow | undefined) {
-  if (!shadow) return { text, diagnostics: [] };
+const ENDS = {
+  severity: 'warn' as const,
+  code: 'truncated',
+  message: 'Output truncated to its start and end',
+};
+
+function bounded(text: string, shadow: Shadow | undefined, truncated: boolean) {
+  if (!shadow) return { text, diagnostics: truncated ? [ENDS] : [] };
   shadow.buffer.end();
   const before = shadow.buffer.snapshot();
   const slice = boundOutput(text, shadow.limits);
@@ -219,9 +235,11 @@ export function imageMarkers(bash: ToolRegistration, fit: Shrink): Wrap {
       if (!markers.count) return result;
       const gated = await gatedRun(api, context);
       const all = gated ? [] : await images(api, markers.first, fit, context);
+      const retained = api.retainedOutput();
       const { text, diagnostics } = bounded(
-        placed(api.retainedOutput().text, markers, lineOf(all, gated)),
-        shadow
+        placed(started(retained), markers, lineOf(all, gated)),
+        shadow,
+        retained.truncated
       );
       const structured = result.structuredOutput;
       return {

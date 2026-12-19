@@ -29,7 +29,7 @@ import {
   REVIEWED_KIND,
   TAINTED_KIND,
 } from '../guests/attribution.ts';
-import { type Diagnostic, framing } from '../harness-text.ts';
+import { type Diagnostic, framing, OMITTED } from '../harness-text.ts';
 import { intentOf, withoutIntent } from '../intent/said.ts';
 import type { Ran } from '../kernel/trace.ts';
 import { type Lick, parseLick } from '../licks/lick.ts';
@@ -456,7 +456,14 @@ const count = (value: string | undefined): string => Number(value).toLocaleStrin
 
 const ends: Record<string, string> = { end: ' from the start', beginning: ' from the end' };
 
-const phrasings: [RegExp, (match: RegExpExecArray) => string][] = [
+function middle(output: string): string {
+  const omitted = OMITTED.exec(output);
+  if (!omitted) return 'part of it';
+  if (!omitted[1]) return omitted[5] as string;
+  return `lines ${count(omitted[1])}–${count(omitted[2])} of ${count(omitted[3])} (${omitted[4]})`;
+}
+
+const phrasings: [RegExp, (match: RegExpExecArray, output: string) => string][] = [
   [/^Command timed out after (.+)$/, (match) => `Timed out after ${match[1]}`],
   [/^Command aborted$/, () => 'Aborted'],
   [/^Full output: (.+)$/, (match) => `Full output in ${match[1]}`],
@@ -466,11 +473,8 @@ const phrasings: [RegExp, (match: RegExpExecArray) => string][] = [
       `Output truncated: ${count(match[2])} lines and ${count(match[3])} bytes dropped${ends[match[1] ?? ''] ?? ''}`,
   ],
   [
-    /^Output truncated to its start and end: (?:lines (\d+)–(\d+) of (\d+)|part of it) dropped$/,
-    (match) =>
-      match[1]
-        ? `Output truncated: lines ${count(match[1])}–${count(match[2])} of ${count(match[3])} dropped from the middle`
-        : 'Output truncated: part of it dropped from the middle',
+    /^Output truncated to its start and end$/,
+    (_match, output) => `Output truncated: ${middle(output)} omitted from the middle`,
   ],
 ];
 
@@ -487,17 +491,20 @@ function exitedWith(diagnostic: Diagnostic): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
-function phrased(message: string): string {
+function phrased(message: string, output: string): string {
   const line = headline(message);
   for (const [pattern, phrase] of phrasings) {
     const match = pattern.exec(line);
-    if (match) return phrase(match);
+    if (match) return phrase(match, output);
   }
   return line;
 }
 
-function note(diagnostic: Diagnostic): Note {
-  return { severity: diagnostic.severity as Note['severity'], text: phrased(diagnostic.message) };
+function note(diagnostic: Diagnostic, output: string): Note {
+  return {
+    severity: diagnostic.severity as Note['severity'],
+    text: phrased(diagnostic.message, output),
+  };
 }
 
 type Said = { trusted: boolean; intent: boolean };
@@ -536,10 +543,11 @@ function settle(
   const call = calls.get(result.toolCallId ?? '') as Card | undefined;
   if (!call) return;
   const split = framing(result.content, data);
-  call.output = textOf(split.content);
+  const output = textOf(split.content);
+  call.output = output;
   const code = split.diagnostics.map(exitedWith).find((item) => item !== undefined);
   const notes = split.diagnostics.filter((item) => exitedWith(item) === undefined);
-  if (notes.length) call.notes = ranked(notes.map(note));
+  if (notes.length) call.notes = ranked(notes.map((item) => note(item, output)));
   const bash = call.name === 'bash';
   const ran = bash ? ranOf(result.details) : undefined;
   if (ran) traced(call, ran, said?.get(call.id));

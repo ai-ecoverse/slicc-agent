@@ -1,3 +1,4 @@
+import { toolResults } from '@ai-ecoverse/pi-durable-extras/tool-results';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Provider } from '@earendil-works/pi-ai';
@@ -27,6 +28,7 @@ import {
 } from './approvals/index.ts';
 import { STAGED_DIR, stagedDir } from './attachments.ts';
 import { attachChanges, CHANGES_MS } from './changes/index.ts';
+import { systemTimer } from './clock.ts';
 import {
   codemodeExtension,
   codemodeTool,
@@ -126,7 +128,6 @@ import {
 import { titlesExtension } from './titles/extension.ts';
 import { intentsOn, labeler, settingsText, titler } from './titles/generate.ts';
 import { attachLabels } from './titles/labels.ts';
-import { toolTuning } from './tuning/index.ts';
 import { type KernelPorts, kernelPorts, serveConnections, type WorkerScope } from './worker.ts';
 
 export interface AgentWorkerScope extends WorkerScope {
@@ -387,7 +388,9 @@ export function baseRegistry(facts: Awaited<ReturnType<typeof factsOf>>) {
     (tool) => tool.name === 'read'
   ) as ToolRegistration;
   registry.install(imageReads(read));
-  registry.install(toolTuning(CodingTools.tools as readonly ToolRegistration[]));
+  registry.install(
+    toolResults(CodingTools.tools as readonly ToolRegistration[], { setTimer: systemTimer })
+  );
   return registry;
 }
 

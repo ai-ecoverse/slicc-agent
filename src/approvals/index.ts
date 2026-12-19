@@ -2,7 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { WatchHandle } from '@earendil-works/chord/watch';
 import type { Conversation, ConversationView, Harness } from '@earendil-works/pi-durable';
-import type { Clock } from '../clock.ts';
+import { type Clock, systemTimer } from '../clock.ts';
 import { type Exact, retryWhenReady, scrubHold } from '../secrets/scrub.ts';
 import { createState, type State } from '../state.ts';
 import {
@@ -504,11 +504,6 @@ function settledIn(state: State<Approval[]>, id: string, using: Context): Promis
     off = state.subscribe((items) => check(items));
   });
 }
-
-const systemTimer: Clock['setTimer'] = (callback, delayMs) => {
-  const timer = setTimeout(callback, delayMs);
-  return () => clearTimeout(timer);
-};
 
 function legacyCuts(doc: ApprovalsState): void {
   if (doc.evidence === EVIDENCE) return;

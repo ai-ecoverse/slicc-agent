@@ -128,9 +128,12 @@ test('a bash line <img:/path> shows the image on the tool card and to the model,
   assert.match(many.text, /\n3000\n\/tmp\/dot\.png \(image\/png, 70 bytes\)\n/);
   assert.match(
     many.text,
-    /\n1 more image line was not shown: a command shows at most 4 images\.\n<harness>\n\[info\] Full output: [^\n]+\n\[warn\] Output truncated to its start and end: lines 667–1672 of 3005 dropped\nsed -n '667,1672p' on the full output prints them\.\n<\/harness>$/
+    /\n1 more image line was not shown: a command shows at most 4 images\.\n<harness>\n\[info\] Full output: [^\n]+\n\[warn\] Output truncated to its start and end\n<\/harness>$/
   );
-  assert.match(many.text, /^1\n2\n[\s\S]*\n661\n\[… lines 667–1672 omitted …\]\n1668\n/);
+  assert.match(
+    many.text,
+    /^1\n2\n[\s\S]*\n661\n\[… lines 667–1672 of 3005 omitted \(4\.6KB\); sed -n '667,1672p' \S+ prints them …\]\n1668\n/
+  );
   assert.doesNotMatch(many.text, /<img:/);
   assert.equal(seen.cards[3].image, `data:image/png;base64,${DOT}`);
   assert.ok(seen.cards[3].notes.includes('warn'));

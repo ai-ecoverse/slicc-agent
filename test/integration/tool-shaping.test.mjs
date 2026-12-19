@@ -9,7 +9,7 @@ const DOT =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const call = (name, args) => ({ tool: { name, args } });
 
-test('tool results tell the model more: argument aliases, loud missing arguments, collapsed progress bars, the start and end of long output, edit diffs, write sizes and named images', async (t) => {
+test('tool results tell the model more: argument aliases, milliseconds as seconds, loud missing arguments, collapsed progress bars, the start and end of long output, edit diffs, write sizes and named images', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const steps = [
@@ -20,6 +20,7 @@ test('tool results tell the model more: argument aliases, loud missing arguments
     call('write', { file_path: '/tmp/notes.txt', contents: 'one\ntwo\nthree\n' }),
     call('edit', { path: '/tmp/notes.txt', old_string: 'two', new_string: 'TWO' }),
     call('read', { path: '/tmp/dot.png' }),
+    call('bash', { script: 'echo started; sleep 5', timeoutMs: 1000 }),
     { answer: 'Done.' },
   ];
   const seen = await staged(
@@ -81,25 +82,25 @@ test('tool results tell the model more: argument aliases, loud missing arguments
     steps,
     DOT
   );
-  const [aliased, typo, progress, long, write, edit, read] = seen.results;
+  const [aliased, typo, progress, long, write, edit, read, millis] = seen.results;
   assert.equal(aliased.error, false);
   assert.equal(aliased.text, 'aliased\n');
   assert.equal(typo.error, true);
   assert.match(typo.text, /Validation failed for tool "bash"/);
   assert.match(
     typo.text,
-    /\nbash takes: command \(string, required\), timeout \(number, optional\)\./
+    /\nbash takes: command \(string, required\), timeout \(number, optional\); this call gave comand\./
   );
   assert.equal(progress.text, '100%\ndone\n');
+  const spill = /\[info\] Full output: (\S+)/.exec(long.text)?.[1];
+  assert.ok(spill, long.text.slice(-300));
+  const note = `[… lines 667–1667 of 3000 omitted (4.6KB); sed -n '667,1667p' ${spill} prints them …]`;
+  assert.ok(long.text.startsWith('1\n2\n3\n'));
+  assert.ok(long.text.includes(`\n666\n${note}\n1668\n`), long.text.slice(2600, 2900));
   assert.match(
     long.text,
-    /^1\n2\n3\n[\s\S]*\n666\n\[… lines 667–1667 omitted …\]\n1668\n[\s\S]*\n3000\n/
+    /\n3000\n\n?<harness>\n\[info\] Full output: \S+\n\[warn\] Output truncated to its start and end\n<\/harness>$/
   );
-  assert.match(
-    long.text,
-    /\[warn\] Output truncated to its start and end: lines 667–1667 of 3000 dropped\nsed -n '667,1667p' on the full output prints them\./
-  );
-  assert.match(long.text, /\[info\] Full output: \S+/);
   assert.equal(write.text, 'Wrote /tmp/notes.txt (3 lines, 14 bytes).');
   assert.match(
     edit.text,
@@ -108,6 +109,11 @@ test('tool results tell the model more: argument aliases, loud missing arguments
   assert.equal(seen.written, 'one\nTWO\nthree\n');
   assert.deepEqual(read.kinds.slice(0, 2), ['text', 'image']);
   assert.match(read.text, /^\/tmp\/dot\.png \(image\/png, 70 bytes\)/);
+  assert.equal(millis.error, true);
+  assert.match(
+    millis.text,
+    /^started\n\n?<harness>\n\[error\] Command timed out after 1 seconds\n/
+  );
 });
 
 test('a partial line shows live before the command ends, a later frame gets its own live line, and the result and a timed-out meter keep the last frame', async (t) => {
