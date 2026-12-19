@@ -126,6 +126,7 @@ import {
 import { titlesExtension } from './titles/extension.ts';
 import { intentsOn, labeler, settingsText, titler } from './titles/generate.ts';
 import { attachLabels } from './titles/labels.ts';
+import { toolTuning } from './tuning/index.ts';
 import { type KernelPorts, kernelPorts, serveConnections, type WorkerScope } from './worker.ts';
 
 export interface AgentWorkerScope extends WorkerScope {
@@ -378,7 +379,7 @@ export async function modelsOf(
   };
 }
 
-function baseRegistry(facts: Awaited<ReturnType<typeof factsOf>>) {
+export function baseRegistry(facts: Awaited<ReturnType<typeof factsOf>>) {
   const registry = createRegistry();
   registry.install(CodingTools);
   registry.install(sliccPrompt(facts));
@@ -386,6 +387,7 @@ function baseRegistry(facts: Awaited<ReturnType<typeof factsOf>>) {
     (tool) => tool.name === 'read'
   ) as ToolRegistration;
   registry.install(imageReads(read));
+  registry.install(toolTuning(CodingTools.tools as readonly ToolRegistration[]));
   return registry;
 }
 

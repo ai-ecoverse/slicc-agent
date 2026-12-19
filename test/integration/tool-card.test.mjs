@@ -125,7 +125,7 @@ test('a bash card shows no harness block, its exit as a badge and its failed pro
   );
   assert.match(
     seen.notes[0].text,
-    /^Warning: Output truncated: [\d,]+ lines and [\d,]+ bytes dropped from the start$/
+    /^Warning: Output truncated: lines [\d,]+–[\d,]+ of [\d,]+ dropped from the middle$/
   );
   assert.equal(seen.notes[1].text, `Note: ${listing.notes[1].text}`);
   assert.deepEqual(seen.exits, [

@@ -18,6 +18,32 @@ function unsupportedImage(result: Result): boolean {
   return diagnostics.some((diagnostic) => diagnostic.code === 'unsupported_image');
 }
 
+type Block = { type: string; data?: string; mimeType?: string };
+
+export function decodedBytes(data: string): number {
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  return Math.floor((data.length * 3) / 4) - padding;
+}
+
+export function labeled(result: Result, path: string): Result {
+  const output = (result as { output?: readonly Block[] }).output;
+  if (!output?.length || output.some((block) => block.type === 'text')) return result;
+  return {
+    ...result,
+    output: output.flatMap((block) =>
+      block.type === 'image'
+        ? [
+            {
+              type: 'text',
+              text: `${path} (${block.mimeType}, ${decodedBytes(block.data ?? '')} bytes)`,
+            },
+            block,
+          ]
+        : [block]
+    ),
+  } as Result;
+}
+
 function refuse(text: string): Result {
   return { output: [{ type: 'text', text }], isError: true } as Result;
 }
@@ -34,8 +60,8 @@ export function imageReads(read: ToolRegistration, fit: Shrink = shrink): Extens
         ...inner,
         async execute(args, api, context: Context) {
           const result = await inner.execute(args, api, context);
-          if (!unsupportedImage(result) || !api.env) return result;
           const path = String((args as { path: unknown }).path);
+          if (!unsupportedImage(result) || !api.env) return labeled(result, path);
           const read = await api.env.readBinaryFile(path, context);
           const mimeType = read.ok ? mimeOf(read.value) : undefined;
           if (!read.ok || !mimeType) return result;

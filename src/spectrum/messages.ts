@@ -465,6 +465,13 @@ const phrasings: [RegExp, (match: RegExpExecArray) => string][] = [
     (match) =>
       `Output truncated: ${count(match[2])} lines and ${count(match[3])} bytes dropped${ends[match[1] ?? ''] ?? ''}`,
   ],
+  [
+    /^Output truncated to its start and end: (?:lines (\d+)–(\d+) of (\d+)|part of it) dropped$/,
+    (match) =>
+      match[1]
+        ? `Output truncated: lines ${count(match[1])}–${count(match[2])} of ${count(match[3])} dropped from the middle`
+        : 'Output truncated: part of it dropped from the middle',
+  ],
 ];
 
 const headline = (message: string): string =>
