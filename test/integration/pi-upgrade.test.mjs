@@ -63,7 +63,7 @@ test('a session pi-durable 1.5.2 wrote mid-run, with its model call and tool cal
   assert.deepEqual(seen.resumed.answers, ['', 'Resumed.']);
   assert.deepEqual(seen.read, [
     { kind: 'pi.generation', status: 'terminal', version: 3 },
-    { kind: 'pi.tool', status: 'terminal', version: 4 },
+    { kind: 'pi.tool', status: 'terminal', version: 5 },
     { kind: 'pi.generation', status: 'terminal', version: 3 },
   ]);
 });
