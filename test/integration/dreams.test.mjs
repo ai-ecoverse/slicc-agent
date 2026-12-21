@@ -166,6 +166,60 @@ test('dreams: memory dream consolidates the cone memory through memory_write, re
   assert.match(`${seen.usage.stdout}${seen.usage.stderr}`, /memory dream \[--all\]/);
 });
 
+test('dreams: after a memory dream merges and removes entries, the memory section it sees next shows the file with those changes and says so', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const steps = [
+    tool('memory_write', {
+      section: 'Preferences',
+      title: 'Colour',
+      body: "The user likes teal; it is the user's favourite colour.",
+      tag: 'user',
+    }),
+    tool('memory_write', { section: 'Preferences', title: 'Favourite colour', remove: true }),
+    { answer: 'Merged Favourite colour into Colour.' },
+  ];
+  const seen = await staged(
+    page,
+    'the memory dream after its changes',
+    async (given) => {
+      await window.write(
+        '/home/.pi/agent/settings.json',
+        JSON.stringify({ ...given.quiet, dream: { idleMinutes: 0 } })
+      );
+      await window.write('/home/.pi/agent/memory/cone/MEMORY.md', given.memory);
+      await window.boot(given.steps);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/in')).status === 0,
+        'the agent command'
+      );
+      await window.sh('memory dream');
+      await window.dreamt('^done\tcone\tmemory\t');
+      const asked = (await window.requests()).filter((request) =>
+        JSON.stringify(request).includes('you were asked to dream')
+      );
+      await window.owner.release();
+      return asked.map(
+        (request) =>
+          request.messages
+            .filter((message) => message.role === 'system' && message.sections?.memory)
+            .at(-1)?.sections.memory ?? ''
+      );
+    },
+    { steps, memory: MEMORY, quiet: QUIET }
+  );
+  const [first, ...later] = seen;
+  assert.ok(later.length > 0);
+  const last = later.at(-1);
+  assert.match(first, /### Favourite colour/);
+  assert.doesNotMatch(last, /### Favourite colour/);
+  assert.match(last, /it is the user's favourite colour\./);
+  for (const prompt of seen)
+    assert.match(prompt, /as it is now: it is read again before each of your turns/);
+});
+
 const KB_DREAM = [
   'id -un > who.txt',
   'cat ~/sources/transcript.md > seen.md',
