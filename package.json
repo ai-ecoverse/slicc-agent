@@ -106,7 +106,7 @@
     "es-module-lexer": "3.0.5",
     "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.9",
-    "lefthook": "2.3.2",
+    "lefthook": "2.3.3",
     "monocart-coverage-reports": "3.3.1",
     "playwright-core": "1.66.0",
     "semantic-release": "26.0.2",
