@@ -46,7 +46,7 @@ export function memoryPrompt(input: DreamInput): string {
   return dreamPrompt({
     opening: opening(input),
     target: `the memory file of cone ${input.name}`,
-    about: 'its long-term memory, shown whole in the memory section',
+    about: 'its long-term memory, shown whole and as it is now in the memory section',
     only: 'You change it only with memory_write; nobody waits for an answer.',
     orient: 'read the memory file in the memory section whole.',
     rules:
