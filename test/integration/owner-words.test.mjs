@@ -413,19 +413,23 @@ test('a chat model isn’t asked while the approvals policy looks like it holds 
         `Allow routine work.\npassword: ${secret}`,
         `Uploads use UPLOAD_SECRET_KEY=\n${secret}`,
         'Allow routine work.\npassword: always ask me first.',
+        `Allow routine work. For authorization: only use ${secret} on uploads.`,
       ],
       ordinary:
-        'Allow routine work. Never read secrets or tokens. If something wants a password, ask me.',
+        'Allow routine work. Never read secrets or tokens. If something wants a password, ask me. Fix the authorization: only I change /etc/hosts.',
     }
   );
   assert.deepEqual(
     seen.held,
-    Array.from({ length: 8 }, () => ({ ...undecided, error: POLICY_SECRET }))
+    Array.from({ length: 10 }, () => ({ ...undecided, error: POLICY_SECRET }))
   );
   assert.equal(seen.said, '');
   for (const item of seen.ordinary)
     assert.partialDeepStrictEqual(item, { state: 'approved', by: 'judge', error: null });
-  assert.match(seen.read, /Never read secrets or tokens\. If something wants a password, ask me\./);
+  assert.match(
+    seen.read,
+    /Never read secrets or tokens\. If something wants a password, ask me\. Fix the authorization: only I change \/etc\/hosts\./
+  );
   assert.doesNotMatch(seen.read, new RegExp(secret));
 });
 
