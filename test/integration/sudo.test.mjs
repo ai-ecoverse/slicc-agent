@@ -1567,6 +1567,7 @@ async function interruptedCall(t, how, change = {}) {
           .map((entry) => JSON.stringify(entry.model?.[0]?.content ?? ''))
           .filter((text) => text.includes('channel=\\"sudo-run\\"'));
       const ended = () => licks().filter((text) => text.includes('late sudo run ended'));
+      if (!change.target) await until(() => licks().length, 'a lick');
       if (how !== 'unsent') await until(() => ended().length, 'the end lick');
       const run = record().run;
       let stopped = null;
@@ -1587,6 +1588,7 @@ async function interruptedCall(t, how, change = {}) {
         left: (await tagged(tag)).length,
         starts: licks().filter((text) => text.includes('sudo runs now')).length,
         ends: ended(),
+        licks: licks(),
         stopped,
       };
       await local.close();
@@ -1622,7 +1624,7 @@ for (const [name, how, accepted] of [
   });
 }
 
-test('a late run whose call a worker restart interrupts before it reached the kernel never runs, ends interrupted and tells nobody', async (t) => {
+test('a late run whose call a worker restart interrupts before it reached the kernel never runs, ends interrupted and tells the requester once that it did not run', async (t) => {
   const seen = await interruptedCall(t, 'unsent');
   assert.equal(seen.before.state, 'starting');
   assert.deepEqual(seen.calls, [true]);
@@ -1634,6 +1636,8 @@ test('a late run whose call a worker restart interrupts before it reached the ke
   assert.equal(seen.run.pid, undefined);
   assert.equal(seen.starts, 0);
   assert.deepEqual(seen.ends, []);
+  assert.equal(seen.licks.length, 1);
+  assert.match(seen.licks[0], /\[your late sudo run didn't start\]/);
 });
 
 test('a late run whose replay names a target that is not a string is never adopted as root after a restart, and ends failed at once', async (t) => {
@@ -1647,6 +1651,325 @@ test('a late run whose replay names a target that is not a string is never adopt
   assert.equal(seen.run.pid, undefined);
   assert.equal(seen.starts, 0);
   assert.deepEqual(seen.ends, []);
+});
+
+async function lostCalls(t, how, scripts, { opened = false, again = false, repeat = false } = {}) {
+  const page = await chrome.page(t);
+  const at = Date.now();
+  const query = `?${'answer=Noted.&'.repeat(6)}persist=/.slicc/lost-calls-${at}&runs-seen`;
+  const held = how === 'received';
+  await boot(page, {
+    worker: 'main-worker.js',
+    query: held ? query : `${query}&hold-sudo-run=sent`,
+    ...(held ? { kernelWorker: '/held-sudo-run-kernel-worker.js' } : {}),
+  });
+  return staged(
+    page,
+    'late runs whose calls a restart loses',
+    async ({ held, query, at, scripts, opened, again, repeat }) => {
+      const { owner, until, kernel, timeOut, runs, late, tagged, setQuery } = globalThis.t;
+      const { sudo, tags, pending, newest } = globalThis.t;
+      const { attachKernel } = await import(
+        '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
+      );
+      const root = await attachKernel(await kernel.connect());
+      const sh = (script, user) =>
+        kernel.run(['bash', '-c', script], user ? { user } : {}).then((ran) => ran.stdout);
+      let local = await owner.connect();
+      let model = createAgentModel(local);
+      const record = (id) => model.approvals.history().find((entry) => entry.approval.id === id);
+      const item = (id) => local.approvals.value.find((entry) => entry.id === id);
+      let end = 0;
+      const soon = (check, what) => until(() => check() || Date.now() > end, what);
+      await timeOut(local, ['true']);
+      const other = late.at(-1);
+      const asked = [];
+      for (const [n, script] of scripts.entries()) {
+        const file = `/tmp/lost-call-${at}-${n}`;
+        const argv = ['bash', '-c', `echo ran >> "$0"; ${script}`, file];
+        const { id } = await timeOut(local, argv);
+        await until(() => record(id)?.runnable === true, 'Run now to be offered');
+        asked.push({ id, argv, file, tag: `sudo-run:${id}` });
+      }
+      for (const { id, tag } of asked) {
+        await model.approvals.run(id);
+        await until(
+          () => runs.some((seen) => seen[held ? 'held' : 'accepted'] === tag),
+          'the call to reach its hold'
+        );
+        if (held) continue;
+        const { pid } = runs.find((seen) => seen.accepted === tag);
+        await until(
+          async () => !(await tagged(tag)).some((row) => row.pid === pid),
+          'the command to exit'
+        );
+      }
+      const paths = asked.map(({ id }) => item(id).run.stdout);
+      await local.close();
+      setQuery(query);
+      if (held) {
+        await owner.release();
+        await until(
+          () => runs.some((seen) => seen.gone === asked[0].tag),
+          'the kernel to see the worker gone'
+        );
+      }
+      if (opened) await sh(`touch ${paths[0]}`, 'cone');
+      const go = async () => {
+        const channel = new BroadcastChannel('held-sudo-run');
+        channel.postMessage('go');
+        const started = root.sudoRun(other, { tag: 'sudo-run:after' });
+        await until(() => runs.some((seen) => seen.held === 'sudo-run:after'), 'a later call');
+        channel.postMessage('go');
+        await (await started).ended;
+      };
+      const restart = async () => {
+        await owner.restart();
+        local = await owner.connect();
+        model = createAgentModel(local);
+      };
+      await restart();
+      end = Date.now() + 40_000;
+      if (opened || again)
+        await until(() => runs.some((seen) => seen.blocking === paths[0]), 'the late call block');
+      if (opened) await go();
+      if (again) {
+        await local.close();
+        await restart();
+      }
+      for (const { id } of asked) await soon(() => item(id)?.run?.endedAt, 'the run to end');
+      if (held && !opened) await go();
+      const texts = () =>
+        (local.transcript.value?.entries ?? [])
+          .filter((entry) => entry.kind === 'pi.user')
+          .map((entry) => entry.model?.[0]?.content)
+          .map((content) => (typeof content === 'string' ? content : JSON.stringify(content)))
+          .filter((text) => text.includes('channel="sudo-run"'));
+      const licks = (id) => texts().filter((text) => text.includes(`source="${id}"`));
+      const seen = [];
+      for (const [n, { id, file, tag }] of asked.entries()) {
+        await soon(() => licks(id).some((text) => text.includes('[your late')), 'the end lick');
+        const shown = record(id).run;
+        const left = await tagged(tag);
+        let stopped = null;
+        if (shown.survivors) {
+          stopped = await model.approvals.stopRun(id).then(
+            () => 'stopped',
+            (error) => error.message
+          );
+          await until(() => !record(id).run.survivors, 'the survivors to end');
+        }
+        seen.push({
+          run: shown,
+          path: paths[n],
+          left: left.map((row) => row.pid),
+          licks: licks(id),
+          stopped,
+          twice: await model.approvals.run(id).then(
+            () => null,
+            (error) => error.message
+          ),
+          calls: runs.filter((call) => call.called === tag).length,
+          ran: await sh(`cat ${file} 2>/dev/null`),
+          link: await sh(`readlink ${paths[n]}`, 'cone'),
+        });
+      }
+      await local.close();
+      setQuery(`${query}&run-times=${encodeURIComponent(JSON.stringify({ keepMs: 0 }))}`);
+      await restart();
+      end = Date.now() + 20_000;
+      for (const [n, { id, file, tag }] of asked.entries()) {
+        await soon(() => item(id)?.run?.removed, 'the output to be removed');
+        Object.assign(seen[n], {
+          swept: await sh(`[ -L ${paths[n]} ] || [ -e ${paths[n]} ] || echo gone`, 'cone'),
+          callsAfter: runs.filter((call) => call.called === tag).length,
+          ranAfter: await sh(`cat ${file} 2>/dev/null`),
+          licksAfter: licks(id),
+        });
+        if (!repeat) continue;
+        const before = local.approvals.value.map((entry) => entry.id);
+        const asking = sudo(asked[n].argv, tags.cone);
+        await pending(local, 1);
+        const fresh = newest(local);
+        const waiting = await sh(`cat ${file} 2>/dev/null`);
+        await model.approvals.decide(fresh.id, 'once');
+        seen[n].repeated = {
+          fresh: !before.includes(fresh.id),
+          state: fresh.state,
+          waiting,
+          status: (await asking).status,
+          decided: item(fresh.id).state,
+          run: item(fresh.id).run ?? null,
+          ran: await sh(`cat ${file} 2>/dev/null`),
+          calls: runs.filter((call) => call.called).length,
+        };
+      }
+      await local.close();
+      await owner.release();
+      return seen;
+    },
+    { held, query, at, scripts, opened, again, repeat }
+  );
+}
+
+const CLOCKED = '[\\d-]*\\s?\\d\\d:\\d\\d';
+const OWNER_RAN = `The owner ran your sudo request from ${CLOCKED} at ${CLOCKED} with Run now\\.`;
+const CHILD = 'sleep 300 </dev/null >/dev/null 2>&1 &';
+
+const BLOCKED = new RegExp(
+  `^\\[your late sudo run didn't start\\]\\n${OWNER_RAN.slice(0, -2)}, but the agent restarted before the command started, so it didn't run and now can't\\. If you still need it, ask for it again\\.\\n</lick>$`,
+  'm'
+);
+
+const toldBlocked = (seen) => {
+  assert.equal(seen.licks.length, 1);
+  assert.match(seen.licks[0], /title="sudo didn't run: bash -c /);
+  assert.match(seen.licks[0], BLOCKED);
+  assert.ok(!seen.licks[0].includes('sudo-runs'), 'the lick names no output');
+};
+
+const once = (seen) => {
+  assert.equal(seen.twice, 'This request already ran.');
+  assert.deepEqual([seen.calls, seen.callsAfter], [1, 1]);
+  assert.equal(seen.ranAfter, seen.ran);
+  assert.equal(seen.swept, 'gone\n');
+  assert.deepEqual(seen.licksAfter, seen.licks);
+};
+
+test('a late run that ended before the restarted worker looked for it says it may have run, to the owner and to the requester', async (t) => {
+  const [seen] = await lostCalls(t, 'sent', ['exit 7']);
+  assert.equal(seen.ran, 'ran\n');
+  assert.equal(seen.run.state, 'failed');
+  assert.equal(seen.run.error, 'The agent restarted while this was starting, so it may have run.');
+  assert.equal(seen.run.stdout, seen.path);
+  assert.equal(seen.licks.length, 1);
+  assert.match(seen.licks[0], /title="sudo may have run: bash -c /);
+  assert.match(seen.licks[0], /\[your late sudo run may have run\]/);
+  assert.match(
+    seen.licks[0],
+    new RegExp(
+      `${OWNER_RAN} The agent restarted while it was starting, so it may have run, and may still be running\\. Check what it changed before you ask for it again\\.`
+    )
+  );
+  assert.ok(seen.licks[0].includes(seen.path), 'the lick names the output');
+  once(seen);
+});
+
+test('a late run the kernel takes only after the restarted worker gave up is blocked: it never runs, the owner reads that it was interrupted, and the requester is told once that it did not run', async (t) => {
+  const [seen] = await lostCalls(t, 'received', ['exit 7'], { repeat: true });
+  assert.equal(seen.ran, '');
+  assert.deepEqual(seen.left, []);
+  assert.equal(seen.run.state, 'failed');
+  assert.equal(seen.run.error, 'interrupted before it started');
+  assert.equal(seen.run.stdout, undefined);
+  assert.equal(seen.run.stderr, undefined);
+  assert.equal(seen.link, `${seen.path}\n`);
+  toldBlocked(seen);
+  once(seen);
+  assert.deepEqual(seen.repeated, {
+    fresh: true,
+    state: 'pending',
+    waiting: '',
+    status: 7,
+    decided: 'approved',
+    run: null,
+    ran: 'ran\n',
+    calls: 1,
+  });
+});
+
+test('a late run whose output the kernel opened, and whose process shows up only after the block failed, is adopted', async (t) => {
+  const [seen] = await lostCalls(t, 'received', ['sleep 8; exit 7'], { opened: true });
+  assert.equal(seen.ran, 'ran\n');
+  assert.equal(seen.run.state, 'done');
+  assert.equal(seen.run.status, 7);
+  assert.equal(seen.licks.length, 2);
+  assert.match(seen.licks[1], /exited with status 7 after/);
+  once(seen);
+});
+
+test('a late run that left only children behind is never reported as one of them: it ended with an unknown status, and Stop ends the children', async (t) => {
+  const scripts = [`set -m; ${CHILD} set +m; exit 7`, `${CHILD} exit 7`];
+  for (const seen of await lostCalls(t, 'sent', scripts)) {
+    assert.equal(seen.ran, 'ran\n');
+    assert.equal(seen.run.state, 'done');
+    assert.equal(seen.run.pid, undefined);
+    assert.equal(seen.run.status, undefined);
+    assert.equal(seen.left.length, 1);
+    assert.deepEqual(seen.run.survivors, seen.left);
+    assert.equal(seen.licks.length, 1);
+    assert.match(seen.licks[0], /\[your late sudo run ended: status unknown\]/);
+    assert.match(
+      seen.licks[0],
+      new RegExp(
+        `${OWNER_RAN} .+ ended while the agent was away, so its exit status is unknown\\.\\nStill running: pid ${seen.left[0]}\\. The owner can end it with Stop in Approvals\\.`,
+        's'
+      )
+    );
+    assert.equal(seen.stopped, 'stopped');
+    once(seen);
+  }
+});
+
+test('however often the worker restarts while it looks for a late run, the kernel is called once and the command starts once', async (t) => {
+  const seen = await lostCalls(t, 'sent', ['exit 7', `${CHILD} exit 7`, 'true'], { again: true });
+  assert.equal(seen.length, 3);
+  for (const run of seen) {
+    assert.equal(run.ran, 'ran\n');
+    once(run);
+  }
+});
+
+test('a restart just after a late run was blocked still ends it as interrupted and tells the requester once', async (t) => {
+  const [seen] = await lostCalls(t, 'received', ['sleep 300'], { again: true });
+  assert.equal(seen.ran, '');
+  assert.equal(seen.run.error, 'interrupted before it started');
+  toldBlocked(seen);
+  once(seen);
+});
+
+test("the kernel creates a late run's output files before it starts the command, and starts nothing when the output is a symlink to itself", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { worker: 'main-worker.js' });
+  const seen = await staged(page, 'what blocking a late run relies on', async () => {
+    const { owner, kernel, timeOut, late, tagged } = globalThis.t;
+    const { attachKernel } = await import('/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js');
+    const root = await attachKernel(await kernel.connect());
+    const local = await owner.connect();
+    const cone = (script) =>
+      kernel
+        .run(['bash', '-c', `cd /home/cone; ${script}`], { user: 'cone' })
+        .then((ran) => ran.stdout);
+    const at = (name) => ({
+      stdout: `/home/cone/${name}.out`,
+      stderr: `/home/cone/${name}.err`,
+      tag: `sudo-run:${name}`,
+    });
+    await timeOut(local, ['bash', '-c', 'cd /home/cone; ls *.out *.err >> ran']);
+    const [replay] = late;
+    await cone('ln -sT /home/cone/loop.out /home/cone/loop.out');
+    const refused = await root.sudoRun(replay, at('loop')).then(
+      () => null,
+      (error) => ({ code: error.code, message: error.message })
+    );
+    const result = {
+      refused,
+      left: (await tagged('sudo-run:loop')).length,
+      ran: await cone('cat ran 2>/dev/null; readlink loop.out'),
+    };
+    await cone('rm loop.out');
+    const run = await root.sudoRun(replay, at('open'));
+    result.ended = await run.ended;
+    result.files = await cone('cat ran');
+    await local.close();
+    await owner.release();
+    return result;
+  });
+  assert.equal(seen.refused?.code, 'ELOOP');
+  assert.equal(seen.left, 0);
+  assert.equal(seen.ran, '/home/cone/loop.out\n');
+  assert.deepEqual(seen.ended, { status: 0 });
+  assert.equal(seen.files, 'open.err\nopen.out\n');
 });
 
 const RUN_TIMES = (times) => `&run-times=${encodeURIComponent(JSON.stringify(times))}`;

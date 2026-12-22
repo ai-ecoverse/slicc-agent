@@ -106,6 +106,7 @@ export type RunFacts = {
   tags: readonly string[];
   started: string;
   ended: string;
+  untold?: boolean;
 };
 
 export async function itemFacts(item: SudoApproval): Promise<RunFacts> {
@@ -123,6 +124,7 @@ export async function itemFacts(item: SudoApproval): Promise<RunFacts> {
     ],
     started: ` Output: ${run.stdout} (.err)`,
     ended: ` Read it with your shell if you need it: ${run.stdout} and ${run.stderr} (kept for ${KEEP_HOURS} h).`,
+    untold: run.pid === undefined,
   };
 }
 
@@ -171,23 +173,40 @@ export async function startLick(host: LickHost, from: SudoApproval | RunFacts): 
 
 export async function endLick(host: LickHost, from: SudoApproval | RunFacts): Promise<LickEvent> {
   const facts = await factsOf(from);
-  const { run } = facts;
+  const { run, untold } = facts;
+  const now = host.now?.() ?? Date.now();
   const ran = outcome(run);
-  const took = run.endedAt !== undefined ? ` after ${duration(run.endedAt - run.at)}` : '';
+  const took =
+    run.endedAt !== undefined && !untold ? ` after ${duration(run.endedAt - run.at)}` : '';
+  const asked = clock(facts.requestedAt, now);
+  const owner = `The owner ran your sudo request from ${asked} at ${clock(run.at, now)} with Run now`;
+  let title = 'sudo run ended';
+  let text = `ended: ${ran.text}`;
+  let said = `${untold ? `${owner}. ` : ''}${facts.where ?? 'Your sudo request'} ${ran.sentence}${took}.`;
+  if (run.blocked) {
+    title = "sudo didn't run";
+    text = "didn't start";
+    said = `${owner}, but the agent restarted before the command started, so it didn't run and now can't. If you still need it, ask for it again.`;
+  } else if (untold && run.state === 'failed') {
+    title = 'sudo may have run';
+    text = 'may have run';
+    said = `${owner}. The agent restarted while it was starting, so it may have run, and may still be running. Check what it changed before you ask for it again.`;
+  }
+  const stop = untold
+    ? `The owner can end ${run.survivors?.[1] ? 'them' : 'it'}`
+    : 'They left its process group; the owner can end them';
   const left = run.survivors?.length
-    ? [
-        `Still running: pid ${run.survivors.join(', ')}. They left its process group; the owner can end them with Stop in Approvals.`,
-      ]
+    ? [`Still running: pid ${run.survivors.join(', ')}. ${stop} with Stop in Approvals.`]
     : [];
   return clean({
     ...(await lickBase(host, facts)),
     eventId: `${facts.id}:end`,
-    title: facts.typed ? `sudo run ended: ${facts.typed}` : 'sudo run ended',
-    text: `[your late sudo run ended: ${ran.text}]`,
+    title: facts.typed ? `${title}: ${facts.typed}` : title,
+    text: `[your late sudo run ${text}]`,
     body: [
-      `${facts.where ?? 'Your sudo request'} ${ran.sentence}${took}.`,
+      said,
       ...left,
-      `Its output isn't shown here.${facts.ended}`,
+      ...(run.blocked ? [] : [`Its output isn't shown here.${facts.ended}`]),
       ...handedOn(host.agents.state(), facts.agentId),
     ].join('\n'),
     ...(ran.ok && !left.length ? {} : { severity: 'warn' as const }),

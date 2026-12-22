@@ -1253,6 +1253,11 @@ const seenRuns = (client) =>
           runs.postMessage({ runner, traced: tag });
           return made;
         };
+      if (key === 'spawn')
+        return (argv, ...rest) => {
+          if (argv[0] === 'ln') runs.postMessage({ runner, blocking: argv.at(-1) });
+          return value.call(target, argv, ...rest);
+        };
       if (key !== 'sudoRun') return value.bind(target);
       return async (replay, options) => {
         runs.postMessage({ runner, called: options?.tag, replay });

@@ -104,6 +104,7 @@ export interface KernelClient {
       pid: number;
       ppid?: number;
       pgid?: number;
+      sid?: number;
       state?: string;
       argv?: readonly string[];
       uid?: number;

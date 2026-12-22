@@ -136,8 +136,8 @@ export function shown(item: Item, agentName: string | undefined): Approval {
 export type HostApprovals = ApprovalsPort;
 
 export function runShown(run: SudoRun): ApprovalRun & { survivors?: number[] } {
-  const { state, by, device, at, pid, status, signal, endedAt, error, stdout, stderr, survivors } =
-    run;
+  const { state, by, device, at, pid, status, signal, endedAt, error, survivors } = run;
+  const { stdout, stderr } = run.blocked ? {} : run;
   return {
     state,
     by,
