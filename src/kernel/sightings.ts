@@ -19,7 +19,11 @@ export interface Sightings {
   spawned(process: KernelProcess, tag: string): void;
   observe(rows: readonly SeenRow[], at: number): Promise<void>;
   recent(pid: number, rows: readonly SeenRow[], at: number): string[];
+  around(listener: Around): () => void;
+  look(): Promise<void>;
 }
+
+export type Around = (present: { tags: readonly string[]; strange: boolean; from: number }) => void;
 
 type Entry = { seen: number; gone: number | undefined };
 
@@ -43,9 +47,22 @@ export async function cronHeld(client: Client): Promise<Set<string> | null> {
 export function sightings(
   client: Client,
   poll = PS_MS,
-  warn: (message: string) => void = () => undefined
+  warn: (message: string) => void = () => undefined,
+  strange: (rows: readonly SeenRow[], at: number) => boolean = () => false
 ): Sightings {
   const entries = new Map<string, Entry>();
+  const listeners = new Set<Around>();
+  let told: string | undefined;
+  let odd = false;
+  let looked: number | undefined;
+  const tell = (from: number) => {
+    if (!listeners.size) return;
+    const now = [...entries].filter(([, found]) => found.gone === undefined).map(([tag]) => tag);
+    const key = JSON.stringify([now.sort(), odd]);
+    if (key === told) return;
+    told = key;
+    for (const listener of listeners) listener({ tags: now, strange: odd, from });
+  };
   const first = new Map<string, number>();
   let clock = 0;
   let newest = -1;
@@ -69,7 +86,9 @@ export function sightings(
     const carried = new Set(
       rows.flatMap((row) => tagsOf(row).filter((tag) => tag.startsWith(TAINT_TAG)))
     );
-    for (const tag of [...carried, ...(held ?? entries.keys())]) alive(tag, at);
+    const here = [...carried, ...(held ?? entries.keys())];
+    const met = here.some((tag) => entries.get(tag)?.gone !== undefined || !entries.has(tag));
+    for (const tag of here) alive(tag, at);
     for (const [tag, found] of entries)
       if (
         !carried.has(tag) &&
@@ -80,9 +99,13 @@ export function sightings(
       )
         found.gone = at;
     stamp(rows, at);
-    const waiting = [...entries].some(
-      ([tag, found]) => found.gone === undefined && !held?.has(tag)
-    );
+    const was = odd;
+    if (at === newest && listeners.size) odd = strange(rows, at);
+    const now = Date.now();
+    tell((met || (odd && !was) ? looked : undefined) ?? now);
+    looked = now;
+    const waiting =
+      odd || [...entries].some(([tag, found]) => found.gone === undefined && !held?.has(tag));
     if (waiting && held && timer === undefined) timer = setTimeout(tick, poll);
   };
   const fresh = async () => {
@@ -98,6 +121,7 @@ export function sightings(
     mark,
     spawned(process, tag) {
       alive(tag, mark());
+      if (told !== undefined) tell(Date.now());
       const ended = () => void fresh();
       process.exited.then(ended, ended);
     },
@@ -109,5 +133,15 @@ export function sightings(
         .filter(([, found]) => found.gone === undefined || found.gone >= since)
         .map(([tag]) => tag);
     },
+    around(listener) {
+      listeners.add(listener);
+      told = undefined;
+      void fresh();
+      return () => {
+        listeners.delete(listener);
+        odd = false;
+      };
+    },
+    look: fresh,
   };
 }

@@ -38,6 +38,13 @@ import {
   RESCAN_MS,
 } from './watch.ts';
 
+export type Writing = (
+  path: string,
+  bytes: Uint8Array,
+  write: () => Promise<void>,
+  context: Context
+) => Promise<void>;
+
 export interface KernelEnvOptions {
   cwd: string;
   id?: string;
@@ -51,6 +58,7 @@ export interface KernelEnvOptions {
   scrub?: Scrub;
   spawn?: (argv: readonly string[]) => readonly string[];
   tag?: (context: Context) => Promise<string | undefined>;
+  writing?: Writing;
   abandonOnAbort?: boolean;
 }
 
@@ -108,6 +116,7 @@ export class SliccKernelEnv implements ExecutionEnv {
   readonly #exports: Readonly<Record<string, string>> | undefined;
   readonly #hooks: ExecHooks;
   readonly #scrub: Scrub | undefined;
+  readonly #writing: Writing;
 
   constructor(client: KernelClient, options: KernelEnvOptions) {
     this.#client = client;
@@ -121,6 +130,7 @@ export class SliccKernelEnv implements ExecutionEnv {
     this.#owner = options.owner;
     this.#exports = options.exports;
     this.#scrub = options.scrub;
+    this.#writing = options.writing ?? ((_path, _bytes, write) => write());
     const scrub = options.scrub;
     const abandon =
       options.abandonOnAbort === true ||
@@ -217,7 +227,9 @@ export class SliccKernelEnv implements ExecutionEnv {
     const resolved = this.#written(path);
     return attempt(context, resolved, async () => {
       await this.#fs.mkdir(dirname(resolved));
-      await this.#fs.writeFile(resolved, content);
+      const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+      const write = () => this.#fs.writeFile(resolved, content);
+      await this.#writing(resolved, bytes, write, context);
     });
   }
 
@@ -232,7 +244,8 @@ export class SliccKernelEnv implements ExecutionEnv {
       all.set(before);
       all.set(added, before.length);
       await this.#fs.mkdir(dirname(resolved));
-      await this.#fs.writeFile(resolved, all);
+      const write = () => this.#fs.writeFile(resolved, all);
+      await this.#writing(resolved, all, write, context);
     });
   }
 
@@ -503,9 +516,10 @@ export function kernelEnvironment(
     identify?: (target: EnvTargetLike, context: Context) => Promise<Record<string, string>>;
     route?: (target: EnvTargetLike) => Promise<EnvRoute | undefined>;
     tagOf?: (conversationId: number, context: Context) => Promise<string | undefined>;
+    writingBy?: (conversationId: number) => Writing;
   } = {}
 ): (target: EnvTargetLike, context?: Context) => SliccKernelEnv | Promise<SliccKernelEnv> {
-  const { identify, route, tagOf, ...rest } = options;
+  const { identify, route, tagOf, writingBy, ...rest } = options;
   const make = (target: EnvTargetLike, exports?: Record<string, string>, routed?: EnvRoute) => {
     const owner = target.conversationId;
     return new SliccKernelEnv(routed?.client ?? client, {
@@ -514,6 +528,7 @@ export function kernelEnvironment(
       ...(routed?.tmp ? { tmp: routed.tmp } : {}),
       ...(owner === undefined ? {} : { owner }),
       ...(owner !== undefined && tagOf ? { tag: (context: Context) => tagOf(owner, context) } : {}),
+      ...(owner !== undefined && writingBy ? { writing: writingBy(owner) } : {}),
       ...(exports ? { exports } : {}),
     });
   };

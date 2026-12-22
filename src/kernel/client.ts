@@ -4,6 +4,7 @@ export interface KernelStat {
   isSymbolicLink: boolean;
   size: number;
   mtime: Date | number;
+  ctime?: Date | number;
   ino?: number;
   mode?: number;
   uid?: number;

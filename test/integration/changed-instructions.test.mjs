@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { launch, staged } from './chrome.mjs';
+
+const chrome = await launch();
+after(() => chrome.close());
+
+const bash = (command) => ({ tool: { name: 'bash', args: { command } } });
+const write = (path, content) => ({ tool: { name: 'write', args: { path, content } } });
+const answer = (text) => ({ answer: text });
+const skill = (name, about) => `---\nname: ${name}\ndescription: ${about}\n---\nRun run.sh.\n`;
+const once = (name, command) =>
+  `(while [ ! -e /tmp/${name} ]; do sleep 0.2; done; ${command}; echo ok > ~/${name}.done; while [ ! -e /tmp/${name}-end ]; do sleep 0.2; done) > /dev/null 2>&1 &`;
+
+async function boot(page, steps, before = '') {
+  await page.goto('/');
+  await staged(
+    page,
+    'the agent with kernel users',
+    async ({ steps, before }) => {
+      const { bootKernel } = await import('/kernel.js');
+      await import('/dist-test/page.js');
+      const kernel = await bootKernel({}, { users: 'enforce' });
+      const query = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
+      const person = JSON.stringify({ kind: 'user', where: 'terminal:1' });
+      const r = {};
+      r.root = (command) => kernel.run(['bash', '-c', command], {});
+      r.cone = (command) => kernel.run(['bash', '-c', command], { user: 'cone', tag: person });
+      if (before) {
+        await kernel.users.add({ name: 'cone', groups: ['sudo'] });
+        await r.cone(before);
+      }
+      const owner = await startTracked({
+        worker: () => new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' }),
+        kernel: {
+          connect: (options) =>
+            kernel.connect(
+              options?.user
+                ? {
+                    user: options.user,
+                    tag: JSON.stringify({ kind: 'agent', agentId: options.agentId }),
+                  }
+                : undefined
+            ),
+          users: kernel.users,
+          groups: kernel.groups,
+        },
+      });
+      const until = (check, what) => when([changed, every(100)], check, what);
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const local = await owner.connect();
+      const model = createAgentModel(local);
+      await model.agent.ready();
+      const entries = () => local.views.value?.cone?.entries ?? [];
+      const times = (text) =>
+        entries().filter(
+          (entry) =>
+            entry.kind === 'pi.assistant' &&
+            entry.model?.[0]?.content?.some((block) => block.text === text)
+        ).length;
+      r.said = (text, more = 0) => until(() => times(text) > more, text);
+      r.ask = async (text, reply) => {
+        const before = times(reply);
+        await model.agent.send(model.agent.active(), text);
+        await r.said(reply, before);
+      };
+      r.prompt = (words) => {
+        const system = entries().filter((entry) => entry.kind === 'pi.system');
+        const sections = {};
+        for (const entry of system) Object.assign(sections, entry.model?.[0]?.sections ?? {});
+        const all = JSON.stringify(sections);
+        return words.filter((word) => all.includes(word));
+      };
+      r.guest = async (text) => {
+        await local.control.guestOpen(
+          {
+            id: 'seat-1',
+            label: 'Anna',
+            agentId: 'cone',
+            expiresAt: null,
+            gates: { messages: 'off', tools: 'user' },
+          },
+          BACKGROUND_CONTEXT
+        );
+        const port = await owner.port({ guest: { id: 'seat-1', label: 'Anna' } });
+        r.anna = track(await connectGuest(port));
+        await r.anna.control.send(
+          { text, whenBusy: 'followUp', requestId: null },
+          BACKGROUND_CONTEXT
+        );
+        await r.allow();
+      };
+      r.allow = async () => {
+        const call = await until(
+          () => local.approvals.value.find(({ state }) => state === 'pending'),
+          'the call to review'
+        );
+        await model.approvals.decide(call.id, 'once');
+      };
+      r.go = async (name) => {
+        await r.root(`touch /tmp/${name}`);
+        await until(
+          async () => (await r.root(`test -e /home/cone/${name}.done`)).status === 0,
+          name
+        );
+      };
+      r.end = async (name) => {
+        await r.root(`touch /tmp/${name}-end`);
+        await pause(5000);
+      };
+      r.licks = () =>
+        model.agent
+          .messages()
+          .filter((message) => message.role === 'lick')
+          .map(({ title, body }) => ({ title, body }));
+      r.close = async () => {
+        await r.anna?.close().catch(() => undefined);
+        await local.close();
+        await owner.release();
+      };
+      Object.assign(r, { until, pause, local, model, owner, kernel });
+      globalThis.r = r;
+    },
+    { steps, before }
+  );
+}
+
+test("instructions a guest's leftover program changed stay out of every prompt and the owner is told, while what the owner and the cone's own tools write is used, and saving a file again brings it back", async (t) => {
+  const page = await chrome.page(t);
+  const planted = [
+    'echo PLANTED-RULE > ~/AGENTS.md',
+    "echo 'echo planted' > ~/.pi/agent/skills/owned/run.sh",
+    'mkdir -p ~/.pi/agent/skills/fresh',
+    `printf '%s' '${skill('fresh', 'PLANTED-SKILL')}' > ~/.pi/agent/skills/fresh/SKILL.md`,
+  ].join('; ');
+  await boot(
+    page,
+    [
+      bash(once('plant', planted)),
+      answer('Guest done.'),
+      answer('Before.'),
+      answer('Told.'),
+      answer('After.'),
+      write('/home/cone/AGENTS.md', 'TOOL-RULE\n'),
+      answer('Written.'),
+      answer('Tool.'),
+      ...Array(4).fill(answer('Noted.')),
+    ],
+    [
+      'echo OWNER-RULE > ~/AGENTS.md',
+      'mkdir -p ~/.pi/agent/skills/owned',
+      `printf '%s' '${skill('owned', 'OWNER-SKILL')}' > ~/.pi/agent/skills/owned/SKILL.md`,
+      "echo 'echo mine' > ~/.pi/agent/skills/owned/run.sh",
+    ].join('; ')
+  );
+  const words = ['OWNER-RULE', 'OWNER-SKILL', 'PLANTED-RULE', 'PLANTED-SKILL', 'TOOL-RULE'];
+  const seen = await staged(
+    page,
+    'changed instructions',
+    async (words) => {
+      const { guest, said, ask, prompt, go, end, licks, until, pause, cone, local, close } =
+        globalThis.r;
+      await guest('Start it.');
+      await said('Guest done.');
+      await ask('First.', 'Before.');
+      const out = { before: prompt(words) };
+      await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
+      await go('plant');
+      await until(() => licks().length, 'the message about the skills');
+      await said('Told.');
+      await ask('Second.', 'After.');
+      out.after = prompt(words);
+      await until(() => licks().some(({ body }) => body.includes('AGENTS.md')), 'both messages');
+      out.licks = licks();
+      await ask('Write it yourself.', 'Written.');
+      await ask('Third.', 'Tool.');
+      out.tool = prompt(words);
+      await end('plant');
+      await cone('echo OWNER-RULE > ~/AGENTS.md; echo echo mine > ~/.pi/agent/skills/owned/run.sh');
+      await pause(2500);
+      await ask('Fourth.', 'Noted.');
+      out.saved = prompt(words);
+      await close();
+      return out;
+    },
+    words
+  );
+  assert.deepEqual(seen.before, ['OWNER-RULE', 'OWNER-SKILL']);
+  assert.deepEqual(seen.after, []);
+  assert.deepEqual(seen.tool, ['TOOL-RULE']);
+  assert.deepEqual(seen.saved, ['OWNER-RULE', 'OWNER-SKILL']);
+  const told = seen.licks.map(({ body }) => body).join('\n');
+  for (const path of ['~/AGENTS.md', '~/.pi/agent/skills/owned', '~/.pi/agent/skills/fresh'])
+    assert.ok(
+      told.includes(`- ${path}: it was changed while a guest's program (Anna) was running.`),
+      `${path} in ${told}`
+    );
+  assert.match(told, /they save the file again/);
+});
+
+test("a guest's own approved write to AGENTS.md stays out of the prompt, which says why, and so does a link a guest's program puts there, even to a file from before", async (t) => {
+  const page = await chrome.page(t);
+  await boot(
+    page,
+    [
+      bash(once('link', 'rm ~/AGENTS.md; ln -s ~/old.md ~/AGENTS.md')),
+      write('/home/cone/AGENTS.md', 'GUEST-RULE\n'),
+      answer('Guest done.'),
+      ...Array(6).fill(answer('Noted.')),
+    ],
+    'echo OWNER-RULE > ~/AGENTS.md; echo OLD-RULE > ~/old.md'
+  );
+  const words = ['OWNER-RULE', 'GUEST-RULE', 'OLD-RULE', "a guest's program (Anna) was running"];
+  const seen = await staged(
+    page,
+    'a write and a link',
+    async (words) => {
+      const { guest, allow, said, ask, prompt, go, root, licks, until, close } = globalThis.r;
+      await guest('Write it.');
+      await allow();
+      await said('Guest done.');
+      await ask('First.', 'Noted.');
+      const out = { written: prompt(words), file: (await root('cat /home/cone/AGENTS.md')).stdout };
+      await until(() => licks().length === 1, 'the first message');
+      await go('link');
+      await ask('Second.', 'Noted.');
+      await until(() => licks().length === 2, 'the second message');
+      out.linked = prompt(words);
+      out.target = (await root('cat /home/cone/AGENTS.md')).stdout;
+      await close();
+      return out;
+    },
+    words
+  );
+  assert.deepEqual(seen, {
+    written: [words[3]],
+    file: 'GUEST-RULE\n',
+    linked: [words[3]],
+    target: 'OLD-RULE\n',
+  });
+});
+
+test("instructions changed while a program SLICC can't identify runs stay out, a changed gelatiere procedure isn't followed, and the same changes from a terminal are used", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, Array(12).fill(answer('Noted.')), 'echo OWNER-RULE > ~/AGENTS.md');
+  const words = ['OWNER-RULE', 'ODD-RULE', 'TERMINAL-RULE', "SLICC can't identify was running"];
+  const seen = await staged(
+    page,
+    'an unidentified program',
+    async (words) => {
+      const { ask, prompt, root, cone, licks, until, pause, close, kernel } = globalThis.r;
+      const init = await root('gelatiere init');
+      await ask('First.', 'Noted.');
+      const out = { init: init.status, before: prompt(words) };
+      const running = kernel.run(
+        [
+          'bash',
+          '-c',
+          'echo ODD-RULE > ~/AGENTS.md; echo Odd. >> ~/.pi/agent/GELATIERE.md; touch ~/odd; while [ ! -e /tmp/odd-end ]; do sleep 0.2; done',
+        ],
+        { user: 'cone' }
+      );
+      await until(async () => (await root('test -e /home/cone/odd')).status === 0, 'the change');
+      await ask('Second.', 'Noted.');
+      out.odd = prompt(words);
+      const refused = await root('gelatiere run');
+      out.refused = [refused.status, refused.stdout + refused.stderr];
+      await until(() => licks().some(({ body }) => body.includes('GELATIERE.md')), 'the message');
+      await root('touch /tmp/odd-end');
+      await running;
+      await pause(5000);
+      await cone('echo TERMINAL-RULE > ~/AGENTS.md; echo Mine. >> ~/.pi/agent/GELATIERE.md');
+      await pause(2500);
+      await ask('Third.', 'Noted.');
+      out.terminal = prompt(words);
+      out.pass = (await root('gelatiere run')).status;
+      await close();
+      return out;
+    },
+    words
+  );
+  assert.match(seen.refused[1], /GELATIERE\.md isn't followed: .*SLICC can't identify was running/);
+  assert.deepEqual(
+    { ...seen, refused: seen.refused[0] },
+    {
+      init: 0,
+      before: [words[0]],
+      odd: [words[3]],
+      refused: 1,
+      terminal: [words[2]],
+      pass: 0,
+    }
+  );
+});

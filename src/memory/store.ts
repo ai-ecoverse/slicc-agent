@@ -1,6 +1,8 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { Harness, Tx } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import type { Trust } from '../files/trust.ts';
+import { CLEAN_TAG } from '../kernel/sightings.ts';
 import { STALE } from '../secrets/projection.ts';
 import { scrubTexts } from '../secrets/scrub.ts';
 import { trusted } from './context.ts';
@@ -143,10 +145,12 @@ function dirOf(file: string): string {
 export class MemoryFiles {
   readonly #env: Files;
   readonly #origins: Pick<Harness, 'commit'>;
+  readonly #trust: Pick<Trust, 'writing'>;
   readonly #chains = new Map<string, Promise<unknown>>();
 
-  constructor(env: Files, origins: Pick<Harness, 'commit'>) {
+  constructor(env: Files, origins: Pick<Harness, 'commit'>, trust: Pick<Trust, 'writing'>) {
     this.#env = env;
+    this.#trust = trust;
     this.#origins = origins;
   }
 
@@ -268,8 +272,11 @@ export class MemoryFiles {
       return { entry: null, found, bytes: byteLength(before), redacted, file: place.file };
     await this.#env.createDir(dirOf(place.file), { recursive: true }, context);
     if (options.panel) check(await this.#env.readTextFile(place.file, context));
-    const written = await this.#env.writeFile(place.file, after, context);
-    if (!written.ok) throw new Error(written.error.message);
+    const write = async () => {
+      const written = await this.#env.writeFile(place.file, after, context);
+      if (!written.ok) throw new Error(written.error.message);
+    };
+    await this.#trust.writing(place.file, new TextEncoder().encode(after), CLEAN_TAG, write);
     await this.#record(place, after, safe, context, options.recorded);
     const entry =
       safe.kind === 'save'

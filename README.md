@@ -227,6 +227,8 @@ Approvals cover a guest's message, every tool call in a guest's run, the owner's
 
 **A `sudo` from a guest's run says so.** It names the guest and the cone, and waits for a person, without the judge, Always or a sudo timestamp. When the guest's seat ends, it's withdrawn. A guest's run can't start a dream, change the cone's model or thaw a conversation.
 
+**Changed instructions stay out of the prompt.** SLICC doesn't use `AGENTS.md` files, skills or role memory changed while a guest's program, or one it can't identify, was running. It tells you which; save the file again to use it.
+
 ### Approval policy
 
 Owner devices set it with `approvalPolicySet`: `sudo.approver` (`user`, or `agent` for the judge), `sudo.runLate.maxAgeMinutes` (1440; `0` turns Run now off), `owner.tools` (`off`, `user` or `agent`), `guests.maxSeatDays` (30) and the gates guests may use.

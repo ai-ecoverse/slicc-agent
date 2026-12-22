@@ -1,0 +1,93 @@
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Agents } from '../agents.ts';
+import type { LickTarget } from '../licks/lick.ts';
+import type { Licks } from '../licks/licks.ts';
+import { hash } from '../licks/sources.ts';
+import type { Mark } from './doc.ts';
+
+export const TELL_MS = 1000;
+
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+export const plain = (text: string): string =>
+  text.replace(
+    HIDDEN,
+    (char) => `⟨U+${(char.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, '0')}⟩`
+  );
+
+export function whyText(mark: Pick<Mark, 'why' | 'names'>): string {
+  if (mark.why === 'unknown')
+    return "it was changed while a program SLICC can't identify was running";
+  const names = mark.names.length ? ` (${mark.names.map(plain).join(', ')})` : '';
+  return `it was changed while a guest's program${names} was running`;
+}
+
+export const shownAt = (path: string): string => plain(path.replace(/^\/home\/[^/]+(?=\/|$)/, '~'));
+
+type Told = { path: string; mark: Mark | null; cone: string };
+
+type Marked = { path: string; mark: Mark };
+
+export function hintLick(paths: readonly string[], target: LickTarget) {
+  return {
+    channel: 'fswatch' as const,
+    source: 'instructions',
+    title: 'Instructions changed since the first guest seat',
+    text: 'SLICC now keeps track of who changes instructions, and these changed before that',
+    body: [
+      ...paths.map((path) => `- ${shownAt(path)}`),
+      'They changed since the first guest seat on this cone, and they are used as they are. Tell the user, so they can look at them.',
+    ].join('\n'),
+    target,
+    coalesce: false,
+    eventId: `before:${hash(paths.join('\n'))}`,
+  };
+}
+
+export function changedLick(told: readonly Marked[], target: LickTarget) {
+  const lines = told.map(({ path, mark }) => `- ${shownAt(path)}: ${whyText(mark)}.`);
+  const one = told.length === 1;
+  return {
+    channel: 'fswatch' as const,
+    source: 'instructions',
+    title: one
+      ? `Not used: ${shownAt((told[0] as Marked).path)}`
+      : `${told.length} files aren't used`,
+    text: `SLICC leaves ${one ? 'a file' : `${told.length} files`} of instructions out of the prompt`,
+    body: [
+      ...lines,
+      "Tell the user. If the change is theirs, they save the file again while no guest's program is running, and it's used again.",
+    ].join('\n'),
+    target,
+    severity: 'warn' as const,
+    coalesce: false,
+    eventId: `changed:${hash(told.map(({ path, mark }) => `${path} ${mark.digest} ${mark.modified}`).join('\n'))}`,
+  };
+}
+
+export function teller(licks: Pick<Licks, 'deliver'>, agents: Pick<Agents, 'state'>) {
+  const tell = new Map<string, Told>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    timer = undefined;
+    const all = [...tell.values()];
+    tell.clear();
+    for (const cone of new Set(all.map((told) => told.cone))) {
+      const mine = all.filter((told) => told.cone === cone);
+      const target: LickTarget = agents.state().cones[cone] ? `cone:${cone}` : 'cone';
+      const marked = mine.filter((told): told is Told & Marked => told.mark !== null);
+      const before = mine.filter((told) => told.mark === null).map(({ path }) => path);
+      for (const lick of [
+        ...(marked.length ? [changedLick(marked, target)] : []),
+        ...(before.length ? [hintLick(before, target)] : []),
+      ])
+        void licks.deliver(lick, BACKGROUND_CONTEXT).catch(() => undefined);
+    }
+  };
+  const later = (told: Told) => {
+    tell.set(told.path, told);
+    timer ??= setTimeout(flush, TELL_MS);
+  };
+
+  return { later, stop: () => clearTimeout(timer) };
+}

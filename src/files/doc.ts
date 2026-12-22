@@ -1,0 +1,35 @@
+import { defineDoc } from '@earendil-works/pi-durable';
+import { boundedDeltas } from '../checkpoints.ts';
+import type { Span } from './around.ts';
+
+export type Why = 'guest' | 'unknown';
+
+export type Mark = {
+  digest: string;
+  why: Why;
+  names: string[];
+  modified: number;
+};
+
+export type FileRecord = {
+  digest: string;
+  at: number;
+  parts: Record<string, string>;
+  text?: string;
+  mark?: Mark;
+};
+
+export type FileTrust = {
+  since: number | null;
+  spans: Span[];
+  files: Record<string, FileRecord>;
+  wrote: Record<string, { sha: string; tag: string | null; at: number }>;
+};
+
+export const FileTrustDoc = defineDoc<FileTrust>({
+  kind: 'slicc.file-trust',
+  checkpointWhen: boundedDeltas,
+  version: 1,
+  scope: 'session',
+  initial: () => ({ since: null, spans: [], files: {}, wrote: {} }),
+});
