@@ -20,10 +20,18 @@ async function boot(page, steps, before = '') {
     async ({ steps, before }) => {
       const { bootKernel } = await import('/kernel.js');
       await import('/dist-test/page.js');
-      const kernel = await bootKernel({}, { users: 'enforce' });
+      const r = {};
+      const kernel = await bootKernel(
+        {},
+        {
+          users: 'enforce',
+          requestDirectory: async () =>
+            (await navigator.storage.getDirectory()).getDirectoryHandle('picked', { create: true }),
+          onMountPending: (medium) => void (r.medium = medium),
+        }
+      );
       const query = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
       const person = JSON.stringify({ kind: 'user', where: 'terminal:1' });
-      const r = {};
       r.root = (command) => kernel.run(['bash', '-c', command], {});
       r.cone = (command) => kernel.run(['bash', '-c', command], { user: 'cone', tag: person });
       if (before) {
@@ -518,4 +526,297 @@ test('without a guest seat, what the owner saves in a terminal while a job witho
     words
   );
   assert.deepEqual(seen, { before: [words[0]], ran: true, after: [words[1]], licks: 0 });
+});
+
+test("a watch, a webhook and a crontab file changed while a guest's program was running are not used, the cone is told, also about a plugin's server file, in a run without the owner's rights, while the owner's own keep working and saving one again starts it", async (t) => {
+  const page = await chrome.page(t);
+  const hook = (name) => `echo '{"message":"${name} hook"}' > ~/.slicc/webhooks/${name}.json`;
+  const watch = (name) =>
+    `echo '{"path":"~/${name}","message":"${name} watch","debounce":100}' > ~/.slicc/watches/${name}.json`;
+  const plugin =
+    'mkdir -p ~/.agents/plugins/odd/.claude-plugin; echo \'{"name":"odd"}\' > ~/.agents/plugins/odd/.claude-plugin/plugin.json; echo nope > ~/.agents/plugins/odd/.mcp.json';
+  const job = (name) => `printf '0 3 * * * cone ${name} job\\n' > ~/.slicc/crontab`;
+  await boot(
+    page,
+    [
+      bash(once('plant', [hook('planted'), watch('planted'), job('planted'), plugin].join('; '))),
+      answer('Guest done.'),
+      ...Array(16).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.slicc/webhooks ~/.slicc/watches ~/own ~/planted',
+      hook('own'),
+      watch('own'),
+      job('own'),
+    ].join('; ')
+  );
+  const seen = await staged(
+    page,
+    'planted sources',
+    async ({ save, crontab }) => {
+      const { guest, said, go, end, root, cone, licks, until, pause, local, close } = globalThis.r;
+      const heard = (name) => licks().some(({ title }) => title.startsWith(`${name}: `));
+      const send = async (name) =>
+        (await cone(`agent send cone --lick=webhook --source ${name} hi`)).status;
+      const table = async () => (await root('crontab -u cone -l')).stdout;
+      await guest('Start it.');
+      await said('Guest done.');
+      await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
+      await go('plant');
+      const names = ['webhooks/planted.json', 'watches/planted.json', 'crontab'];
+      const told = () =>
+        licks()
+          .map(({ body }) => body)
+          .join('\n');
+      await until(() => names.every((name) => told().includes(`~/.slicc/${name}: `)), 'messages');
+      const out = { planted: await send('planted'), own: await send('own') };
+      const problem = () => {
+        const { entries } = local.views.value.cone;
+        const from = entries.findIndex(
+          ({ kind, model }) =>
+            kind === 'pi.user' && JSON.stringify(model).includes('MCP config problem')
+        );
+        const next = entries.slice(from + 1);
+        const answered = next.findIndex(({ kind }) => kind === 'pi.assistant');
+        return from < 0 || answered < 0 ? undefined : next.slice(0, answered);
+      };
+      const run = await until(problem, "the message about the plugin's file");
+      out.marked = run.some(({ kind }) => kind === 'slicc.tainted');
+      await root('touch /home/cone/planted/a /home/cone/own/a');
+      await until(() => heard('own'), 'the own watch');
+      await pause(1000);
+      out.watched = heard('planted');
+      out.table = await table();
+      await end('plant');
+      await cone(save);
+      await cone(crontab);
+      await until(async () => (await send('planted')) === 0, 'the saved webhook');
+      await until(async () => (await table()).includes('planted job'), 'the saved job');
+      await root('touch /home/cone/planted/b');
+      await until(() => heard('planted'), 'the saved watch');
+      await close();
+      return out;
+    },
+    { save: [hook('planted'), watch('planted')].join('; '), crontab: job('planted') }
+  );
+  assert.deepEqual(
+    { ...seen, table: undefined },
+    { planted: 1, own: 0, marked: true, watched: false, table: undefined }
+  );
+  assert.match(seen.table, /own job/);
+  assert.doesNotMatch(seen.table, /planted job/);
+});
+
+test("a skill in a mounted folder changed while a guest's program was running stays out, the message says why, and once that program has ended the owner's save is used, and so is a skill the owner deletes a file from", async (t) => {
+  const page = await chrome.page(t);
+  const md = (name, about) => `printf '%s' '${skill(name, about)}' > `;
+  await boot(
+    page,
+    [
+      answer('First done.'),
+      bash(once('mounted', `${md('far', 'CHANGED-SKILL')}/mnt/kb/far/SKILL.md`)),
+      answer('Guest done.'),
+      ...Array(12).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.pi/agent/skills/near',
+      `${md('near', 'NEAR-SKILL')}~/.pi/agent/skills/near/SKILL.md`,
+      'echo echo old > ~/.pi/agent/skills/near/old.sh',
+    ].join('; ')
+  );
+  const words = ['FAR-SKILL', 'CHANGED-SKILL', 'SAVED-SKILL', 'NEAR-SKILL'];
+  const seen = await staged(
+    page,
+    'a mounted skill',
+    async ({ words, first, saved }) => {
+      const { guest, said, ask, prompt, go, end, root, cone, licks, until, pause, kernel, close } =
+        globalThis.r;
+      const [uid, gid] = (await root('id -u cone; id -g cone')).stdout.trim().split('\n');
+      await root('mkdir -p /mnt/kb');
+      await kernel.mount({
+        type: 'fsa',
+        source: 'none',
+        target: '/mnt/kb',
+        options: { uid, gid, umask: '077' },
+      });
+      await until(() => globalThis.r.medium, 'the mounted folder');
+      await globalThis.r.medium.insert();
+      await cone(`mkdir -p /mnt/kb/far; ${first}; ln -s /mnt/kb/far ~/.pi/agent/skills/far`);
+      await pause(2500);
+      await ask('First.', 'First done.');
+      const out = { first: prompt(words) };
+      await guest('Start it.');
+      await said('Guest done.');
+      await go('mounted');
+      await ask('Second.', 'Noted.');
+      out.changed = prompt(words);
+      const told = () =>
+        licks()
+          .map(({ body }) => body)
+          .join('\n');
+      await until(() => told().includes('skills/far: '), 'the message');
+      await end('mounted');
+      await cone(`${saved}; rm ~/.pi/agent/skills/near/old.sh`);
+      await pause(4000);
+      await ask('Third.', 'Noted.');
+      out.saved = prompt(words);
+      out.told = told();
+      await close();
+      return out;
+    },
+    {
+      words,
+      first: `${md('far', 'FAR-SKILL')}/mnt/kb/far/SKILL.md`,
+      saved: `${md('far', 'SAVED-SKILL')}/mnt/kb/far/SKILL.md`,
+    }
+  );
+  assert.deepEqual(seen.first, ['FAR-SKILL', 'NEAR-SKILL']);
+  assert.deepEqual(seen.changed, ['NEAR-SKILL']);
+  assert.deepEqual(seen.saved, ['SAVED-SKILL', 'NEAR-SKILL']);
+  assert.match(
+    seen.told,
+    /skills\/far: it's in a mounted folder, which keeps no change times, so it may have been changed while a guest's program \(Anna\) was running\./
+  );
+  assert.doesNotMatch(seen.told, /skills\/near/);
+});
+
+test("a watch's message about a file a guest's program created starts a run that is reviewed as the guest's, in the home folder and outside it, while one about the owner's own file doesn't", async (t) => {
+  const page = await chrome.page(t);
+  const watch = (name, path) =>
+    `echo '{"path":"${path}","message":"New file.","debounce":100}' > ~/.slicc/watches/${name}.json`;
+  const files =
+    'touch ~/inbox/from-guest; until [ -e /tmp/second ]; do sleep 0.2; done; touch /srv/inbox/from-guest';
+  await boot(
+    page,
+    [
+      bash(once('drop', files)),
+      answer('Guest done.'),
+      bash('touch /tmp/by-home'),
+      answer('Home done.'),
+      bash('touch /tmp/by-srv'),
+      answer('Outside done.'),
+      bash('touch /tmp/by-own'),
+      answer('Own done.'),
+      ...Array(4).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.slicc/watches ~/inbox',
+      watch('home', '~/inbox'),
+      watch('outside', '/srv/inbox'),
+    ].join('; ')
+  );
+  const seen = await staged(page, "a watch's message", async () => {
+    const { guest, said, root, cone, until, pause, local, model, close } = globalThis.r;
+    await root('mkdir -p /srv/inbox && chown cone:cone /srv/inbox');
+    await cone('touch ~/.slicc/watches/outside.json');
+    await pause(1500);
+    await guest('Start it.');
+    await said('Guest done.');
+    await pause(2500);
+    const review = async (what) => {
+      const item = await until(
+        () => local.approvals.value.find(({ state }) => state === 'pending'),
+        what
+      );
+      await model.approvals.decide(item.id, 'deny');
+      return [item.kind, item.requester.name, item.detail.summary];
+    };
+    const made = async (name) => (await root(`test -e /tmp/by-${name}`)).status === 0;
+    const out = { reviews: [] };
+    await root('touch /tmp/drop');
+    out.reviews.push(await review('the review of the first call'));
+    await said('Home done.');
+    await pause(2500);
+    await root('touch /tmp/second');
+    out.reviews.push(await review('the review of the second call'));
+    await said('Outside done.');
+    await root('touch /tmp/drop-end');
+    await pause(6000);
+    await cone('echo mine > ~/inbox/mine');
+    await said('Own done.');
+    out.made = [await made('home'), await made('srv'), await made('own')];
+    out.pending = local.approvals.value.filter(({ state }) => state === 'pending').length;
+    await close();
+    return out;
+  });
+  assert.deepEqual(seen, {
+    reviews: [
+      ['guest-tool', 'Anna', 'touch /tmp/by-home'],
+      ['guest-tool', 'Anna', 'touch /tmp/by-srv'],
+    ],
+    made: [false, false, true],
+    pending: 0,
+  });
+});
+
+test("a watch's message that joins one still waiting, about a file changed while a program SLICC can't identify was running, doesn't enter the owner's run that is going, and its own run has no rights of the owner's", async (t) => {
+  const page = await chrome.page(t);
+  await boot(
+    page,
+    [
+      bash('echo one'),
+      bash('echo two'),
+      bash('touch /tmp/by-owner'),
+      answer('Owner done.'),
+      bash('touch /tmp/by-message'),
+      answer('Message done.'),
+      ...Array(4).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.slicc/watches ~/inbox',
+      `echo '{"path":"~/inbox","debounce":100}' > ~/.slicc/watches/inbox.json`,
+    ].join('; ')
+  );
+  const seen = await staged(page, 'a message that joins another', async () => {
+    const { seat, said, cone, kernel, root, until, pause, local, model, licks, close } =
+      globalThis.r;
+    await seat();
+    await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
+    await local.control.approvalPolicySet({ owner: { tools: 'user' } }, BACKGROUND_CONTEXT);
+    await pause(2500);
+    const call = (what) =>
+      until(() => local.approvals.value.find(({ state }) => state === 'pending'), what);
+    const reviews = [];
+    const allow = async (what) => {
+      const item = await call(what);
+      reviews.push([item.kind, item.detail.summary]);
+      await model.approvals.decide(item.id, 'once');
+      await until(
+        () => local.approvals.value.find(({ id }) => id === item.id).state !== 'pending',
+        `${what} answered`
+      );
+    };
+    await model.agent.send(model.agent.active(), 'Do three things.');
+    await call('the first call');
+    await cone('touch ~/inbox/first');
+    await pause(1500);
+    await kernel.run(['bash', '-c', 'touch ~/inbox/second; sleep 3'], { user: 'cone' });
+    await pause(6000);
+    await cone('touch ~/inbox/third');
+    await pause(1500);
+    await allow('the first call');
+    await call('the second call');
+    await pause(4500);
+    await allow('the second call');
+    await allow('the third call');
+    await said('Owner done.');
+    await said('Message done.');
+    const made = async (name) => (await root(`test -e /tmp/by-${name}`)).status === 0;
+    const out = {
+      reviews,
+      made: [await made('owner'), await made('message')],
+      told: licks().map(({ body }) => body.replaceAll('/home/cone/inbox/', '')),
+    };
+    await close();
+    return out;
+  });
+  assert.deepEqual(seen, {
+    reviews: [
+      ['owner-tool', 'echo one'],
+      ['owner-tool', 'echo two'],
+      ['owner-tool', 'touch /tmp/by-owner'],
+    ],
+    made: [true, false],
+    told: ['changed first', 'changed second\nchanged third'],
+  });
 });

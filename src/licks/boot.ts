@@ -6,6 +6,9 @@ import {
   type Harness,
 } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
+import { TAINTED_KIND } from '../guests/attribution.ts';
+import { distinctTaints, type InheritedTaint, markedTaints } from '../guests/guard.ts';
+import { taggedTaints, UNKNOWN } from '../guests/tags.ts';
 import { GONE } from '../kernel/exec.ts';
 import { type Job, type Jobs, shortCommand } from '../kernel/jobs.ts';
 import type { Deliver } from './fswatch.ts';
@@ -45,23 +48,28 @@ interface Block {
   arguments?: { command?: unknown };
 }
 
-type Call = { id: string | undefined; command: string; at: number };
+type Call = { id: string | undefined; command: string; at: number; taints: InheritedTaint[] };
 
 function bashCalls(entries: readonly EntryRecord[], after: number): Call[] {
   const calls: Call[] = [];
   let reacting = false;
+  let taints: InheritedTaint[] = [];
   for (const entry of entries) {
     if (entry.kind === 'pi.user') {
       const lick = entryLick(entry);
       reacting = lick !== undefined && BOOT_CHANNELS.has(lick.channel);
     }
-    if (reacting || entry.kind !== 'pi.assistant' || Number(entry.id) <= after) continue;
+    if (entry.kind === TAINTED_KIND) taints = markedTaints(entry.data) ?? [UNKNOWN];
+    if (entry.kind !== 'pi.assistant') continue;
+    const marks = taints;
+    taints = [];
+    if (reacting || Number(entry.id) <= after) continue;
     const message = entry.model?.[0] as { content?: unknown; timestamp?: unknown } | undefined;
     const at = typeof message?.timestamp === 'number' ? message.timestamp : 0;
     for (const block of Array.isArray(message?.content) ? (message.content as Block[]) : []) {
       const command = block.arguments?.command;
       if (block.type === 'toolCall' && block.name === 'bash' && typeof command === 'string')
-        calls.push({ id: block.id, command, at });
+        calls.push({ id: block.id, command, at, taints: marks });
     }
   }
   return calls;
@@ -89,16 +97,16 @@ function ended(entries: readonly EntryRecord[]): Set<string> {
   return done;
 }
 
-export function interruptedCommands(
+export function interruptedCalls(
   entries: readonly EntryRecord[],
   after: number,
   boot: string
-): string[] {
+): Call[] {
   const done = ended(entries);
   const booted = (Number(boot) + 1) * 1000;
-  return bashCalls(entries, after)
-    .filter((call) => call.at < booted && !(call.id !== undefined && done.has(call.id)))
-    .map((call) => shortCommand(call.command));
+  return bashCalls(entries, after).filter(
+    (call) => call.at < booted && !(call.id !== undefined && done.has(call.id))
+  );
 }
 
 function upgraded(from: string, to: string, upgrades: number) {
@@ -137,7 +145,12 @@ function restartBody(interrupted: readonly string[], jobs: readonly Job[]): stri
     : 'Files are unchanged. Start again whatever you still need running.';
 }
 
-function restarted(boot: string, jobs: readonly Job[], interrupted: readonly string[]) {
+function restarted(
+  boot: string,
+  jobs: readonly Job[],
+  interrupted: readonly string[],
+  taints: readonly InheritedTaint[]
+) {
   return {
     channel: 'session-reload',
     source: 'kernel',
@@ -146,6 +159,7 @@ function restarted(boot: string, jobs: readonly Job[], interrupted: readonly str
     body: restartBody(interrupted, jobs),
     target: 'cone',
     eventId: `boot:${boot}`,
+    ...(taints.length ? { taints, followUp: true } : {}),
   } as const;
 }
 
@@ -167,11 +181,16 @@ export async function bootLicks(
   const before = state?.jobs ?? [];
   if (facts.boot !== null && state?.boot && facts.boot !== state.boot) {
     const commands = bashCommands(entries, state.mark);
-    if (commands.length || before.length)
-      await deliver(
-        restarted(facts.boot, before, interruptedCommands(entries, state.mark, facts.boot)),
-        context
-      );
+    if (commands.length || before.length) {
+      const cut = interruptedCalls(entries, state.mark, facts.boot);
+      const tags = before.flatMap(({ tag }) => tag ?? []);
+      const taints = distinctTaints([
+        ...cut.flatMap((call) => call.taints),
+        ...(await taggedTaints(harness, tags, context)),
+      ]);
+      const names = cut.map(({ command }) => shortCommand(command));
+      await deliver(restarted(facts.boot, before, names, taints), context);
+    }
   } else if (facts.boot !== null && facts.boot === state?.boot) jobs?.adopt(before);
   const { entries: after } = await cone.context(context);
   const mark = Number(after.at(-1)?.id ?? 0);

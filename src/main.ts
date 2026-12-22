@@ -601,12 +601,19 @@ function piExtensions(registry: Registry, env: ExecutionEnv, enabled?: boolean) 
     : Promise.resolve(NO_EXTENSIONS);
 }
 
-async function asking(host: AgentHost, agent: Agent, { extensions }: Extended, licks: Licks) {
+async function asking(
+  host: AgentHost,
+  agent: Agent,
+  { extensions }: Extended,
+  licks: Licks,
+  { marks }: Pick<Trust, 'marks'>
+) {
   const agentId = agent.agents.state().active;
   await extensions.attach({
     harness: agent.harness,
     approvals: host.approvals,
     licks,
+    marks,
     agentId,
     home: HOME,
   });
@@ -644,6 +651,10 @@ function trusting(client: KernelClient, groups: ProcessGroups, opened: () => Age
 
 function changesOf({ agents }: Agent, env: ExecutionEnv, vault: Vault) {
   return attachChanges({ agents, env, reloadMs: CHANGES_MS, floor: vault.state });
+}
+
+function monitorOf(kernel: KernelClient, groups: ProcessGroups, users: UserClients | undefined) {
+  return { kernel, groups, ...(users ? { users: () => users.users.list() } : {}) };
 }
 
 function mcpReach(
@@ -698,12 +709,14 @@ export async function start(
   opened = agent;
   attachWorkerLease(lease, agent.agents, agent.harness);
   await people?.start(agent.agents);
-  const trusted = { ...at, trust: await files.start(agent, licks.licks) };
+  const trust = await files.start(agent, licks.licks);
+  const trusted = { ...at, trust };
   const freezer = freezerOf(agent, { home, memory, titles, people, users, ready, licks });
   await freezer.swept;
   const sources = licks.attach(agent, {
     env: home,
     home: HOME,
+    trust,
     models,
     activity: parts.activity,
     jobs: parts.jobs,
@@ -725,7 +738,7 @@ export async function start(
   const mcpRuntime = await mcp.attach(
     {
       env: home,
-      ...at,
+      ...trusted,
       ...mcpVault(vault, ready),
       licks: licks.licks,
       fetch: transport,
@@ -790,7 +803,7 @@ export async function start(
     licks: licks.licks,
     env: home,
     home: HOME,
-    trust: trusted.trust,
+    trust,
     ...(await people?.gelatiere(home)),
     scoops: scoops.scoops,
     roles: runtime.roles,
@@ -820,13 +833,9 @@ export async function start(
     secrets: hostSecrets(vault, names, [names, records, endpoints]),
     uploads: { env: environment, sees: seesImages.bind(null, models), staging },
     runs: { kernel: client, boot: booted.boot, ...options.runTimes },
-    monitor: {
-      kernel: client,
-      groups: parts.groups,
-      ...(users ? { users: () => users.users.list() } : {}),
-    },
+    monitor: monitorOf(client, parts.groups, users),
   });
-  return closing(await asking(host, agent, ready, licks.licks), staging, lease, trusted.trust);
+  return closing(await asking(host, agent, ready, licks.licks, trust), staging, lease, trust);
 }
 
 async function installCoding(

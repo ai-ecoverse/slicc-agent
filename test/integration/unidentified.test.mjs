@@ -218,6 +218,60 @@ test("a cron job SLICC can't identify keeps its cron licks and its cone is told 
   assert.deepEqual(seen.webhook, [1, refused('agent')]);
 });
 
+for (const guests of [false, true])
+  test(`the cone ${guests ? "can't look at the crontab in the run about a cron job SLICC can't identify, once there was a guest seat" : "looks at the crontab in the run about a cron job SLICC can't identify, if there never was a guest seat"}`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(
+      page,
+      [
+        bash('crontab -l > ~/looked.tmp; mv ~/looked.tmp ~/looked.out'),
+        answer('Looked.'),
+        ...Array(4).fill(answer('Noted.')),
+      ],
+      { clock: true }
+    );
+    const seen = await staged(
+      page,
+      'the run about a cron job',
+      async (guests) => {
+        const { root, read, said, clock, base, until, licks, local, close } = globalThis.r;
+        if (guests) {
+          await local.control.guestOpen(
+            {
+              id: 'seat-1',
+              label: 'Anna',
+              agentId: 'cone',
+              expiresAt: null,
+              gates: { messages: 'off', tools: 'user' },
+            },
+            BACKGROUND_CONTEXT
+          );
+          await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
+        }
+        await root("printf '# name: old\\n0 * * * * agent list\\n' | crontab -u cone -");
+        await until(
+          async () => (await read('/var/spool/cron/stamp')).includes('old'),
+          'cron to load it'
+        );
+        clock(base + 61_000);
+        await said('Looked.');
+        const out = {
+          told: licks().filter(([, text]) => text.includes("can't use")).length,
+          looked: (await read('/home/cone/looked.out')).includes('agent list'),
+          blocked: local.views.value.cone.entries.some(
+            ({ kind, model }) =>
+              kind === 'pi.tool-result' &&
+              JSON.stringify(model).includes('A guest started this run')
+          ),
+        };
+        await close();
+        return out;
+      },
+      guests
+    );
+    assert.deepEqual(seen, { told: 1, looked: !guests, blocked: guests });
+  });
+
 test("a guest's run can't start a dream, change the cone's model or thaw a conversation, and can still list them, while the cone's own run can", async (t) => {
   const page = await chrome.page(t);
   const tries = (name) =>

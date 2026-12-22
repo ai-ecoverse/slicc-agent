@@ -19,12 +19,14 @@ export const plain = (text: string): string =>
 const uncheckedText = (problem: string): string =>
   `SLICC can't check whether a guest's program changed it (${plain(problem)})`;
 
-export function whyText(mark: Pick<Mark, 'why' | 'names' | 'problem'>): string {
+export function whyText(mark: Pick<Mark, 'why' | 'names' | 'mounted' | 'problem'>): string {
   if (mark.problem !== undefined) return uncheckedText(mark.problem);
-  if (mark.why === 'unknown')
-    return "it was changed while a program SLICC can't identify was running";
+  const changed = mark.mounted
+    ? "it's in a mounted folder, which keeps no change times, so it may have been changed"
+    : 'it was changed';
+  if (mark.why === 'unknown') return `${changed} while a program SLICC can't identify was running`;
   const names = mark.names.length ? ` (${mark.names.map(plain).join(', ')})` : '';
-  return `it was changed while a guest's program${names} was running`;
+  return `${changed} while a guest's program${names} was running`;
 }
 
 export const shownAt = (path: string): string => plain(path.replace(/^\/home\/[^/]+(?=\/|$)/, '~'));
@@ -45,8 +47,8 @@ export function hintLick(paths: readonly string[], target: LickTarget) {
   return {
     channel: 'fswatch' as const,
     source: 'instructions',
-    title: 'Instructions changed since the first guest seat',
-    text: 'SLICC now keeps track of who changes instructions, and these changed before that',
+    title: 'Files changed since the first guest seat',
+    text: 'SLICC now keeps track of who changes the files it follows, and these changed before that',
     body: [
       ...paths.map((path) => `- ${shownAt(path)}`),
       'They changed since the first guest seat on this cone, and they are used as they are. Tell the user, so they can look at them.',
@@ -81,10 +83,10 @@ export function changedLick(told: readonly Marked[], target: LickTarget) {
     title: one
       ? `Not used: ${shownAt((told[0] as Marked).path)}`
       : `${told.length} files aren't used`,
-    text: `SLICC leaves ${one ? 'a file' : `${told.length} files`} of instructions out of the prompt`,
+    text: `SLICC doesn't use ${one ? 'a changed file' : `${told.length} changed files`}`,
     body: [
       ...lines,
-      "Tell the user. If the change is theirs, they save the file again while no guest's program is running, and it's used again.",
+      "Tell the user. If the change is theirs, they save the file again while no guest's program is running, in a skill each changed file, and it's used again.",
     ].join('\n'),
     target,
     severity: 'warn' as const,

@@ -14,6 +14,7 @@ import {
   personal,
 } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
+import type { PlaceTrust } from '../files/places.ts';
 import type { Licks } from '../licks/index.ts';
 import { type AdaptHost, adapt, type PiFactory } from './adapt.ts';
 import { extensionPackages, extensionRoots, type Problem } from './discover.ts';
@@ -46,6 +47,7 @@ export interface ExtensionsHost {
   harness: Pick<Harness, 'commit' | 'snapshot'>;
   approvals: Pick<Approvals, 'state' | 'request' | 'settled' | 'withdraw'>;
   licks: Pick<Licks, 'deliver'>;
+  marks: PlaceTrust['marks'];
   agentId: string;
   home: string;
   now?: () => number;
@@ -165,8 +167,14 @@ export async function setupPiExtensions(
     },
     async attach(host) {
       const now = host.now ?? Date.now;
-      const deliver = (problem: Problem) =>
-        host.licks.deliver(extensionLick(problem, host.home), BACKGROUND_CONTEXT);
+      const deliver = async (problem: Problem) => {
+        const taints = await host.marks(problem.path, BACKGROUND_CONTEXT);
+        const marked = taints.length ? { taints, followUp: true } : {};
+        await host.licks.deliver(
+          { ...extensionLick(problem, host.home), ...marked },
+          BACKGROUND_CONTEXT
+        );
+      };
       const denied =
         (await host.harness.snapshot(PiExtensionsDoc, BACKGROUND_CONTEXT))?.denied ?? [];
       const waiting = candidates.filter(

@@ -179,6 +179,7 @@ function merge(pending: Pending, event: LickEvent, now: number): Pending {
     items,
     body: event.body ?? pending.body,
     ...taints,
+    ...(pending.followUp || event.followUp ? { followUp: true } : {}),
   };
 }
 

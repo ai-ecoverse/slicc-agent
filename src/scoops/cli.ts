@@ -3,9 +3,10 @@ import type { Harness } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { Agents, AgentsState } from '../agents.ts';
 import { guestTagged, identified, recordedTags } from '../approvals/attributed.ts';
+import { hadGuests } from '../files/doc.ts';
 import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
 import { reviewersOf } from '../guests/scoop.ts';
-import { taggedTaints } from '../guests/tags.ts';
+import { taggedTaints, UNKNOWN } from '../guests/tags.ts';
 import { CONE_PREFIX } from '../kernel/accounts.ts';
 import type { Lineage } from '../kernel/lineage.ts';
 import { resolve } from '../kernel/paths.ts';
@@ -291,6 +292,9 @@ export const unidentified = (as: string): string =>
 
 async function refusedJob(deps: Deps, request: Request, context: Context): Promise<void> {
   const job = request.cron?.job as string;
+  const marked = (await hadGuests(deps.harness, context))
+    ? { taints: [UNKNOWN], followUp: true }
+    : {};
   await deps.licks?.deliver(
     {
       channel: 'cron',
@@ -302,6 +306,7 @@ async function refusedJob(deps: Deps, request: Request, context: Context): Promi
       severity: 'warn',
       coalesce: false,
       eventId: `unidentified:${request.user ?? ROOT_USER}:${job}:${request.as}`,
+      ...marked,
     },
     context
   );

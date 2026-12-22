@@ -441,8 +441,8 @@ export class SliccKernelEnv implements ExecutionEnv {
     let recorded: Promise<void> | undefined;
     const tracked =
       jobs && typeof command === 'string'
-        ? (process: KernelProcess) => {
-            recorded = jobs.started(client, command, process);
+        ? (process: KernelProcess, tag?: string) => {
+            recorded = jobs.started(client, command, process, tag);
           }
         : undefined;
     const groups = this.#groups;
@@ -465,14 +465,14 @@ export class SliccKernelEnv implements ExecutionEnv {
     line: string | readonly string[],
     options: ShellExecOptions | undefined,
     context: Context,
-    tracked: ((process: KernelProcess) => void) | undefined
+    tracked: ((process: KernelProcess, tag?: string) => void) | undefined
   ): Promise<Result<ShellExecResult, ExecutionError>> {
     for (let wait = groups.pending(owner); wait; wait = groups.pending(owner)) await wait;
     const pgid = groups.shared(owner);
     const release = pgid === undefined && groups.joins() ? groups.reserve(owner) : () => undefined;
     const spawned = (process: KernelProcess, tag?: string) => {
       groups.track(owner, process, tag);
-      tracked?.(process);
+      tracked?.(process, tag);
       release();
     };
     const join = groups.joins()

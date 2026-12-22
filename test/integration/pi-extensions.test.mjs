@@ -657,3 +657,95 @@ test("pi.exec from a hook runs nothing, even while one of the extension's own to
     /^code 1: pi\.exec runs a command only inside one of the extension's own tool calls/
   );
 });
+
+test("the message about a broken pi extension a guest's program left starts a run that is reviewed as the guest's, and one about the owner's own broken extension doesn't", async (t) => {
+  const page = await chrome.page(t);
+  const broken = (name) => {
+    const dir = `/usr/local/share/pnpm/global/v11/${name}/node_modules/pi-${name}`;
+    const manifest = JSON.stringify({
+      name: `pi-${name}`,
+      version: '1.0.0',
+      pi: { extensions: ['./none.js'] },
+    });
+    return `mkdir -p ${dir}; echo '${manifest}' > ${dir}/package.json`;
+  };
+  const leave = `(until [ -e /tmp/leave ]; do sleep 0.2; done; ${broken('theirs')}; touch /tmp/left; until [ -e /tmp/end ]; do sleep 0.2; done) > /dev/null 2>&1 &`;
+  await boot(page, {}, [
+    [tool('bash', { command: leave }), { answer: 'Guest done.' }],
+    [tool('bash', { command: 'touch /tmp/by-theirs' }), { answer: 'Theirs done.' }],
+    [tool('bash', { command: 'touch /tmp/by-mine' }), { answer: 'Mine done.' }],
+  ]);
+  const seen = await staged(
+    page,
+    'broken extensions',
+    async (mine) => {
+      const { r } = globalThis;
+      const run = (command) =>
+        new Promise((resolve, reject) => {
+          r.client
+            .spawn(['bash', '-c', command], {
+              tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }),
+            })
+            .then(({ exited }) => exited.then(resolve, reject), reject);
+        });
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const review = async (decision) => {
+        const item = await r.until(
+          () => r.local.approvals.value.find(({ state }) => state === 'pending'),
+          'a call to review'
+        );
+        await r.model.approvals.decide(item.id, decision);
+        return [item.kind, item.requester.name, item.detail.summary];
+      };
+      await run('mkdir -p /usr/local/share/pnpm/global/v11');
+      await pause(2500);
+      const about = (name) => r.licks().filter(({ json }) => json.includes(`pi-${name}`)).length;
+      await r.local.control.guestOpen(
+        {
+          id: 'seat-1',
+          label: 'Anna',
+          agentId: 'cone',
+          expiresAt: null,
+          gates: { messages: 'off', tools: 'user' },
+        },
+        BACKGROUND_CONTEXT
+      );
+      const guest = track(
+        await connectGuest(await r.owner.port({ guest: { id: 'seat-1', label: 'Anna' } }))
+      );
+      await guest.control.send(
+        { text: 'Leave it.', whenBusy: 'followUp', requestId: null },
+        BACKGROUND_CONTEXT
+      );
+      await review('once');
+      await r.answered('Guest done.');
+      await guest.close();
+      await run('touch /tmp/leave');
+      await r.until(async () => (await run('test -e /tmp/left')) === 0, 'the extension');
+      await r.restart();
+      const out = { theirs: await review('deny') };
+      await r.answered('Theirs done.');
+      out.told = about('theirs');
+      await run('touch /tmp/end');
+      await pause(6000);
+      await run(mine);
+      await pause(1500);
+      await r.restart();
+      await r.answered('Mine done.');
+      out.mine = about('mine');
+      out.made = [await run('test -e /tmp/by-theirs'), await run('test -e /tmp/by-mine')];
+      out.pending = r.local.approvals.value.filter(({ state }) => state === 'pending').length;
+      await r.local.close();
+      await r.owner.release();
+      return out;
+    },
+    broken('mine')
+  );
+  assert.deepEqual(seen, {
+    theirs: ['guest-tool', 'Anna', 'touch /tmp/by-theirs'],
+    told: 1,
+    mine: 1,
+    made: [1, 0],
+    pending: 0,
+  });
+});

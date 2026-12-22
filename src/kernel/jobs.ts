@@ -1,10 +1,15 @@
 import { redacted } from '../monitor/redact.ts';
 import type { KernelClient, KernelProcess } from './client.ts';
 
-export type Job = { pid: number; pgid: number; command: string };
+export type Job = { pid: number; pgid: number; command: string; tag?: string };
 
 export interface Jobs {
-  started(client: KernelClient, command: string, process: KernelProcess): Promise<void>;
+  started(
+    client: KernelClient,
+    command: string,
+    process: KernelProcess,
+    tag?: string
+  ): Promise<void>;
   list(): Job[];
   adopt(jobs: readonly Job[]): void;
   watch(listener: () => Promise<void>): () => void;
@@ -59,7 +64,7 @@ export function backgroundJobs(
   const running = new Set<number>();
   const listeners = new Set<() => Promise<void>>();
   let timer: ReturnType<typeof setInterval> | undefined;
-  const list = () => [...jobs.values()].map(({ pid, pgid, command }) => ({ pid, pgid, command }));
+  const list = () => [...jobs.values()].map(({ client: _, ...job }) => job);
   const orphans = (table: readonly Row[], pgid: number, after: number) =>
     table.filter(
       (row) =>
@@ -70,8 +75,8 @@ export function backgroundJobs(
         !running.has(row.pid) &&
         !jobs.has(row.pid)
     );
-  const keep = (rows: readonly Row[], pgid: number, command: string, owner: Ps) => {
-    for (const row of rows) jobs.set(row.pid, { pid: row.pid, pgid, command, client: owner });
+  const keep = (rows: readonly Row[], job: Omit<Job, 'pid'>, owner: Ps) => {
+    for (const row of rows) jobs.set(row.pid, { ...job, pid: row.pid, client: owner });
   };
   const schedule = () => {
     const wanted = jobs.size > 0 && listeners.size > 0;
@@ -91,7 +96,7 @@ export function backgroundJobs(
     for (const [pid, job] of [...jobs])
       if (job.client === owner && !alive.has(pid)) {
         gone = jobs.delete(pid);
-        keep(orphans(table, job.pgid, pid), job.pgid, job.command, owner);
+        keep(orphans(table, job.pgid, pid), job, owner);
       }
     return gone;
   };
@@ -103,20 +108,26 @@ export function backgroundJobs(
     }
     if (gone) await changed();
   }
-  async function survivors(owner: Ps, command: string, process: KernelProcess): Promise<void> {
+  async function survivors(
+    owner: Ps,
+    command: string,
+    process: KernelProcess,
+    tag: string | undefined
+  ): Promise<void> {
     const table = await boundedPs(owner, warn, bound);
     if (!table) return;
     const found = orphans(table, process.pgid, process.pid);
-    keep(found, process.pgid, shortCommand(command), owner);
+    const job = { pgid: process.pgid, command: shortCommand(command) };
+    keep(found, tag === undefined ? job : { ...job, tag }, owner);
     if (sweep(owner, table) || found.length) await changed();
   }
   return {
-    async started(owner, command, process) {
+    async started(owner, command, process, tag) {
       if (!owner.ps) return;
       running.add(process.pid);
       const ended = () => {
         running.delete(process.pid);
-        return survivors(owner, command, process);
+        return survivors(owner, command, process, tag);
       };
       await process.exited.then(ended, ended).catch(() => undefined);
     },
