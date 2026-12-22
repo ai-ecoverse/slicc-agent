@@ -206,7 +206,11 @@ const models = /model/i;
 const unavailable =
   /access|invalid|not found|identifier|unsupported|not supported|isn['’]t supported|not available|isn['’]t available/i;
 
-const providerNames: Record<string, string> = { 'amazon-bedrock': 'Bedrock', adobe: 'Adobe' };
+const providerNames: Record<string, string> = {
+  'amazon-bedrock': 'Bedrock',
+  adobe: 'Adobe',
+  'google-vertex': 'Google Vertex AI',
+};
 const filtered =
   /Provider (?:stopped with|finish_reason): (?:content_filter(?:ed)?|guardrail_intervened|sensitive)|content[_ ]filter(?:ed|ing)?\b|guardrail[_ ]intervened/i;
 const refused =
@@ -232,6 +236,15 @@ function proxyRefusal(error: string): { message: string; detail: string } {
   }
 }
 
+function reasonOf(error: string): string {
+  try {
+    const { message } = (JSON.parse(error) as { error: { message?: unknown } }).error;
+    return typeof message === 'string' && message ? reasonOf(message) : error;
+  } catch {
+    return error;
+  }
+}
+
 export const CONNECT_IT = 'Connect it in Settings › Accounts.';
 export const PICK_ANOTHER = 'Pick another model.';
 export const LOG_IN_AGAIN = 'Log in again to continue.';
@@ -250,13 +263,14 @@ export function providerName(provider: string | undefined, fallback = 'The provi
 
 export function errorPart(error: string, provider?: string): MessagePart {
   const action = errorAction(error);
+  const reason = reasonOf(error);
   if (action === 'drop-turn') {
     return {
       type: 'error',
       message: filtered.test(error)
         ? "The model's content filter stopped this reply."
         : 'The model refused to answer this turn.',
-      detail: error,
+      detail: reason,
       action,
     };
   }
@@ -282,19 +296,19 @@ export function errorPart(error: string, provider?: string): MessagePart {
     };
   }
   if (action === 'settings') {
-    const lead = missing.test(error)
+    const lead = missing.test(reason)
       ? `${name} needs an API key.`
       : `${name} rejected the API key.`;
-    return { type: 'error', message: lead, detail: error, action, ...account };
+    return { type: 'error', message: lead, detail: reason, action, ...account };
   }
   return action === 'change-model'
     ? {
         type: 'error',
         message: "This model isn't available with the current account.",
-        detail: error,
+        detail: reason,
         action,
       }
-    : { type: 'error', message: error, action };
+    : { type: 'error', message: reason, action };
 }
 
 export function errorAction(message: string): ErrorAction {

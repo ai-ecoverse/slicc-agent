@@ -81,7 +81,7 @@ import { MCP_CALLBACK, mcpRedirect } from './oauth/callback.ts';
 import { type PluginPlace, pluginPlaces } from './plugins/plugins.ts';
 import { createPreviews } from './previews/index.ts';
 import { sliccPrompt } from './prompt.ts';
-import { AZURE, azureBase } from './providers.ts';
+import { AZURE, azureBase, VERTEX } from './providers.ts';
 import { ranExtension } from './ran/index.ts';
 import { createPages } from './remote/pages.ts';
 import { identity } from './scoops/identity.ts';
@@ -92,6 +92,7 @@ import {
   basesMatch,
   type ModelBases,
   modelRoute,
+  VERTEX_ENDPOINT,
   vaultEndpoints,
 } from './secrets/endpoints.ts';
 import { secretsExtension, shellGrants } from './secrets/extension.ts';
@@ -287,6 +288,7 @@ export function modelBases(
           ...models.getModels(provider.id).map((model) => model.baseUrl),
           ...(provider.id === BEDROCK ? BEDROCK_ENDPOINTS : []),
           ...(provider.id === AZURE ? [azureBase(env(provider.id) ?? {})] : []),
+          ...(provider.id === VERTEX ? [VERTEX_ENDPOINT] : []),
           ...(provider.id === LOCAL ? [env(provider.id)?.[LOCAL_BASE]] : []),
           ...(provider.id === COPILOT ? COPILOT_BASES : []),
         ].filter((url): url is string => typeof url === 'string' && url !== '')
