@@ -73,6 +73,27 @@ export async function outputOf(kernel: RunKernel, owner: Owner, id: string, sign
   return { stdout: `${dir}/${id}.out`, stderr: `${dir}/${id}.err` };
 }
 
+export async function blockOutput(
+  kernel: RunKernel,
+  owner: Owner,
+  { stdout, stderr }: { stdout?: string; stderr?: string },
+  signal?: AbortSignal
+): Promise<boolean> {
+  const failure = (path = '') =>
+    kernel.fs.realpath(path).then(
+      () => undefined,
+      (error: unknown) => (error as { code?: unknown })?.code
+    );
+  try {
+    const found = await ownerOf(kernel, owner);
+    const argv = ['ln', '-sT', '--', stdout as string, stdout as string];
+    if (found) await asUser(kernel, argv, found.uid, signal);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+  }
+  return (await failure(stdout)) === 'ELOOP' && (await failure(stderr)) === 'ENOENT';
+}
+
 export async function removeOutput(kernel: RunKernel, owner: Owner, paths: string[]) {
   try {
     const found = await ownerOf(kernel, owner);
@@ -163,6 +184,7 @@ export async function signalTree(
 export async function adoptable(kernel: RunKernel, tag: string, target: string) {
   const uid = await uidOf(kernel, target);
   const rows = (await tagged(kernel, tag)) ?? [];
-  const mine = rows.filter((row) => uid !== undefined && row.uid === uid);
-  return mine.find((row) => row.pid === row.pgid) ?? mine[0];
+  const main = rows.find((row) => row.pid === row.pgid && row.pid === (row.sid ?? row.pid));
+  if (!main) return { left: rows.map((row) => row.pid) };
+  return { lead: uid !== undefined && main.uid === uid ? main : undefined, left: [] };
 }

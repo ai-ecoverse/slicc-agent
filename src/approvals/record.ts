@@ -104,6 +104,7 @@ export type SudoRun = {
   survivors?: number[];
   capped?: number;
   removed?: true;
+  blocked?: true;
 };
 
 export type CaptureWhat = 'screen' | 'camera' | 'microphone';

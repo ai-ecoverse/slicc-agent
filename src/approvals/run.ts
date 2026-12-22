@@ -25,6 +25,7 @@ import { endLick, KEEP_HOURS, MIB, startLick } from './run-licks.ts';
 import {
   aborted,
   adoptable,
+  blockOutput,
   type Exit,
   gone,
   outputOf,
@@ -55,6 +56,7 @@ export const SWEEP_RETRY_MS = 60_000;
 
 export const RUN_ERRORS = {
   interrupted: 'interrupted before it started',
+  unsure: 'The agent restarted while this was starting, so it may have run.',
   target: "its target isn't a user name, so it can't be adopted",
   reloaded: 'the page reloaded while it ran',
   idle: "This request isn't running.",
@@ -213,8 +215,9 @@ function starting(lookup: Lookup, mem: Memory) {
 
   async function adopt(id: string, boot: string | null, runtime: Runtime, context: Context) {
     const host = await lookup();
-    const item = await itemOf(runtime, id, context);
-    const named = item?.replay?.target;
+    const item = await claimed(runtime, id, context);
+    if (!item) return;
+    const named = item.replay.target;
     if (named !== undefined && typeof named !== 'string')
       return edit(
         runtime,
@@ -224,17 +227,34 @@ function starting(lookup: Lookup, mem: Memory) {
         context
       );
     const target = named ?? 'root';
-    let lead = await adoptable(host.kernel, runTag(id), target);
-    for (let attempt = 0; !lead && attempt < ADOPT_TRIES - 1; attempt++) {
-      await sleep((host.adoptMs ?? ADOPT_MS) * 2 ** attempt, context.abortSignal);
-      lead = await adoptable(host.kernel, runTag(id), target);
+    const look = async (from: number) => {
+      for (let attempt = from; ; attempt++) {
+        const seen = await adoptable(host.kernel, runTag(id), target);
+        if (seen.lead || seen.left.length || attempt >= ADOPT_TRIES - 1) return seen;
+        await sleep((host.adoptMs ?? ADOPT_MS) * 2 ** attempt, context.abortSignal);
+      }
+    };
+    let seen = await look(0);
+    let blocked = false;
+    if (!seen.lead && !seen.left.length) {
+      blocked = await blockOutput(host.kernel, item.replay, item.run, context.abortSignal);
+      seen = await look(ADOPT_TRIES - (blocked ? 1 : 2));
     }
+    const { lead, left } = seen;
     if (!lead)
       return edit(
         runtime,
         id,
-        (kept) => ended(kept, 'failed', now(host), RUN_ERRORS.interrupted),
-        DONE,
+        (kept) => {
+          if (left.length) {
+            ended(kept, kept.stopBy ? 'stopped' : 'done', now(host));
+            kept.survivors = left;
+            return;
+          }
+          ended(kept, 'failed', now(host), RUN_ERRORS[blocked ? 'interrupted' : 'unsure']);
+          if (blocked) kept.blocked = true;
+        },
+        next({ phase: 'ended' }),
         context
       );
     const pgid = lead.pgid ?? lead.pid;
@@ -405,8 +425,10 @@ function finishing(lookup: Lookup, mem: Memory, swept: (host: SudoRunHost) => vo
   async function report(id: string, runtime: Runtime, context: Context) {
     const host = await lookup();
     const item = await itemOf(runtime, id, context);
-    if (item?.run) await tell(host, endLick(host, item));
-    const lingering = !!item?.run?.survivors?.length;
+    const run = item?.run;
+    if (run) await tell(host, endLick(host, item));
+    const lingering = !!run?.survivors?.length;
+    if (lingering && run.stopBy && run.pid === undefined) await stopTree(host, id);
     await runtime.commit(async () => (lingering ? next({ phase: 'linger' }) : DONE), context);
     if (!lingering) swept(host);
   }
