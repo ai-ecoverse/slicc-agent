@@ -6,6 +6,7 @@ import { OMITTED, shownRules } from '../approvals/arguments.ts';
 import type { Approvals } from '../approvals/index.ts';
 import type { ApprovalPolicies } from '../approvals/policy.ts';
 import { ofSeat } from '../approvals/record.ts';
+import { FileTrustDoc } from '../files/doc.ts';
 import { wellFormedId } from '../identities.ts';
 import { UNSCRUBBED } from '../secrets/device-text.ts';
 import { displayCache } from '../secrets/display-cache.ts';
@@ -105,6 +106,17 @@ function prune(all: Record<string, SeatRecord>, at: number) {
     const over = record.revoked ?? record.expiresAt;
     if (over !== null && at - over > MAX_SEAT_MS) delete all[id];
   }
+}
+
+function seated(harness: GuestsOptions['harness'], record: SeatRecord, using: Context) {
+  return harness.commit(async (tx) => {
+    const doc = await tx.doc(GuestsDoc);
+    if (seatIn(doc.seats, record.id)) return null;
+    prune(doc.seats, record.createdAt);
+    doc.seats[record.id] = copy(record);
+    (await tx.doc(FileTrustDoc)).guests ??= record.createdAt;
+    return copy(doc.seats);
+  }, using);
 }
 
 async function withdrawQueued(
@@ -623,13 +635,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
         epoch: 1,
         revoked: null,
       };
-      const kept = await harness.commit(async (tx) => {
-        const doc = await tx.doc(GuestsDoc);
-        if (seatIn(doc.seats, record.id)) return null;
-        prune(doc.seats, at);
-        doc.seats[record.id] = copy(record);
-        return copy(doc.seats);
-      }, using);
+      const kept = await seated(harness, record, using);
       if (!kept) return { seat: null, error: 'That guest seat already exists.' };
       replaceSeats(records, kept);
       publish();

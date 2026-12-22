@@ -25,7 +25,7 @@ export interface Looked extends Placed {
 
 export const PARTS_READ = 500;
 export const BYTES_READ = 8 * 1024 * 1024;
-const MAIN = 'SKILL.md';
+export const MAIN = 'SKILL.md';
 const GIT = '.git';
 
 export const inGit = (rel: string): boolean => rel.split('/').includes(GIT);

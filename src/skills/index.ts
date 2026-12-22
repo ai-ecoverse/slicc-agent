@@ -1,10 +1,5 @@
 import type { Context } from '@earendil-works/chord/context';
-import {
-  defineExtension,
-  type Extension,
-  type Registry,
-  section,
-} from '@earendil-works/pi-durable';
+import type { Extension, Registry } from '@earendil-works/pi-durable';
 import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
 import type { Trust } from '../files/trust.ts';
 import { dirname } from '../kernel/paths.ts';
@@ -19,11 +14,11 @@ import {
 import { PACKAGE_ROOTS, type PiPackages, piPackages } from '../roles/roles.ts';
 import type { Command, PrivateRevision } from '../services.ts';
 import { createState, type State } from '../state.ts';
+import { skillsExtension } from './listed.ts';
+import { settling } from './settle.ts';
 import {
-  type Allow,
   type Diagnostic,
   expandSkillCommand,
-  formatSkillsForPrompt,
   labelPackages,
   loadSkills,
   type Skill,
@@ -67,7 +62,7 @@ export interface SkillsAttach {
   assets?: (path: string) => Promise<string>;
   reloadMs: number;
   people?: SkillPeople;
-  trust: Pick<Trust, 'uses' | 'marks'>;
+  trust: Pick<Trust, 'uses' | 'used' | 'changed' | 'back' | 'marks'>;
 }
 
 export interface SkillPeople {
@@ -251,6 +246,20 @@ export function commandsOf(
   ];
 }
 
+async function userPackageTargets(env: ExecutionEnv, using: Context) {
+  const listed = await env.listDir(USER_PACKAGES, using);
+  if (listed.ok)
+    return [
+      { path: USER_PACKAGES },
+      ...listed.value
+        .filter((entry) => entry.name.startsWith('@'))
+        .map((entry) => ({ path: `${USER_PACKAGES}/${entry.name}` })),
+    ];
+  let path = dirname(USER_PACKAGES);
+  while (path !== '/' && !(await env.listDir(path, using)).ok) path = dirname(path);
+  return [{ path }];
+}
+
 export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
   let current: Skill[] = [];
   let own = new Map<string, Skill[]>();
@@ -259,14 +268,7 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
     const at = people?.homeOf(conversationId);
     return (at ? own.get(at) : undefined) ?? current;
   };
-  const extension = defineExtension({
-    name: 'slicc-skills',
-    sections: [
-      section('skills', async (input) => {
-        return formatSkillsForPrompt(mine(input.conversationId)) || undefined;
-      }),
-    ],
-  });
+  const { extension, follow, named } = skillsExtension(mine);
   registry.install(extension);
   return {
     extension,
@@ -283,29 +285,38 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
       const privateRevision = createState<PrivateRevision>({ revision: 0 });
       let privateKey = '[]';
       const reported = new Set<string>();
-      const allow =
-        (using: Context): Allow =>
-        ({ filePath, sha }) =>
-          options.trust.uses(filePath, sha, using);
+      let left = new Set<string>();
       const reload = async (using: Context) => {
+        const out = new Set<string>();
         const packages = await piPackages(env, PACKAGE_ROOTS, using);
         const tail: SkillRoot[] = [
           { dir: SKILLS_DIR, source: 'builtin' },
           ...packaged(packages, 'skills').map((dir) => ({ dir, source: 'package' as const })),
         ];
         const shared = await ownRoots(env, options.people ? undefined : { home, dir }, tail, using);
-        const loaded = await loadSkills(env, shared.roots, using, allow(using));
+        const loaded = await loadSkills(
+          env,
+          shared.roots,
+          using,
+          settling(options.trust, env, using, out)
+        );
         loaded.diagnostics.unshift(...shared.problems);
         const homesLoaded = new Map<string, Skill[]>();
         for (const at of homes()) {
           const files = await options.people?.envOf(at);
           if (!files) continue;
           const theirs = await ownRoots(files, { home: at }, tail, using);
-          const found = await loadSkills(files, theirs.roots, using, allow(using));
+          const found = await loadSkills(
+            files,
+            theirs.roots,
+            using,
+            settling(options.trust, files, using, out)
+          );
           homesLoaded.set(at, await labelPackages(files, found.skills, using));
           loaded.diagnostics.push(...theirs.problems, ...found.diagnostics);
         }
         own = homesLoaded;
+        left = out;
         const key = JSON.stringify(
           [...own].map(([at, skills]) => [
             at,
@@ -345,6 +356,7 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
         }
       };
       await reload(context);
+      follow({ trust: options.trust, reload, left: () => left });
       let timer: ReturnType<typeof setTimeout> | undefined;
       const refresh = async () => {
         await watch(context);
@@ -356,19 +368,6 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
       };
       let watcher: FileWatcher | undefined;
       let seen = '';
-      const userPackageTargets = async (using: Context) => {
-        const listed = await env.listDir(USER_PACKAGES, using);
-        if (listed.ok)
-          return [
-            { path: USER_PACKAGES },
-            ...listed.value
-              .filter((entry) => entry.name.startsWith('@'))
-              .map((entry) => ({ path: `${USER_PACKAGES}/${entry.name}` })),
-          ];
-        let path = dirname(USER_PACKAGES);
-        while (path !== '/' && !(await env.listDir(path, using)).ok) path = dirname(path);
-        return [{ path }];
-      };
       const watch = async (using: Context) => {
         const extra = options.people
           ? [
@@ -380,7 +379,7 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
               { path: `${home}/.agents/skills`, recursive: true },
               { path: pluginsOf(home), recursive: true },
             ];
-        const packageTargets = await userPackageTargets(using);
+        const packageTargets = await userPackageTargets(env, using);
         const key = JSON.stringify([extra, packageTargets]);
         if (key === seen) return;
         seen = key;
@@ -413,8 +412,14 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
           const at = people?.homeOf(conversationId);
           const files = at ? await people?.envOf(at) : env;
           if (!files) return text;
-          const skills = mine(conversationId);
-          const expanded = await expandSkillCommand(text, skills, files, using, allow(using));
+          const skills = await named(text, conversationId, using);
+          const expanded = await expandSkillCommand(
+            text,
+            skills,
+            files,
+            using,
+            settling(options.trust, files, using)
+          );
           return expanded === text ? expandPromptTemplate(text, templates) : expanded;
         },
         async reload(using) {

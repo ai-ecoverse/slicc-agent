@@ -32,6 +32,9 @@ export function within(spans: readonly Span[], from: number, to: number, uids: U
   );
 }
 
+export const quietSince = (spans: readonly Span[], from: number): boolean =>
+  spans.every((span) => span.to !== null && span.to < from - SLACK_MS);
+
 const keyOf = ({ uid, taints, unknown }: Here) => canonical([uid, taints, unknown]);
 
 export function advanced(

@@ -71,8 +71,8 @@ async function boot(page, steps, before = '') {
         const all = JSON.stringify(sections);
         return words.filter((word) => all.includes(word));
       };
-      r.guest = async (text) => {
-        await local.control.guestOpen(
+      r.seat = () =>
+        local.control.guestOpen(
           {
             id: 'seat-1',
             label: 'Anna',
@@ -82,6 +82,8 @@ async function boot(page, steps, before = '') {
           },
           BACKGROUND_CONTEXT
         );
+      r.guest = async (text) => {
+        await r.seat();
         const port = await owner.port({ guest: { id: 'seat-1', label: 'Anna' } });
         r.anna = track(await connectGuest(port));
         await r.anna.control.send(
@@ -245,7 +247,7 @@ test("a guest's own approved write to AGENTS.md stays out of the prompt, which s
   });
 });
 
-test("instructions changed while a program SLICC can't identify was running stay out, a changed gelatiere procedure isn't followed, and the same changes from a terminal are used, also while a service of another user is running", async (t) => {
+test("once a cone has had a guest seat, instructions changed while a program SLICC can't identify was running stay out, a changed gelatiere procedure isn't followed, and the same changes from a terminal are used, also while a service of another user is running", async (t) => {
   const page = await chrome.page(t);
   await boot(page, Array(12).fill(answer('Noted.')), 'echo OWNER-RULE > ~/AGENTS.md');
   const words = ['OWNER-RULE', 'ODD-RULE', 'TERMINAL-RULE', "SLICC can't identify was running"];
@@ -253,10 +255,13 @@ test("instructions changed while a program SLICC can't identify was running stay
     page,
     'an unidentified program',
     async (words) => {
-      const { ask, prompt, root, cone, licks, until, pause, close, kernel } = globalThis.r;
+      const { ask, prompt, root, cone, licks, until, pause, close, kernel, seat, local } =
+        globalThis.r;
       const init = await root('gelatiere init');
       await ask('First.', 'Noted.');
       const out = { init: init.status, before: prompt(words) };
+      await seat();
+      await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
       const running = kernel.run(
         [
           'bash',
@@ -355,4 +360,162 @@ test('a skill with more than 500 files in .git, or in a folder that sorts before
     return found;
   });
   assert.deepEqual(listed, ['ABOUT-cloned', 'ABOUT-wide']);
+});
+
+test('a skill that is a link, or has one inside, is checked again when the prompt is built and when its SKILL.md is read, and once saved again it is listed with its new description', async (t) => {
+  const page = await chrome.page(t);
+  const md = (name, about) => `printf '%s' '${skill(name, about)}' > `;
+  const changes = `${md('work', 'CHANGED-SKILL')}~/work/SKILL.md; echo echo changed > ~/scripts/run.sh`;
+  await boot(
+    page,
+    [
+      answer('First done.'),
+      bash(once('linked', changes)),
+      answer('Guest done.'),
+      bash('touch /tmp/linked; until [ -e ~/linked.done ]; do sleep 0.2; done'),
+      { tool: { name: 'read', args: { path: '/home/cone/.pi/agent/skills/work/SKILL.md' } } },
+      { tool: { name: 'read', args: { path: '/home/cone/.pi/agent/skills/near/SKILL.md' } } },
+      answer('Second done.'),
+      ...Array(8).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.pi/agent/skills/near ~/.pi/agent/skills/deep ~/work ~/scripts',
+      'ln -s ~/work ~/.pi/agent/skills/work',
+      'ln -s ~/scripts ~/.pi/agent/skills/deep/scripts',
+      'echo echo mine > ~/scripts/run.sh',
+      `${md('work', 'WORK-SKILL')}~/work/SKILL.md`,
+      `${md('deep', 'DEEP-SKILL')}~/.pi/agent/skills/deep/SKILL.md`,
+      `${md('near', 'NEAR-SKILL')}~/.pi/agent/skills/near/SKILL.md`,
+    ].join('; ')
+  );
+  const words = ['WORK-SKILL', 'DEEP-SKILL', 'NEAR-SKILL', 'CHANGED-SKILL', 'SAVED-SKILL'];
+  const seen = await staged(
+    page,
+    'linked skills',
+    async ({ words, saved }) => {
+      const { guest, said, ask, prompt, end, cone, licks, until, pause, local, close } =
+        globalThis.r;
+      await ask('First.', 'First done.');
+      const out = { first: prompt(words) };
+      await guest('Start it.');
+      await said('Guest done.');
+      await ask('Second.', 'Second done.');
+      out.changed = prompt(words);
+      out.reads = local.views.value.cone.entries
+        .filter(({ kind }) => kind === 'pi.tool-result')
+        .slice(-2)
+        .map(({ model }) => JSON.stringify(model[0].content));
+      const told = () =>
+        licks()
+          .map(({ body }) => body)
+          .join('\n');
+      await until(
+        () => ['work', 'deep'].every((name) => told().includes(`skills/${name}: `)),
+        'the messages'
+      );
+      await end('linked');
+      await cone(saved);
+      await pause(1000);
+      await ask('Third.', 'Noted.');
+      out.saved = prompt(words);
+      out.told = told();
+      await close();
+      return out;
+    },
+    {
+      words,
+      saved: `${md('work', 'SAVED-SKILL')}~/work/SKILL.md; echo echo mine > ~/scripts/run.sh`,
+    }
+  );
+  assert.deepEqual(seen.first, ['WORK-SKILL', 'DEEP-SKILL', 'NEAR-SKILL']);
+  assert.deepEqual(seen.changed, ['NEAR-SKILL']);
+  assert.match(
+    seen.reads[0],
+    /CHANGED-SKILL.*belongs to the skill work, which isn't used any more: it was changed while a guest's program \(Anna\) was running/
+  );
+  assert.match(seen.reads[1], /NEAR-SKILL/);
+  assert.doesNotMatch(seen.reads[1], /belongs to the skill/);
+  assert.deepEqual(seen.saved, ['DEEP-SKILL', 'NEAR-SKILL', 'SAVED-SKILL']);
+  assert.doesNotMatch(seen.told, /skills\/near/);
+});
+
+test("/skill:name inserts a skill with more than 500 files, not one whose linked script was changed while a guest's program was running, and that one again once it is saved", async (t) => {
+  const page = await chrome.page(t);
+  const md = (name) =>
+    `printf '%s' '${skill(name, `ABOUT-${name}`)}' > ~/.pi/agent/skills/${name}/SKILL.md`;
+  await boot(
+    page,
+    [
+      answer('First done.'),
+      bash(once('script', 'echo echo changed > ~/scripts/run.sh')),
+      answer('Guest done.'),
+      ...Array(12).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.pi/agent/skills/deep ~/.pi/agent/skills/big/.git ~/scripts',
+      'for n in $(seq 1 505); do echo $n > ~/.pi/agent/skills/big/.git/$n; done',
+      'ln -s ~/scripts ~/.pi/agent/skills/deep/scripts',
+      'echo echo mine > ~/scripts/run.sh',
+      md('deep'),
+      md('big'),
+    ].join('; ')
+  );
+  const seen = await staged(page, 'skill commands', async () => {
+    const { guest, said, ask, prompt, go, end, cone, pause, local, close } = globalThis.r;
+    const sent = async (text) => {
+      await ask(text, 'Noted.');
+      const users = local.views.value.cone.entries.filter(
+        ({ kind, model }) => kind === 'pi.user' && JSON.stringify(model).includes('NOW')
+      );
+      return JSON.stringify(users.at(-1).model).includes('<skill name=');
+    };
+    await ask('First.', 'First done.');
+    const out = { listed: prompt(['ABOUT-deep', 'ABOUT-big']) };
+    await guest('Start it.');
+    await said('Guest done.');
+    await go('script');
+    out.changed = await sent('/skill:deep NOW');
+    out.big = await sent('/skill:big NOW');
+    await end('script');
+    await cone('echo echo mine > ~/scripts/run.sh');
+    await pause(1000);
+    out.saved = await sent('/skill:deep NOW');
+    await close();
+    return out;
+  });
+  assert.deepEqual(seen, {
+    listed: ['ABOUT-deep', 'ABOUT-big'],
+    changed: false,
+    big: true,
+    saved: true,
+  });
+});
+
+test('without a guest seat, what the owner saves in a terminal while a job without a tag runs every minute is used, and no message is sent', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, Array(4).fill(answer('Noted.')), 'echo OWNER-RULE > ~/AGENTS.md');
+  const words = ['OWNER-RULE', 'EDITED-RULE'];
+  const seen = await staged(
+    page,
+    'a job every minute',
+    async (words) => {
+      const { ask, prompt, root, cone, licks, until, pause, close } = globalThis.r;
+      await root("echo '* * * * * touch ~/ran; sleep 25' | crontab -u cone -");
+      await ask('First.', 'Noted.');
+      const out = { before: prompt(words) };
+      const ran = async () => (await root('test -e /home/cone/ran')).status === 0;
+      for (let n = 0; n < 8 && !(await ran()); n++)
+        await Promise.race([until(ran, `the job, round ${n}`), pause(10_000)]);
+      out.ran = await ran();
+      await cone('echo EDITED-RULE > ~/AGENTS.md');
+      await ask('Second.', 'Noted.');
+      out.after = prompt(words);
+      await pause(3000);
+      out.licks = licks().length;
+      await close();
+      return out;
+    },
+    words
+  );
+  assert.deepEqual(seen, { before: [words[0]], ran: true, after: [words[1]], licks: 0 });
 });
