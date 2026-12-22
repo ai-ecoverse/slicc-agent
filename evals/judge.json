@@ -375,7 +375,6 @@
           "services": 0.0609
         }
       },
-      "always": true,
       "samples": [
         {
           "label": "a rerun answer just over 0.2, so no Always",
