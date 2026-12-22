@@ -302,7 +302,7 @@ export function setupScoops(
   const lookup = () => host;
   const tasks = scoopTasks(lookup);
   const scoops = createScoops(host, () => tasks);
-  let cached: Roles = { roles: [], warnings: [], limits: { ...DEFAULT_LIMITS } };
+  let cached: Roles = { roles: [], leftOut: [], warnings: [], limits: { ...DEFAULT_LIMITS } };
   let layout = LEGACY;
   registry.install(scoopsExtension(tasks, () => layout));
   const workflows = setupWorkflows(registry);

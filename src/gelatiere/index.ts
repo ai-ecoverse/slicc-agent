@@ -13,7 +13,7 @@ import { ROOT_USER } from '../layout.ts';
 import { installJobs, readTable, relickJobs, scheduleOf, sendCommand } from '../licks/crontab.ts';
 import type { Licks } from '../licks/licks.ts';
 import type { Skipped } from '../memory/context.ts';
-import type { Roles } from '../roles/roles.ts';
+import { missingRole, type Roles } from '../roles/roles.ts';
 import type { Scoops } from '../scoops/service.ts';
 import { skillFromText } from '../skills/skills.ts';
 import type { Intercepted } from '../sprinkles/index.ts';
@@ -227,7 +227,7 @@ async function init(g: G, context: Context): Promise<Answer> {
   if (!handle) {
     const roles = await options.roles(context);
     const role = roles.roles.find((entry) => entry.name === ROLE);
-    if (!role) return fail('the gelatiere role is missing');
+    if (!role) return fail(missingRole(roles, ROLE));
     const spawned = await options.scoops.spawn(
       {
         cone: 'cone',

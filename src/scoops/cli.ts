@@ -15,7 +15,7 @@ import { webhookDelivery } from '../licks/events.ts';
 import { LICK_CHANNELS, type LickTarget } from '../licks/lick.ts';
 import type { Licks } from '../licks/licks.ts';
 import { scopedName, type WebhookDelivery } from '../licks/sources.ts';
-import { findRole, type Roles } from '../roles/roles.ts';
+import { findRole, missingRole, type Roles } from '../roles/roles.ts';
 import { sprinklesOf } from '../sprinkles/cgi.ts';
 import type { SprinkleLick } from '../sprinkles/index.ts';
 import {
@@ -429,11 +429,11 @@ export function choices(parsed: Flags): Choice | Answer {
 export async function role(deps: Deps, parsed: Flags) {
   const roles = await deps.roles();
   const name = last(parsed, '--agent');
-  const found = name ? findRole(roles.roles, name) : undefined;
+  const found = name ? findRole(roles, name) : undefined;
   if (name && !found)
     return {
       roles,
-      error: fail(`there is no agent role ${name}; \`agent list --agents\` shows them`),
+      error: fail(missingRole(roles, name, '; `agent list --agents` shows them')),
     };
   return { roles, role: found };
 }

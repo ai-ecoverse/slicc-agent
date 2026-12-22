@@ -22,8 +22,17 @@ export interface Role {
   path: string;
 }
 
+export interface LeftOut {
+  name: string;
+  declared: boolean;
+  source: RoleSource;
+  path: string;
+  reason: string;
+}
+
 export interface Roles {
   roles: Role[];
+  leftOut: LeftOut[];
   warnings: string[];
   limits: { maxLiveScoops: number; maxPerTurn: number };
 }
@@ -74,6 +83,9 @@ const APPLIED = new Set([
   'skills',
   'defaultReads',
 ]);
+
+const HEADER = /^---\r?\n([\s\S]*?)(?:\n---|$)/;
+const NAME = /^name:[ \t]*["']?([^"'#\r\n]+)/m;
 
 export type RoleFiles = Pick<ExecutionEnv, 'readTextFile' | 'listDir'>;
 
@@ -154,28 +166,38 @@ function memoryFields(
   };
 }
 
+function leaving(text: string, source: RoleSource, path: string, warnings: string[]) {
+  const said = NAME.exec(HEADER.exec(text)?.[1] ?? '')?.[1]?.trim();
+  const file = path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/, '');
+  return (reason: string, name = said, why = reason): LeftOut => {
+    warnings.push(`${path}: ${reason}; skipped`);
+    return { name: name || file, declared: Boolean(name), source, path, reason: why };
+  };
+}
+
 export function parseRole(
   text: string,
   source: RoleSource,
   path: string,
   warnings: string[]
-): Role | undefined {
+): Role | LeftOut {
   const { fields, body, problems, unread } = parseFrontmatter(
     text,
     ['memory'],
     [...APPLIED].filter((key) => key !== 'name' && key !== 'description')
   );
   for (const problem of problems) warnings.push(`${path}: ${problem}`);
-  const name = fields.name;
+  const leave = leaving(text, source, path, warnings);
   const description = fields.description;
-  if (typeof name !== 'string' || typeof description !== 'string') {
-    warnings.push(`${path}: an agent file needs a name and a description; skipped`);
-    return undefined;
+  if (typeof fields.name !== 'string' || typeof description !== 'string') {
+    const needs = 'an agent file needs a name and a description';
+    if (Object.keys(fields).length || !problems[0]) return leave(needs);
+    const first = problems[0].split('\n')[0]?.replace(/:$/, '');
+    return leave(needs, undefined, `its frontmatter can't be read: ${first}`);
   }
-  if (unread?.includes('tools')) {
-    warnings.push(`${path}: its list of tools can't be read; skipped`);
-    return undefined;
-  }
+  const pkg = typeof fields.package === 'string' && fields.package ? `${fields.package}.` : '';
+  const name = `${pkg}${fields.name}`;
+  if (unread?.includes('tools')) return leave("its list of tools can't be read", name);
   for (const key of Object.keys(fields))
     if (!APPLIED.has(key))
       warnings.push(`${path}: "${key}" isn't supported in SLICC; it's ignored`);
@@ -186,9 +208,8 @@ export function parseRole(
   if (fields.thinking !== undefined && !thinking)
     warnings.push(`${path}: thinking "${String(fields.thinking)}" is unknown; ignored`);
   const { memory, listed, context } = memoryFields(fields, path, warnings);
-  const pkg = typeof fields.package === 'string' && fields.package ? `${fields.package}.` : '';
   return {
-    name: `${pkg}${name}`,
+    name,
     description,
     prompt: body,
     mode: fields.systemPromptMode === 'append' ? 'append' : 'replace',
@@ -301,9 +322,17 @@ const ORDER: RoleSource[] = ['project', 'user', 'builtin', 'package'];
 export async function loadRoles(options: LoadOptions, context: Context): Promise<Roles> {
   const warnings: string[] = [];
   const byName = new Map<string, Role>();
-  const add = (role: Role | undefined) => {
-    if (!role) return;
+  const leftOut: LeftOut[] = [];
+  const add = (role: Role | LeftOut) => {
     const earlier = byName.get(role.name);
+    if ('reason' in role) {
+      if (!earlier) leftOut.push(role);
+      return;
+    }
+    const instead = leftOut.some(
+      (out) => out.declared && out.name === role.name && out.source !== role.source
+    );
+    if (instead) return;
     if (!earlier) byName.set(role.name, role);
     else if (role.source === 'package')
       warnings.push(
@@ -332,13 +361,23 @@ export async function loadRoles(options: LoadOptions, context: Context): Promise
     const applied = apply(role, overrides[role.name], warnings);
     if (applied) roles.push(applied);
   }
-  return { roles, warnings, limits };
+  return { roles, leftOut, warnings, limits };
 }
 
-export function findRole(roles: readonly Role[], name: string): Role | undefined {
-  return (
-    roles.find((role) => role.name === name) ?? roles.find((role) => role.aliases.includes(name))
-  );
+export function findRole(
+  { roles, leftOut }: Pick<Roles, 'roles' | 'leftOut'>,
+  name: string
+): Role | undefined {
+  const own = roles.find((role) => role.name === name);
+  if (own || leftOut.some((out) => out.declared && out.name === name)) return own;
+  return roles.find((role) => role.aliases.includes(name));
+}
+
+export function missingRole({ leftOut }: Pick<Roles, 'leftOut'>, name: string, more = ''): string {
+  const out = leftOut.find((role) => role.name === name);
+  return out
+    ? `the agent role ${name} is left out: ${out.reason} (${out.path})`
+    : `there is no agent role ${name}${more}`;
 }
 
 function folder(kind: string): boolean {

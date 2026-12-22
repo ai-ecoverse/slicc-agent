@@ -217,21 +217,33 @@ test('boot salvages a skill with a stray line and preserves another full descrip
   assert.match(JSON.stringify(seen.warnings[0]), /at line 4/);
 });
 
-const UNREADABLE = {
-  'tagged-item': 'tools:\n  - read\n  - !x grep',
-  'explicit-key': '? tools: [read, grep]',
-  compact: 'tools:[read, grep]\nlicense: MIT',
-  'tagged-flow': 'tools: [read, mcp__*, !x]',
-  mapping: 'tools:\n  write: false\n  bash: false',
-  indented: '  tools: [read]',
+const yaml = (reason) => `its frontmatter can't be read: ${reason}`;
+const LIST = "its list of tools can't be read";
+const LEFT_OUT = {
+  'tagged-item': ['tools:\n  - read\n  - !x grep', yaml('Unresolved tag: !x at line 6, column 5')],
+  'explicit-key': [
+    '? tools: [read, grep]',
+    yaml('With stringKeys, all keys must be strings at line 4, column 8'),
+  ],
+  compact: [
+    'tools:[read, grep]\nlicense: MIT',
+    yaml('Implicit keys need to be on a single line at line 4, column 1'),
+  ],
+  'tagged-flow': ['tools: [read, mcp__*, !x]', yaml('Unresolved tag: !x at line 4, column 23')],
+  mapping: ['tools:\n  write: false\n  bash: false', LIST],
+  indented: [
+    '  tools: [read]',
+    yaml('Nested mappings are not allowed in compact mappings at line 3, column 14'),
+  ],
+  scout: ['tools:\n  read: true', LIST],
 };
 
-test("a role whose tools can't be read is left out with a warning and starts no scoop, while one beside it runs with exactly the tools it lists", async (t) => {
+test("a role whose tools can't be read is left out, starting it says why and starts no scoop, while one beside it runs with exactly the tools it lists", async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const roleOf = (name, tools) =>
     `---\nname: ${name}\ndescription: read only\n${tools}\n---\nYou only read.`;
-  const roles = Object.entries({ ...UNREADABLE, sound: 'tools: [read]' }).map(([name, tools]) => [
+  const roles = Object.entries({ ...LEFT_OUT, sound: ['tools: [read]'] }).map(([name, [tools]]) => [
     name,
     roleOf(name, tools),
   ]);
@@ -282,18 +294,18 @@ test("a role whose tools can't be read is left out with a warning and starts no 
     },
     roles
   );
-  const refused = Object.keys(UNREADABLE);
+  const refused = Object.entries(LEFT_OUT);
   assert.deepEqual(seen.ran, {
     ...Object.fromEntries(
-      refused.map((name) => [
+      refused.map(([name, [, reason]]) => [
         name,
-        `1 agent: there is no agent role ${name}; \`agent list --agents\` shows them`,
+        `1 agent: the agent role ${name} is left out: ${reason} (/home/.pi/agent/agents/${name}.md)`,
       ])
     ),
     sound: '0 Ran.',
   });
-  for (const name of refused) {
-    assert.ok(!seen.listed.includes(`\n${name}\t`), name);
+  for (const [name] of refused) {
+    assert.ok(!`\n${seen.listed}`.includes(`\n${name}\t`), name);
     assert.ok(seen.listed.includes(`warning: /home/.pi/agent/agents/${name}.md: `), name);
   }
   assert.match(seen.listed, /^sound\t/m);
