@@ -19,6 +19,7 @@ import { type OwnerToolGate, ownerToolGate } from './approvals/owner-tools.ts';
 import { type SudoRuns, sudoRuns } from './approvals/run.ts';
 import type { Clock } from './clock.ts';
 import type { Cones } from './cone.ts';
+import { DREAM_FILES } from './dreams/files.ts';
 import { type GuestToolGate, guestToolGate } from './guests/guard.ts';
 import { type GuestReviews, guestReviews } from './guests/review.ts';
 import { type ScoopReviews, scoopReviews } from './guests/scoop.ts';
@@ -87,6 +88,17 @@ function clocked(clock: Clock): Pick<HarnessOptions, 'now' | 'setTimer'> {
   };
 }
 
+const everybody = (registry: Registry) =>
+  registry
+    .snapshot()
+    .installed()
+    .filter(({ name }) => name !== DREAM_FILES);
+
+function settingsOf(settings: HarnessOptions['settings'], registry: Registry) {
+  const given = typeof settings === 'function' ? settings() : settings;
+  return { ...given, extensions: given?.extensions ?? everybody(registry) };
+}
+
 export async function openAgent(options: AgentOptions): Promise<Agent> {
   const context = options.context ?? BACKGROUND_CONTEXT;
   const registry = options.registry ?? createRegistry();
@@ -111,7 +123,7 @@ export async function openAgent(options: AgentOptions): Promise<Agent> {
       models: options.models,
       registry,
       identity: IDENTITY,
-      ...(options.settings ? { settings: options.settings } : {}),
+      settings: () => settingsOf(options.settings, registry),
       onReport: (report) => reports.record(report),
       telemetry: timings.telemetry,
       ...(options.clock ? clocked(options.clock) : {}),

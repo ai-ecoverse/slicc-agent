@@ -35,22 +35,33 @@ export function rooted(env: ExecutionEnv, root: string): ExecutionEnv {
   );
 }
 
+const told = <T>(path: string, result: Result<T, FileError>): Result<T, FileError> =>
+  !result.ok && result.error.code === 'not_supported'
+    ? err(new FileError('not_supported', LINKED, path))
+    : result;
+
+export async function realPath(
+  env: ExecutionEnv,
+  path: string,
+  context: Context,
+  rule = ''
+): Promise<Result<string, FileError>> {
+  const real = told(path, await env.canonicalPath(path, context));
+  if (!real.ok && real.error.message === LINKED) return real;
+  const special = real.ok && SPECIAL.find((dir) => within(real.value, dir));
+  if (real.ok && !special) return real;
+  const why = real.ok ? `it leads into ${special}` : real.error.message;
+  return err(new FileError('invalid', `${path} can't be read (${why}).${rule}`, path));
+}
+
 export function regularFiles(env: ExecutionEnv): ExecutionEnv {
-  const told = <T>(path: string, result: Result<T, FileError>): Result<T, FileError> =>
-    !result.ok && result.error.code === 'not_supported'
-      ? err(new FileError('not_supported', LINKED, path))
-      : result;
   const opened = async <T>(
     path: string,
     context: Context,
     open: (real: string) => Promise<Result<T, FileError>>
   ): Promise<Result<T, FileError>> => {
-    const real = told(path, await env.canonicalPath(path, context));
-    if (!real.ok && real.error.message === LINKED) return real;
-    const special = real.ok && SPECIAL.find((dir) => within(real.value, dir));
-    if (real.ok && !special) return told(path, await open(real.value));
-    const why = real.ok ? `it leads into ${special}` : real.error.message;
-    return err(new FileError('invalid', `${path} can't be read (${why}). ${ONLY}`, path));
+    const real = await realPath(env, path, context, ` ${ONLY}`);
+    return real.ok ? told(path, await open(real.value)) : real;
   };
   return replaced(env, {
     exists: async (path, context) => told(path, await env.exists(path, context)),

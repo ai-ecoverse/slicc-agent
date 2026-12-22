@@ -13,7 +13,7 @@ export type Allow = { tools: string[]; commands: string[] };
 
 export type Place = { root: string; home: string };
 
-export const DREAM_TOOLS = ['read', 'write', 'edit', 'bash'];
+export const DREAM_TOOLS = ['read', 'ls', 'grep', 'write', 'edit', 'bash'];
 
 export const READS = [
   'cat',

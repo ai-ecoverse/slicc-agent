@@ -14,6 +14,7 @@ import {
   personal,
 } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
+import { DREAM_FILES } from '../dreams/files.ts';
 import type { PlaceTrust } from '../files/places.ts';
 import type { Licks } from '../licks/index.ts';
 import { type AdaptHost, adapt, type PiFactory } from './adapt.ts';
@@ -111,7 +112,7 @@ async function activated(registry: Registry, prepared: Prepared, host: AdaptHost
     registry
       .snapshot()
       .tools()
-      .filter(({ extension }) => extension.name !== name)
+      .filter(({ extension }) => extension.name !== name && extension.name !== DREAM_FILES)
       .map(({ extension, tool }) => [tool.name, extension.name])
   );
   const taken = adapted.tools.find((tool) => owners.has(tool.name));

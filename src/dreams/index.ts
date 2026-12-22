@@ -8,6 +8,7 @@ import {
   type ConversationId,
   type DocumentReader,
   defineExtension,
+  type Extension,
   type Harness,
   type JsonObject,
   type Registry,
@@ -22,6 +23,7 @@ import { whoIs } from '../memory/prompt.ts';
 import { USAGE } from '../memory/runtime.ts';
 import { allowOf, mcpAllowOf, toolAllowed } from './allow.ts';
 import { DREAM_ENV, dreamWraps } from './env.ts';
+import { dreamFiles } from './files.ts';
 import { dreamPin } from './pin.ts';
 import { type DreamInput, type DreamKind, promptOf } from './prompts.ts';
 import { enqueuer } from './queue.ts';
@@ -48,13 +50,14 @@ type Input = DreamInput & JsonObject;
 
 export function dreamAgent(
   input: DreamInput,
-  tools: { memory: ToolRegistration; offered: readonly ToolRegistration[] }
+  tools: { memory: ToolRegistration; offered: readonly ToolRegistration[]; files: Extension }
 ): AgentChange {
   const kb = input.kind === 'kb';
   const allow = input.allow ?? allowOf(undefined);
   return {
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel as ModelThinkingLevel } : {}),
+    ...(kb ? { extensions: { add: [tools.files] } } : {}),
     tools: kb ? tools.offered.filter((tool) => toolAllowed(allow, tool.name)) : [tools.memory],
     maxTurns: kb ? KB_TURNS : MEMORY_TURNS,
     ...(kb && input.real ? { cwd: input.real } : {}),
@@ -111,7 +114,7 @@ export function setupDreams(
       const made = await host.harness.createConversation(
         {
           ownership: { kind: 'ownerless' },
-          agent: dreamAgent(input, { memory, offered: offered() }),
+          agent: dreamAgent(input, { memory, offered: offered(), files }),
           async init(tx, id) {
             await init(tx, id);
             (await tx.doc(McpAllowDoc, id)).allow = mcpAllowFor(input);
@@ -185,6 +188,7 @@ export function setupDreams(
     name: DREAM_ENV,
     wraps: dreamWraps({ input: inputOf, reads }, coding),
   });
+  const files = dreamFiles({ input: inputOf, reads });
 
   const command = async (
     argv: readonly string[],
@@ -209,6 +213,7 @@ export function setupDreams(
     tasks: [runner, idle.task],
     extension: dreaming.extension,
     envExtension,
+    files,
     enqueue,
     command,
     dreamOf,
