@@ -1,12 +1,13 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { Agents, AgentsState } from '../agents.ts';
+import type { InheritedTaint } from '../guests/guard.ts';
 import { GuestsDoc } from '../guests/seats.ts';
-import { taggedTaints, taintTag } from '../guests/tags.ts';
+import { taggedTaints, taintTag, UNKNOWN } from '../guests/tags.ts';
 import type { KernelFs } from '../kernel/client.ts';
 import type { ProcessGroups } from '../kernel/groups.ts';
 import type { Licks } from '../licks/licks.ts';
-import { advanced } from './around.ts';
+import { advanced, type Here } from './around.ts';
 import { digestOf, type Looked, looker, type Part, shaOf } from './digest.ts';
 import { type FileRecord, type FileTrust, FileTrustDoc, type Mark } from './doc.ts';
 import { judging } from './judge.ts';
@@ -33,6 +34,7 @@ const watched = (path: string): boolean =>
 export interface Trust {
   file(path: string, bytes: Uint8Array, context: Context): Promise<Mark | null>;
   uses(path: string, sha: string, context: Context): Promise<boolean>;
+  marks(path: string, context: Context): Promise<InheritedTaint[]>;
   writing(
     path: string,
     bytes: Uint8Array,
@@ -90,17 +92,21 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
   await commit((doc) => {
     doc.since ??= now();
   });
-  const off = groups.around(({ tags, strange, from }) => {
+  const off = groups.around((present, from) => {
     const at = now();
     void serial(async () => {
-      const taints = await taggedTaints(harness, tags, BACKGROUND_CONTEXT);
+      const here: Here[] = [];
+      for (const { uid, tags, strange } of present) {
+        const taints = await taggedTaints(harness, tags, BACKGROUND_CONTEXT);
+        here.push({ uid, taints, unknown: strange });
+      }
       await commit((doc) => {
-        doc.spans = advanced(doc.spans, { taints, unknown: strange, from }, at);
+        doc.spans = advanced(doc.spans, here, from, at);
       });
     }).catch(() => undefined);
   });
 
-  const { byPart, judge, namesOf } = judging(harness, now);
+  const { byPart, byTime, judge, namesOf } = judging(harness, now);
 
   const carried = async (real: string, bytes: Uint8Array): Promise<string | null | undefined> => {
     const old = await fs.readFile(real).catch(() => undefined);
@@ -108,10 +114,9 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     const doc = await read(BACKGROUND_CONTEXT);
     const { key, rel } = recordAt(doc, real);
     const kept = doc.files[key];
-    const { parts, links } = await look.file(real, old);
+    const { parts, ...placed } = await look.file(real, old);
     const part = { ...(parts[0] as Part), rel };
-    const changed = Math.max(part.changed, links);
-    const found = await byPart(doc, part, changed, kept, BACKGROUND_CONTEXT);
+    const found = await byPart(doc, part, placed, kept, BACKGROUND_CONTEXT);
     if (!found || (!found.unknown && !found.taints.length)) return undefined;
     const next = linesOf(bytes);
     const own = linesOf(encoder.encode(kept?.text ?? ''));
@@ -125,7 +130,7 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     cone: string,
     using: Context
   ): Promise<boolean> => {
-    const changed = Math.max(links, ...parts.map((part) => part.changed));
+    const changed = Math.max(links, ...parts.map((part) => part.changed ?? part.modified));
     if (changed >= (doc.since as number)) return false;
     const seats = Object.values((await harness.snapshot(GuestsDoc, using))?.seats ?? {});
     return seats.some((seat) => seat.agentId === cone && seat.createdAt <= changed);
@@ -156,7 +161,9 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
       if (settled !== undefined) return settled;
       const verdict = await judge(doc, looked, kept, using);
       if (!verdict) {
-        if (!kept && (await seenSince(doc, looked, cone, using))) later({ path, mark: null, cone });
+        if (!kept && (await seenSince(doc, looked, cone, using))) {
+          later({ path, mark: null, cone, taints: [UNKNOWN] });
+        }
         const parts = Object.fromEntries(looked.parts.map(({ rel, sha }) => [rel, sha]));
         const small = text !== undefined && text.length <= TEXT_KEPT;
         await commit((next) => {
@@ -170,7 +177,7 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
         const before = next.files[path] ?? { digest: '', at: now(), parts: {} };
         next.files[path] = { ...before, mark };
       });
-      later({ path, mark, cone });
+      later({ path, mark, cone, taints: verdict.taints });
       return mark;
     });
   };
@@ -191,6 +198,13 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
       return decide(path, looked, new TextDecoder().decode(bytes), using);
     },
     uses: async (path, sha, using) => !guarded(path) || skill(path, sha, using).catch(() => false),
+    async marks(path, using) {
+      if (!guarded(path)) return [];
+      const placed = await look.place(path);
+      const times = (await look.times(path)) ?? { changed: placed.links, modified: placed.links };
+      const { taints, unknown } = byTime(await read(using), times, placed, undefined);
+      return unknown && !taints.length ? [UNKNOWN] : taints;
+    },
     async writing(path, bytes, tag, write) {
       const real = await fs.realpath(path).catch(() => path);
       if (!watched(path) && !watched(real)) return write();

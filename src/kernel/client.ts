@@ -8,6 +8,7 @@ export interface KernelStat {
   ino?: number;
   mode?: number;
   uid?: number;
+  dev?: number;
 }
 
 export interface KernelFs {

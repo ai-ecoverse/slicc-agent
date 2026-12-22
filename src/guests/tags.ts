@@ -12,7 +12,7 @@ export const TaintTagDoc = defineDoc<{ tags: Record<string, InheritedTaint[]> }>
   initial: () => ({ tags: {} }),
 });
 
-const UNKNOWN: InheritedTaint = { seat: null, tier: '' };
+export const UNKNOWN: InheritedTaint = { seat: null, tier: '' };
 
 const recorded = (entry: unknown): entry is InheritedTaint[] =>
   Array.isArray(entry) &&

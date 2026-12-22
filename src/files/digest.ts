@@ -1,17 +1,26 @@
 import type { KernelFs, KernelStat } from '../kernel/client.ts';
+import type { Uids } from './around.ts';
 
-export interface Part {
+export interface Times {
+  changed: number | undefined;
+  modified: number;
+}
+
+export interface Part extends Times {
   rel: string;
   path: string;
   sha: string;
   size: number;
-  changed: number;
-  modified: number;
 }
 
-export interface Looked {
-  parts: Part[];
+export interface Placed {
   links: number;
+  moved: number[];
+  uids: Uids;
+}
+
+export interface Looked extends Placed {
+  parts: Part[];
 }
 
 export const PARTS_READ = 500;
@@ -31,24 +40,64 @@ export async function digestOf(parts: readonly Pick<Part, 'rel' | 'sha'>[]): Pro
   return `sha256:${await shaOf(encoder.encode(JSON.stringify(listed)))}`;
 }
 
-export const timesOf = (stat: KernelStat) => {
-  const modified = Number(stat.mtime);
-  return { modified, changed: Number(stat.ctime ?? modified) };
-};
+export const timesOf = (stat: KernelStat): Times => ({
+  modified: Number(stat.mtime),
+  changed: stat.ctime === undefined || stat.dev !== undefined ? undefined : Number(stat.ctime),
+});
+
+const SHARED = 0o022;
+
+function placing() {
+  const uids = new Set<number>();
+  let anyone = false;
+  const placed = { links: 0, moved: [] as number[] };
+  return {
+    placed,
+    see(stat: KernelStat, inside: boolean) {
+      if (stat.uid === undefined) anyone = true;
+      else uids.add(stat.uid);
+      const time = timesOf(stat).changed ?? Number(stat.mtime);
+      if (stat.isSymbolicLink) placed.links = Math.max(placed.links, time);
+      else if (((stat.mode ?? 0) & SHARED) !== 0) anyone = true;
+      if (stat.isDirectory && inside) placed.moved.push(time);
+    },
+    done: (): Placed => ({ ...placed, uids: anyone ? null : [...uids] }),
+  };
+}
+
+type Placing = ReturnType<typeof placing>;
 
 type Fs = Pick<KernelFs, 'lstat' | 'stat' | 'readFile' | 'readdir' | 'realpath'>;
 
-type Kept = { changed: number; modified: number; size: number; sha: string };
+type Kept = Times & { size: number; sha: string };
+
+const same = (a: Times & { size: number }, b: Times & { size: number }): boolean =>
+  a.changed !== undefined &&
+  a.changed === b.changed &&
+  a.modified === b.modified &&
+  a.size === b.size;
 
 export function looker(fs: Fs) {
   const cache = new Map<string, Kept>();
-  const linked = async (path: string): Promise<number> => {
-    let latest = 0;
-    for (let at = path; at !== '/' && at; at = at.slice(0, at.lastIndexOf('/')) || '/') {
+  const climb = async (place: Placing, path: string) => {
+    const names = path.split('/').slice(1);
+    const home = names.length > 2 ? 2 : names.length - 1;
+    for (let depth = names.length; depth >= home; depth--) {
+      const at = `/${names.slice(0, depth).join('/')}`;
       const stat = await fs.lstat(at).catch(() => undefined);
-      if (stat?.isSymbolicLink) latest = Math.max(latest, timesOf(stat).changed);
+      if (stat) place.see(stat, depth > home);
     }
-    return latest;
+  };
+  const placeAt = async (path: string) => {
+    const place = placing();
+    await climb(place, path);
+    const real = await fs.realpath(path).catch(() => path);
+    if (real !== path) await climb(place, real);
+    return place;
+  };
+  const sized = async (real: string) => {
+    const stat = await fs.stat(real);
+    return { ...timesOf(stat), size: stat.size };
   };
   const partOf = async (
     path: string,
@@ -57,50 +106,50 @@ export function looker(fs: Fs) {
     given?: Uint8Array
   ): Promise<Part> => {
     const real = await fs.realpath(path);
-    const stat = await fs.stat(real);
-    const times = timesOf(stat);
+    const before = await sized(real);
+    if (given) return { rel, path: real, ...before, sha: await shaOf(given) };
+    if (!read && before.changed !== undefined)
+      return { rel, path: real, ...before, sha: `unread:${before.size}:${before.changed}` };
     const kept = cache.get(real);
-    const same =
-      kept?.changed === times.changed &&
-      kept.modified === times.modified &&
-      kept.size === stat.size;
-    const sha = given
-      ? await shaOf(given)
-      : !read
-        ? `unread:${stat.size}:${times.changed}`
-        : same
-          ? kept.sha
-          : await shaOf(await fs.readFile(real));
-    if (read || given) cache.set(real, { ...times, size: stat.size, sha });
-    return { rel, path: real, sha, size: stat.size, ...times };
+    if (kept && same(kept, before)) return { rel, path: real, ...kept };
+    const sha = await shaOf(await fs.readFile(real));
+    const after = await sized(real);
+    if (same(before, after)) cache.set(real, { ...after, sha });
+    return { rel, path: real, ...after, sha };
   };
   return {
+    async place(path: string): Promise<Placed> {
+      return (await placeAt(path)).done();
+    },
+    times: async (path: string): Promise<Times | undefined> =>
+      fs.stat(path).then(timesOf, () => undefined),
     async file(path: string, bytes?: Uint8Array): Promise<Looked> {
-      return { parts: [await partOf(path, '', true, bytes)], links: await linked(path) };
+      const place = await placeAt(path);
+      return { parts: [await partOf(path, '', true, bytes)], ...place.done() };
     },
     async folder(dir: string): Promise<Looked> {
       const parts: Part[] = [];
       const visited = new Set<string>();
-      let links = await linked(dir);
+      const place = await placeAt(dir);
       let bytes = 0;
+      const one = async (path: string, rel: string): Promise<void> => {
+        const own = await fs.lstat(path).catch(() => undefined);
+        if (own) place.see(own, true);
+        if (own?.isSymbolicLink) await climb(place, await fs.realpath(path).catch(() => path));
+        const stat = await fs.stat(path).catch(() => undefined);
+        if (stat?.isDirectory) await walk(path, `${rel}/`);
+        if (!stat?.isFile) return;
+        bytes += stat.size;
+        parts.push(await partOf(path, rel, parts.length < PARTS_READ && bytes <= BYTES_READ));
+      };
       const walk = async (at: string, rel: string): Promise<void> => {
         const real = await fs.realpath(at);
         if (visited.has(real)) return;
         visited.add(real);
-        for (const name of (await fs.readdir(at)).sort()) {
-          const path = `${at}/${name}`;
-          const inner = rel ? `${rel}/${name}` : name;
-          const own = await fs.lstat(path).catch(() => undefined);
-          if (own?.isSymbolicLink) links = Math.max(links, timesOf(own).changed);
-          const stat = await fs.stat(path).catch(() => undefined);
-          if (stat?.isDirectory) await walk(path, inner);
-          if (!stat?.isFile) continue;
-          bytes += stat.size;
-          parts.push(await partOf(path, inner, parts.length < PARTS_READ && bytes <= BYTES_READ));
-        }
+        for (const name of (await fs.readdir(at)).sort()) await one(`${at}/${name}`, rel + name);
       };
       await walk(dir, '');
-      return { parts, links };
+      return { parts, ...place.done() };
     },
   };
 }

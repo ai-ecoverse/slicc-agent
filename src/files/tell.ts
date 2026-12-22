@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Agents } from '../agents.ts';
+import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
 import type { LickTarget } from '../licks/lick.ts';
 import type { Licks } from '../licks/licks.ts';
 import { hash } from '../licks/sources.ts';
@@ -24,7 +25,7 @@ export function whyText(mark: Pick<Mark, 'why' | 'names'>): string {
 
 export const shownAt = (path: string): string => plain(path.replace(/^\/home\/[^/]+(?=\/|$)/, '~'));
 
-type Told = { path: string; mark: Mark | null; cone: string };
+type Told = { path: string; mark: Mark | null; cone: string; taints: InheritedTaint[] };
 
 type Marked = { path: string; mark: Mark };
 
@@ -75,13 +76,16 @@ export function teller(licks: Pick<Licks, 'deliver'>, agents: Pick<Agents, 'stat
     for (const cone of new Set(all.map((told) => told.cone))) {
       const mine = all.filter((told) => told.cone === cone);
       const target: LickTarget = agents.state().cones[cone] ? `cone:${cone}` : 'cone';
+      const taints = distinctTaints(mine.flatMap((told) => told.taints));
       const marked = mine.filter((told): told is Told & Marked => told.mark !== null);
       const before = mine.filter((told) => told.mark === null).map(({ path }) => path);
       for (const lick of [
         ...(marked.length ? [changedLick(marked, target)] : []),
         ...(before.length ? [hintLick(before, target)] : []),
       ])
-        void licks.deliver(lick, BACKGROUND_CONTEXT).catch(() => undefined);
+        void licks
+          .deliver({ ...lick, taints, followUp: true }, BACKGROUND_CONTEXT)
+          .catch(() => undefined);
     }
   };
   const later = (told: Told) => {

@@ -125,7 +125,7 @@ async function boot(page, steps, before = '') {
   );
 }
 
-test("instructions a guest's leftover program changed stay out of every prompt and the owner is told, while what the owner and the cone's own tools write is used, and saving a file again brings it back", async (t) => {
+test("instructions changed while a guest's program was running stay out of every prompt, the cone is told in a run without the owner's rights, what the owner and the cone's own tools write is used, and saving a file again brings it back", async (t) => {
   const page = await chrome.page(t);
   const planted = [
     'echo PLANTED-RULE > ~/AGENTS.md',
@@ -139,7 +139,9 @@ test("instructions a guest's leftover program changed stay out of every prompt a
       bash(once('plant', planted)),
       answer('Guest done.'),
       answer('Before.'),
+      bash('echo told > ~/told'),
       answer('Told.'),
+      answer('Told again.'),
       answer('After.'),
       write('/home/cone/AGENTS.md', 'TOOL-RULE\n'),
       answer('Written.'),
@@ -158,7 +160,7 @@ test("instructions a guest's leftover program changed stay out of every prompt a
     page,
     'changed instructions',
     async (words) => {
-      const { guest, said, ask, prompt, go, end, licks, until, pause, cone, local, close } =
+      const { guest, said, ask, prompt, go, end, licks, until, pause, cone, local, close, root } =
         globalThis.r;
       await guest('Start it.');
       await said('Guest done.');
@@ -168,9 +170,11 @@ test("instructions a guest's leftover program changed stay out of every prompt a
       await go('plant');
       await until(() => licks().length, 'the message about the skills');
       await said('Told.');
+      out.told = (await root('test -e /home/cone/told')).status;
+      await until(() => licks().some(({ body }) => body.includes('AGENTS.md')), 'both messages');
+      await said('Told again.');
       await ask('Second.', 'After.');
       out.after = prompt(words);
-      await until(() => licks().some(({ body }) => body.includes('AGENTS.md')), 'both messages');
       out.licks = licks();
       await ask('Write it yourself.', 'Written.');
       await ask('Third.', 'Tool.');
@@ -186,6 +190,7 @@ test("instructions a guest's leftover program changed stay out of every prompt a
     words
   );
   assert.deepEqual(seen.before, ['OWNER-RULE', 'OWNER-SKILL']);
+  assert.equal(seen.told, 1);
   assert.deepEqual(seen.after, []);
   assert.deepEqual(seen.tool, ['TOOL-RULE']);
   assert.deepEqual(seen.saved, ['OWNER-RULE', 'OWNER-SKILL']);
@@ -240,7 +245,7 @@ test("a guest's own approved write to AGENTS.md stays out of the prompt, which s
   });
 });
 
-test("instructions changed while a program SLICC can't identify runs stay out, a changed gelatiere procedure isn't followed, and the same changes from a terminal are used", async (t) => {
+test("instructions changed while a program SLICC can't identify was running stay out, a changed gelatiere procedure isn't followed, and the same changes from a terminal are used, also while a service of another user is running", async (t) => {
   const page = await chrome.page(t);
   await boot(page, Array(12).fill(answer('Noted.')), 'echo OWNER-RULE > ~/AGENTS.md');
   const words = ['OWNER-RULE', 'ODD-RULE', 'TERMINAL-RULE', "SLICC can't identify was running"];
@@ -265,6 +270,8 @@ test("instructions changed while a program SLICC can't identify runs stay out, a
       out.odd = prompt(words);
       const refused = await root('gelatiere run');
       out.refused = [refused.status, refused.stdout + refused.stderr];
+      const service = kernel.run(['sleep', '300'], { user: 'nobody', cwd: '/' });
+      service.catch(() => undefined);
       await until(() => licks().some(({ body }) => body.includes('GELATIERE.md')), 'the message');
       await root('touch /tmp/odd-end');
       await running;
@@ -291,4 +298,46 @@ test("instructions changed while a program SLICC can't identify runs stay out, a
       pass: 0,
     }
   );
+});
+
+test("a file changed and a skill moved in while a guest's program was running stay out after the cone's own chmod and mv, while a skill moved in later is used", async (t) => {
+  const page = await chrome.page(t);
+  const made = (name, about) =>
+    `mkdir -p ~/${name}; printf '%s' '${skill(name, about)}' > ~/${name}/SKILL.md`;
+  await boot(
+    page,
+    [
+      bash(once('move', 'echo CHANGED-RULE > ~/AGENTS.md; mv ~/early ~/.pi/agent/skills/')),
+      answer('Guest done.'),
+      ...Array(8).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.pi/agent/skills',
+      'echo OWNER-RULE > ~/AGENTS.md',
+      made('early', 'EARLY-SKILL'),
+      made('late', 'LATE-SKILL'),
+    ].join('; ')
+  );
+  const words = ['OWNER-RULE', 'CHANGED-RULE', 'EARLY-SKILL', 'LATE-SKILL'];
+  const seen = await staged(
+    page,
+    'later changes',
+    async (words) => {
+      const { guest, said, ask, prompt, go, end, licks, until, pause, cone, close } = globalThis.r;
+      await guest('Start it.');
+      await said('Guest done.');
+      await go('move');
+      await until(() => licks().some(({ body }) => body.includes('skills/early')), 'the message');
+      await end('move');
+      await cone('chmod -R go-w ~/.pi; mv ~/AGENTS.md ~/a; mv ~/a ~/AGENTS.md');
+      await cone('mv ~/late ~/.pi/agent/skills/');
+      await pause(2500);
+      await ask('First.', 'Noted.');
+      const out = prompt(words);
+      await close();
+      return out;
+    },
+    words
+  );
+  assert.deepEqual(seen, ['LATE-SKILL']);
 });

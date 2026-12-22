@@ -1,7 +1,8 @@
 import { identified } from '../approvals/attributed.ts';
 import type { KernelClient, KernelProcess } from './client.ts';
 import { boundedPs, PS_MS } from './jobs.ts';
-import { type Around, sightings, TAINT_TAG, tagsOf } from './sightings.ts';
+import type { Around } from './presence.ts';
+import { sightings, TAINT_TAG, tagsOf } from './sightings.ts';
 
 export interface Lineage {
   agent: number | null;
@@ -60,10 +61,10 @@ export function spawns(
 ): Spawns {
   const live = new Map<number, { owner: number; tag?: string }>();
   const tagged = sightings(client, bound, undefined, (rows, at) =>
-    rows.some(({ pid }) => {
+    rows.flatMap(({ pid }) => {
       const found = walk(rows, pid, at);
       const stamp = { uid: found?.uid, tags: found?.tags };
-      return found?.uid !== undefined && !identified({ stamp }, found);
+      return found?.uid === undefined || identified({ stamp }, found) ? [] : [found.uid];
     })
   );
   const groups = new Set<number>();

@@ -1,46 +1,57 @@
-import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
-
-export type Span = {
-  from: number;
-  to: number | null;
-  taints: InheritedTaint[];
-  unknown?: true;
-};
+import { canonical, distinctTaints, type InheritedTaint } from '../guests/guard.ts';
 
 export type Present = { taints: InheritedTaint[]; unknown: boolean };
+
+export type Here = Present & { uid: number | null };
+
+export type Span = Here & { from: number; to: number | null };
 
 export const SPANS_KEPT = 200;
 export const SLACK_MS = 1000;
 
-export function within(spans: readonly Span[], from: number, to: number): Present {
-  const met = spans.filter(
-    (span) => span.from <= to + SLACK_MS && (span.to ?? Infinity) >= from - SLACK_MS
-  );
+export type Uids = readonly number[] | null;
+
+const reaches = (span: Span, uids: Uids): boolean =>
+  span.uid === null || span.uid === 0 || uids === null || uids.includes(span.uid);
+
+export function together(found: readonly Present[]): Present {
   return {
-    taints: distinctTaints(met.flatMap((span) => span.taints)),
-    unknown: met.some((span) => span.unknown),
+    taints: distinctTaints(found.flatMap((one) => one.taints)),
+    unknown: found.some((one) => one.unknown),
   };
 }
 
+export function within(spans: readonly Span[], from: number, to: number, uids: Uids): Present {
+  return together(
+    spans.filter(
+      (span) =>
+        span.from <= to + SLACK_MS &&
+        (span.to ?? Infinity) >= from - SLACK_MS &&
+        reaches(span, uids)
+    )
+  );
+}
+
+const keyOf = ({ uid, taints, unknown }: Here) => canonical([uid, taints, unknown]);
+
 export function advanced(
   spans: readonly Span[],
-  present: Present & { from: number },
+  here: readonly Here[],
+  from: number,
   at: number
 ): Span[] {
-  const { taints, unknown, from } = present;
-  const open = unknown ? spans.find((span) => span.unknown && span.to === null) : undefined;
-  const next: Span[] = spans
-    .filter((span) => span !== open)
-    .map((span) => ({ ...span, to: span.to ?? at }));
-  if (taints.length) next.push({ from, to: null, taints: distinctTaints(taints) });
-  if (unknown) next.push(open ?? { from, to: null, taints: [], unknown });
+  const fresh = new Map(here.map((one) => [keyOf(one), one]));
+  const next = spans.map((span) =>
+    span.to !== null || fresh.delete(keyOf(span)) ? span : { ...span, to: at }
+  );
+  for (const one of fresh.values()) next.push({ ...one, from, to: null });
   while (next.length > SPANS_KEPT) {
     const [first, second] = next.splice(0, 2) as [Span, Span];
     next.unshift({
+      ...together([first, second]),
+      uid: first.uid === second.uid ? first.uid : null,
       from: Math.min(first.from, second.from),
-      to: Math.max(first.to as number, second.to as number),
-      taints: distinctTaints([...first.taints, ...second.taints]),
-      ...(first.unknown || second.unknown ? { unknown: true } : {}),
+      to: first.to === null || second.to === null ? null : Math.max(first.to, second.to),
     });
   }
   return next;

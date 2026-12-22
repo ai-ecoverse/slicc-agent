@@ -67,7 +67,7 @@ export interface SkillsAttach {
   assets?: (path: string) => Promise<string>;
   reloadMs: number;
   people?: SkillPeople;
-  trust: Pick<Trust, 'uses'>;
+  trust: Pick<Trust, 'uses' | 'marks'>;
 }
 
 export interface SkillPeople {
@@ -332,7 +332,16 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
           const key = `${problem.path}\n${problem.message}`;
           if (reported.has(key)) continue;
           reported.add(key);
-          await licks.deliver(problemLick(problem, home), using).catch(() => undefined);
+          const taints = await options.trust.marks(problem.path, using);
+          await licks
+            .deliver(
+              {
+                ...problemLick(problem, home),
+                ...(taints.length ? { taints, followUp: true } : {}),
+              },
+              using
+            )
+            .catch(() => undefined);
         }
       };
       await reload(context);
