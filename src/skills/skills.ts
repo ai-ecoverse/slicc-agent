@@ -12,7 +12,7 @@ export type SkillFiles = Pick<
   'readTextFile' | 'readBinaryFile' | 'listDir' | 'canonicalPath' | 'fileInfo'
 >;
 
-export type Allow = (skill: Skill) => Promise<boolean>;
+export type Allow = (skill: Skill) => Promise<Skill | undefined>;
 
 export type SkillSource = 'user' | 'global' | 'package' | 'builtin' | 'plugin';
 
@@ -119,6 +119,17 @@ async function skillFromBytes(
   return skillFromText(new TextDecoder().decode(bytes), filePath, source, await shaOf(bytes));
 }
 
+export async function readSkill(
+  files: SkillFiles,
+  { filePath, source, plugin }: Skill,
+  context: Context
+): Promise<Skill | undefined> {
+  const read = await files.readBinaryFile(filePath, context);
+  if (!read.ok) return undefined;
+  const [skill] = (await skillFromBytes(read.value, filePath, source)).skills;
+  return skill && plugin ? { ...skill, plugin } : skill;
+}
+
 async function loadFile(
   files: SkillFiles,
   filePath: string,
@@ -208,7 +219,7 @@ export async function loadSkills(
   files: SkillFiles,
   roots: readonly SkillRoot[],
   context: Context,
-  allow: Allow = async () => true
+  allow: Allow = async (skill) => skill
 ): Promise<Loaded> {
   const byName = new Map<string, Skill>();
   const seen = new Set<string>();
@@ -219,8 +230,9 @@ export async function loadSkills(
       ? await pluginSkills(files, root.dir, root.plugin, context)
       : await loadSkillsFromDir(files, root.dir, root.source, context);
     diagnostics.push(...found.diagnostics);
-    for (const skill of found.skills) {
-      if (seen.has(skill.filePath) || !(await allow(skill))) continue;
+    for (const candidate of found.skills) {
+      const skill = seen.has(candidate.filePath) ? undefined : await allow(candidate);
+      if (!skill) continue;
       const existing = byName.get(skill.name);
       if (existing)
         collisions.push({
@@ -302,7 +314,7 @@ export async function expandSkillCommand(
   skills: readonly Skill[],
   files: SkillFiles,
   context: Context,
-  allow: Allow = async () => true
+  allow: Allow = async (skill) => skill
 ): Promise<string> {
   if (!text.startsWith('/skill:')) return text;
   const space = text.indexOf(' ');
@@ -310,11 +322,17 @@ export async function expandSkillCommand(
   const args = space === -1 ? '' : text.slice(space + 1).trim();
   const skill = skills.find((candidate) => candidate.name === name);
   if (!skill) return text;
-  const read = await files.readBinaryFile(skill.filePath, context);
-  if (!read.ok) return text;
-  const sha = await shaOf(read.value);
-  if (!(await allow({ ...skill, sha }))) return text;
-  const body = parseFrontmatter(new TextDecoder().decode(read.value)).body.trim();
+  let bytes: Uint8Array;
+  for (;;) {
+    const read = await files.readBinaryFile(skill.filePath, context);
+    if (!read.ok) return text;
+    bytes = read.value;
+    const sha = await shaOf(bytes);
+    const found = await allow({ ...skill, sha });
+    if (!found) return text;
+    if (found.sha === sha) break;
+  }
+  const body = parseFrontmatter(new TextDecoder().decode(bytes)).body.trim();
   const block = `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
   return args ? `${block}\n\n${args}` : block;
 }

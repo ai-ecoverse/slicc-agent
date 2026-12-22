@@ -180,23 +180,28 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     });
   };
 
-  const skills = skillTrust({
-    look,
-    decide,
-    now,
-    async spans(using) {
-      await groups.look();
-      return (await serial(() => read(using))).spans;
-    },
-  });
+  const spans = async (using: Context) => {
+    await groups.look();
+    return (await serial(() => read(using))).spans;
+  };
+  const unsure = (path: string, problem: string) =>
+    later({ path, mark: null, problem, cone: coneAt(agents.state(), path), taints: [UNKNOWN] });
 
   return {
     async file(path, bytes, using) {
       if (!guarded(path)) return null;
-      const looked = await look.file(path, bytes);
-      return decide(path, looked, new TextDecoder().decode(bytes), using);
+      try {
+        const looked = await look.file(path, bytes);
+        return await decide(path, looked, new TextDecoder().decode(bytes), using);
+      } catch (error) {
+        using.abortSignal?.throwIfAborted();
+        if (!(await spans(using)).length) return null;
+        const problem = (error as Error).message;
+        unsure(path, problem);
+        return { digest: '', why: 'unknown', names: [], modified: 0, problem };
+      }
     },
-    ...skills,
+    ...skillTrust({ look, decide, now, spans, unsure }),
     async marks(path, using) {
       if (!guarded(path)) return [];
       const placed = await look.place(path);
@@ -210,7 +215,9 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
       await groups.look();
       const sha = await shaOf(bytes);
       await serial(async () => {
-        const kept = await carried(real, bytes);
+        const kept = await carried(real, bytes).catch(async () =>
+          (await read(BACKGROUND_CONTEXT)).spans.length ? null : undefined
+        );
         const by = kept === undefined ? (tag ?? null) : kept;
         await write();
         await commit((doc) => {

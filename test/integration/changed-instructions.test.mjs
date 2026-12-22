@@ -433,3 +433,55 @@ test('a skill that is a link, or has one inside, is checked again when the promp
   assert.deepEqual(seen.saved, ['DEEP-SKILL', 'NEAR-SKILL', 'SAVED-SKILL']);
   assert.doesNotMatch(seen.told, /skills\/near/);
 });
+
+test("/skill:name inserts a skill with more than 500 files, not one whose linked script was changed while a guest's program was running, and that one again once it is saved", async (t) => {
+  const page = await chrome.page(t);
+  const md = (name) =>
+    `printf '%s' '${skill(name, `ABOUT-${name}`)}' > ~/.pi/agent/skills/${name}/SKILL.md`;
+  await boot(
+    page,
+    [
+      answer('First done.'),
+      bash(once('script', 'echo echo changed > ~/scripts/run.sh')),
+      answer('Guest done.'),
+      ...Array(12).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.pi/agent/skills/deep ~/.pi/agent/skills/big/.git ~/scripts',
+      'for n in $(seq 1 505); do echo $n > ~/.pi/agent/skills/big/.git/$n; done',
+      'ln -s ~/scripts ~/.pi/agent/skills/deep/scripts',
+      'echo echo mine > ~/scripts/run.sh',
+      md('deep'),
+      md('big'),
+    ].join('; ')
+  );
+  const seen = await staged(page, 'skill commands', async () => {
+    const { guest, said, ask, prompt, go, end, cone, pause, local, close } = globalThis.r;
+    const sent = async (text) => {
+      await ask(text, 'Noted.');
+      const users = local.views.value.cone.entries.filter(
+        ({ kind, model }) => kind === 'pi.user' && JSON.stringify(model).includes('NOW')
+      );
+      return JSON.stringify(users.at(-1).model).includes('<skill name=');
+    };
+    await ask('First.', 'First done.');
+    const out = { listed: prompt(['ABOUT-deep', 'ABOUT-big']) };
+    await guest('Start it.');
+    await said('Guest done.');
+    await go('script');
+    out.changed = await sent('/skill:deep NOW');
+    out.big = await sent('/skill:big NOW');
+    await end('script');
+    await cone('echo echo mine > ~/scripts/run.sh');
+    await pause(1000);
+    out.saved = await sent('/skill:deep NOW');
+    await close();
+    return out;
+  });
+  assert.deepEqual(seen, {
+    listed: ['ABOUT-deep', 'ABOUT-big'],
+    changed: false,
+    big: true,
+    saved: true,
+  });
+});

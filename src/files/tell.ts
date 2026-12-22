@@ -16,7 +16,11 @@ export const plain = (text: string): string =>
     (char) => `⟨U+${(char.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, '0')}⟩`
   );
 
-export function whyText(mark: Pick<Mark, 'why' | 'names'>): string {
+const uncheckedText = (problem: string): string =>
+  `SLICC can't check whether a guest's program changed it (${plain(problem)})`;
+
+export function whyText(mark: Pick<Mark, 'why' | 'names' | 'problem'>): string {
+  if (mark.problem !== undefined) return uncheckedText(mark.problem);
   if (mark.why === 'unknown')
     return "it was changed while a program SLICC can't identify was running";
   const names = mark.names.length ? ` (${mark.names.map(plain).join(', ')})` : '';
@@ -25,7 +29,15 @@ export function whyText(mark: Pick<Mark, 'why' | 'names'>): string {
 
 export const shownAt = (path: string): string => plain(path.replace(/^\/home\/[^/]+(?=\/|$)/, '~'));
 
-type Told = { path: string; mark: Mark | null; cone: string; taints: InheritedTaint[] };
+type Told = {
+  path: string;
+  mark: Mark | null;
+  cone: string;
+  taints: InheritedTaint[];
+  problem?: string;
+};
+
+type Unchecked = Told & { problem: string };
 
 type Marked = { path: string; mark: Mark };
 
@@ -42,6 +54,21 @@ export function hintLick(paths: readonly string[], target: LickTarget) {
     target,
     coalesce: false,
     eventId: `before:${hash(paths.join('\n'))}`,
+  };
+}
+
+export function uncheckedLick(told: readonly Unchecked[], target: LickTarget) {
+  const lines = told.map(({ path, problem }) => `- ${shownAt(path)}: ${uncheckedText(problem)}.`);
+  return {
+    channel: 'fswatch' as const,
+    source: 'instructions',
+    title: `Not used: ${told.length === 1 ? shownAt((told[0] as Unchecked).path) : `${told.length} files`}`,
+    text: "SLICC can't check some files, so it doesn't use them",
+    body: [...lines, 'Tell the user. They are used again once SLICC can check them.'].join('\n'),
+    target,
+    severity: 'warn' as const,
+    coalesce: false,
+    eventId: `unchecked:${hash(lines.join('\n'))}`,
   };
 }
 
@@ -78,10 +105,14 @@ export function teller(licks: Pick<Licks, 'deliver'>, agents: Pick<Agents, 'stat
       const target: LickTarget = agents.state().cones[cone] ? `cone:${cone}` : 'cone';
       const taints = distinctTaints(mine.flatMap((told) => told.taints));
       const marked = mine.filter((told): told is Told & Marked => told.mark !== null);
-      const before = mine.filter((told) => told.mark === null).map(({ path }) => path);
+      const unchecked = mine.filter((told): told is Unchecked => told.problem !== undefined);
+      const before = mine
+        .filter((told) => told.mark === null && told.problem === undefined)
+        .map(({ path }) => path);
       for (const lick of [
         ...(marked.length ? [changedLick(marked, target)] : []),
         ...(before.length ? [hintLick(before, target)] : []),
+        ...(unchecked.length ? [uncheckedLick(unchecked, target)] : []),
       ])
         void licks
           .deliver({ ...lick, taints, followUp: true }, BACKGROUND_CONTEXT)

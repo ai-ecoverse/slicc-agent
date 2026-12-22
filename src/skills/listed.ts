@@ -12,10 +12,12 @@ import { placeOf, type SkillTrust } from '../files/skills.ts';
 import { plain, whyText } from '../files/tell.ts';
 import { formatSkillsForPrompt, type Skill } from './skills.ts';
 
-type Listing = (conversationId: number) => readonly Skill[];
+type Id = number | undefined;
+
+type Listing = (conversationId: Id) => readonly Skill[];
 
 interface Following {
-  trust: Pick<SkillTrust, 'used' | 'changed'>;
+  trust: Pick<SkillTrust, 'used' | 'changed' | 'back'>;
   reload(context: Context): Promise<void>;
   left(): ReadonlySet<string>;
 }
@@ -54,18 +56,19 @@ function checkedRead(listed: Listing, trust: () => Pick<SkillTrust, 'changed'> |
 export function skillsExtension(mine: Listing): {
   extension: Extension;
   follow(following: Following): void;
+  named(text: string, conversationId: Id, context: Context): Promise<readonly Skill[]>;
 } {
-  const shown = new Map<number, readonly Skill[]>();
+  const shown = new Map<Id, readonly Skill[]>();
   let following: Following | undefined;
-  const checked = async (id: number, context: Context): Promise<readonly Skill[]> => {
+  const checked = async (id: Id, context: Context): Promise<readonly Skill[]> => {
     const listed = mine(id);
     if (!following) return listed;
     const { trust, reload, left } = following;
-    const used = await trust.used(listed, context);
-    const out = await Promise.all([...left()].map((path) => trust.changed(path, context)));
-    if (used.length === listed.length && out.every((mark) => mark !== null)) return listed;
+    const used = await trust.used(listed, false, context);
+    const back = await Promise.all([...left()].map((path) => trust.back(path, context)));
+    if (used.length === listed.length && !back.includes(true)) return listed;
     await reload(context).catch(() => undefined);
-    return trust.used(mine(id), context);
+    return trust.used(mine(id), true, context);
   };
   const extension = defineExtension({
     name: 'slicc-skills',
@@ -88,6 +91,13 @@ export function skillsExtension(mine: Listing): {
   });
   return {
     extension,
+    async named(text, id, context) {
+      const [command = ''] = text.split(/\s/, 1);
+      const listed = mine(id);
+      const missing =
+        command.startsWith('/skill:') && !listed.some(({ name }) => command === `/skill:${name}`);
+      return missing ? checked(id, context) : listed;
+    },
     follow(given) {
       following = given;
     },

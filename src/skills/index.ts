@@ -15,8 +15,8 @@ import { PACKAGE_ROOTS, type PiPackages, piPackages } from '../roles/roles.ts';
 import type { Command, PrivateRevision } from '../services.ts';
 import { createState, type State } from '../state.ts';
 import { skillsExtension } from './listed.ts';
+import { settling } from './settle.ts';
 import {
-  type Allow,
   type Diagnostic,
   expandSkillCommand,
   labelPackages,
@@ -62,7 +62,7 @@ export interface SkillsAttach {
   assets?: (path: string) => Promise<string>;
   reloadMs: number;
   people?: SkillPeople;
-  trust: Pick<Trust, 'uses' | 'used' | 'changed' | 'marks'>;
+  trust: Pick<Trust, 'uses' | 'used' | 'changed' | 'back' | 'marks'>;
 }
 
 export interface SkillPeople {
@@ -268,7 +268,7 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
     const at = people?.homeOf(conversationId);
     return (at ? own.get(at) : undefined) ?? current;
   };
-  const { extension, follow } = skillsExtension(mine);
+  const { extension, follow, named } = skillsExtension(mine);
   registry.install(extension);
   return {
     extension,
@@ -285,13 +285,6 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
       const privateRevision = createState<PrivateRevision>({ revision: 0 });
       let privateKey = '[]';
       const reported = new Set<string>();
-      const allow =
-        (using: Context, out?: Set<string>): Allow =>
-        async ({ filePath, sha }) => {
-          const used = await options.trust.uses(filePath, sha, using);
-          if (!used) out?.add(filePath);
-          return used;
-        };
       let left = new Set<string>();
       const reload = async (using: Context) => {
         const out = new Set<string>();
@@ -301,14 +294,24 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
           ...packaged(packages, 'skills').map((dir) => ({ dir, source: 'package' as const })),
         ];
         const shared = await ownRoots(env, options.people ? undefined : { home, dir }, tail, using);
-        const loaded = await loadSkills(env, shared.roots, using, allow(using, out));
+        const loaded = await loadSkills(
+          env,
+          shared.roots,
+          using,
+          settling(options.trust, env, using, out)
+        );
         loaded.diagnostics.unshift(...shared.problems);
         const homesLoaded = new Map<string, Skill[]>();
         for (const at of homes()) {
           const files = await options.people?.envOf(at);
           if (!files) continue;
           const theirs = await ownRoots(files, { home: at }, tail, using);
-          const found = await loadSkills(files, theirs.roots, using, allow(using, out));
+          const found = await loadSkills(
+            files,
+            theirs.roots,
+            using,
+            settling(options.trust, files, using, out)
+          );
           homesLoaded.set(at, await labelPackages(files, found.skills, using));
           loaded.diagnostics.push(...theirs.problems, ...found.diagnostics);
         }
@@ -409,8 +412,14 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
           const at = people?.homeOf(conversationId);
           const files = at ? await people?.envOf(at) : env;
           if (!files) return text;
-          const skills = mine(conversationId);
-          const expanded = await expandSkillCommand(text, skills, files, using, allow(using));
+          const skills = await named(text, conversationId, using);
+          const expanded = await expandSkillCommand(
+            text,
+            skills,
+            files,
+            using,
+            settling(options.trust, files, using)
+          );
           return expanded === text ? expandPromptTemplate(text, templates) : expanded;
         },
         async reload(using) {

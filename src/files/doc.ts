@@ -9,6 +9,7 @@ export type Mark = {
   why: Why;
   names: string[];
   modified: number;
+  problem?: string;
 };
 
 export type FileRecord = {
