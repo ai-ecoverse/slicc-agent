@@ -25,6 +25,10 @@ export interface Looked extends Placed {
 
 export const PARTS_READ = 500;
 export const BYTES_READ = 8 * 1024 * 1024;
+const MAIN = 'SKILL.md';
+const GIT = '.git';
+
+export const inGit = (rel: string): boolean => rel.split('/').includes(GIT);
 
 const encoder = new TextEncoder();
 
@@ -140,13 +144,15 @@ export function looker(fs: Fs) {
         if (stat?.isDirectory) await walk(path, `${rel}/`);
         if (!stat?.isFile) return;
         bytes += stat.size;
-        parts.push(await partOf(path, rel, parts.length < PARTS_READ && bytes <= BYTES_READ));
+        const within = parts.length < PARTS_READ && bytes <= BYTES_READ;
+        parts.push(await partOf(path, rel, rel === MAIN || within));
       };
       const walk = async (at: string, rel: string): Promise<void> => {
         const real = await fs.realpath(at);
         if (visited.has(real)) return;
         visited.add(real);
-        for (const name of (await fs.readdir(at)).sort()) await one(`${at}/${name}`, rel + name);
+        const names = (await fs.readdir(at)).filter((name) => name !== GIT).sort();
+        for (const name of names) await one(`${at}/${name}`, rel + name);
       };
       await walk(dir, '');
       return { parts, ...place.done() };
