@@ -747,6 +747,7 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
 test("dreams: a dream that changes files whose quoted paths don't fit in one command still files them all", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
+  await page.init(folders);
   await page.goto('/');
   const steps = [tool('bash', { command: 'cp -r many more; rm -r many' }), { answer: 'Filed.' }];
   const seen = await staged(
@@ -760,10 +761,14 @@ test("dreams: a dream that changes files whose quoted paths don't fit in one com
         'the cone user'
       );
       const made = await window.sh(
-        `mkdir -p ~/kb/many/${given.deep} && cd ~/kb/many/${given.deep} && touch {1..6}.md`,
+        `mkdir -p ~/kb/many/${given.deep} && cd ~/kb/many/${given.deep} && touch {1..20}.md`,
         'cone'
       );
       await window.sh('memory dream', 'cone');
+      const copy = '/var/lib/slicc/agent/dreams/*';
+      await window.atWork(`ls ${copy}/ready >/dev/null && echo y`, 'y\n', 100, 'the copy');
+      const back = `case $(stat -c %U ${copy}/bundle) in root|cone) echo y ;; esac`;
+      await window.atWork(back, 'y\n', 100, 'the write-back');
       await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
       const listed = await window.dreams();
       const after = (
@@ -784,7 +789,7 @@ test("dreams: a dream that changes files whose quoted paths don't fit in one com
   );
   assert.equal(seen.made, 0);
   assert.match(seen.listed, /^done\tcone\tkb \/home\/cone\/kb\t\S+\tFiled\.$/m);
-  assert.equal(seen.after, '6\n0\n');
+  assert.equal(seen.after, '20\n0\n');
 });
 
 test("dreams: without users: 'enforce' a cone with a knowledge base is told once why its knowledge-base dreams don't run, and its memory dream still runs", async (t) => {
