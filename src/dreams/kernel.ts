@@ -43,13 +43,18 @@ export async function bundleOf(root: string): Promise<Bundle> {
   return { root, key, user, home: `/home/${user}`, agentId: `${DREAM_AGENT}${key}` };
 }
 
-export async function run(shell: Shell, script: string, context: Context): Promise<Ran> {
+export async function run(
+  shell: Shell,
+  script: string,
+  context: Context,
+  timeout = 120
+): Promise<Ran> {
   let out = '';
   let err = '';
   const result = await shell.exec(
     script,
     {
-      timeout: 120,
+      timeout,
       onOutput: (text, _context, info) => {
         if (info.stream === 'stdout') out += text;
         else err += text;

@@ -5,6 +5,7 @@ import { type Bundle, run, type Shell } from './kernel.ts';
 export const COPIES = '/var/lib/slicc/agent/dreams';
 export const MOUNTED = new Set(['fsa', 'hostfs']);
 export const NAMED = 5;
+export const COPY_SECONDS = 900;
 
 export type From = { live: string; source: string; owner?: string };
 
@@ -144,12 +145,12 @@ export function readableScript(root: string): string {
   ].join('\n');
 }
 
-export function treeScript(root: string, only?: readonly string[]): string {
+export function treeScript(root: string, paths = '**/*'): string {
   return [
     ...WALK,
     `cd -- ${quote(root)}`,
     'files=()',
-    `for path in ${only ? only.map(quote).join(' ') : '**/*'}; do`,
+    `for path in ${paths}; do`,
     '  if skip "$path"; then continue; fi',
     '  if [ -L "$path" ]; then printf \'other ./%s\\0\' "$path"',
     '  elif [ -f "$path" ]; then files+=("./$path")',
@@ -241,20 +242,25 @@ export function planOf(base: Tree, copy: Tree, live: Tree): Plan {
 }
 
 const BATCH = 200;
+const SCRIPT_SIZE = 100_000;
 
-function batched(paths: readonly string[], line: (some: string) => string): string[] {
-  const lines: string[] = [];
-  for (let at = 0; at < paths.length; at += BATCH)
-    lines.push(
-      line(
-        paths
-          .slice(at, at + BATCH)
-          .map(quote)
-          .join(' ')
-      )
-    );
-  return lines;
+function packed(texts: readonly string[], between: string, most = Number.POSITIVE_INFINITY) {
+  const packs: string[][] = [];
+  let size = 0;
+  for (const text of texts) {
+    size += text.length + 1;
+    const last = packs.at(-1);
+    if (last && size <= SCRIPT_SIZE && last.length < most) last.push(text);
+    else {
+      packs.push([text]);
+      size = text.length + 1;
+    }
+  }
+  return packs.map((pack) => pack.join(between));
 }
+
+const batched = (paths: readonly string[], line: (some: string) => string) =>
+  packed(paths.map(quote), ' ', BATCH).map(line);
 
 const touchedBy = ({ write, remove, swap }: Plan) => [
   ...write,
@@ -274,7 +280,7 @@ export function updated(live: Tree, paths: readonly string[], now: Tree): Tree {
   };
 }
 
-export function applyScript(copy: Copy, plan: Plan): string {
+export function applyScripts(copy: Copy, plan: Plan): string[] {
   const inside = (path: string) => `${copy.live}/${path}`;
   const parents = (paths: readonly string[]) => [
     ...new Set(paths.map((path) => parentOf(inside(path)))),
@@ -294,13 +300,15 @@ export function applyScript(copy: Copy, plan: Plan): string {
   ];
   const removes = (paths: readonly string[]) =>
     batched(paths.map(inside), (some) => `rm -f -- ${some}`);
-  return [
+  const start = [
     'set -e',
     'umask 022',
     `root=$(realpath -e -- ${quote(copy.live)})`,
     `[ "$root" = ${quote(copy.live)} ] || { echo "it leads to $root now" >&2; exit 1; }`,
     'safe() { local seen=0; while IFS= read -r -d "" at; do seen=$((seen + 1)); case "$at/" in "$root"/*) ;; *) echo "$at is outside $root" >&2; return 1 ;; esac; done < <(realpath -mz -- "$@"); [ "$seen" = $# ]; }',
     'plain() { for at in "$@"; do [ ! -L "$at" ] || { echo "$at is a link" >&2; return 1; }; done; }',
+  ].join('\n');
+  const steps = [
     ...batched(parents(touched), (some) => `safe ${some}`),
     ...batched(touched.map(inside), (some) => `plain ${some}`),
     ...writes(plan.write),
@@ -308,7 +316,8 @@ export function applyScript(copy: Copy, plan: Plan): string {
     ...removes(swap.remove),
     ...batched(swap.dirs.map(inside), (some) => `rmdir -- ${some}`),
     ...writes(swap.write),
-  ].join('\n');
+  ];
+  return packed(steps, '\n').map((some) => `${start}\n${some}`);
 }
 
 export function keptNote(live: string, kept: readonly string[]): string | null {
@@ -318,18 +327,22 @@ export function keptNote(live: string, kept: readonly string[]): string | null {
 }
 
 async function rooted(shell: Shell, script: string, failed: string, context: Context) {
-  const done = await run(shell, script, context);
+  const done = await run(shell, script, context, COPY_SECONDS);
   if (done.code !== 0) throw new Error(`${failed}: ${done.err.trim()}`);
   return done.out;
 }
 
-const tree = async (
+async function tree(
   shell: Shell,
   root: string,
   context: Context,
   only?: readonly string[]
-): Promise<Tree> =>
-  treeOf(await rooted(shell, treeScript(root, only), `${root} can't be read`, context));
+): Promise<Tree> {
+  const read: string[] = [];
+  for (const paths of only ? packed(only.map(quote), ' ') : [undefined])
+    read.push(await rooted(shell, treeScript(root, paths), `${root} can't be read`, context));
+  return treeOf(read.join(''));
+}
 
 export async function readable(shell: Shell, root: string, context: Context): Promise<boolean> {
   return (await run(shell, readableScript(root), context)).code === 0;
@@ -351,7 +364,9 @@ export async function writeBack(shell: Shell, copy: Copy, context: Context): Pro
   await rooted(shell, sealScript(copy), `${copy.live} may lack the dream's changes`, context);
   const mount = await mounted(shell, copy.live, context);
   if (copy.owner ? mount : !mount || mount.empty || mount.source !== copy.source)
-    throw new Error(`${failed}: the folder isn't open`);
+    throw new Error(
+      `${failed}: ${copy.owner ? 'another folder is mounted over it' : "the folder isn't open"}`
+    );
   const base = await tree(shell, copy.base, context);
   const made = await tree(shell, copy.dir, context);
   const live = await tree(shell, copy.live, context);
@@ -360,10 +375,10 @@ export async function writeBack(shell: Shell, copy: Copy, context: Context): Pro
   if (!touched.length) return first.kept;
   const now = await tree(shell, copy.live, context, touched);
   const plan = planOf(base, made, updated(live, touched, now));
-  if (!touchedBy(plan).length) return plan.kept;
-  const script = ['set -e', `lock=${quote(lockOf(copy))}`, claimed];
-  script.push(asOwner(copy, applyScript(copy, plan)));
-  await rooted(shell, script.join('\n'), failed, context);
+  for (const script of applyScripts(copy, plan)) {
+    const locked = ['set -e', `lock=${quote(lockOf(copy))}`, claimed, asOwner(copy, script)];
+    await rooted(shell, locked.join('\n'), failed, context);
+  }
   return plan.kept;
 }
 

@@ -69,8 +69,8 @@ const helpers = () => {
       window.worker.postMessage({ requests: channel.port2 }, [channel.port2]);
     });
   window.dreams = async () => (await window.sh('memory dreams')).stdout;
-  window.dreamt = (pattern) => {
-    const until = Date.now() + 30000;
+  window.dreamt = (pattern, ms = 30000) => {
+    const until = Date.now() + ms;
     return when(
       [every(200)],
       async () => {
@@ -742,6 +742,43 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
   assert.equal(seen.filed, 'new\ndreamt\ncone cone 644\n');
   assert.equal(seen.during.stats, seen.before.stats);
   assert.deepEqual(seen.after, seen.before);
+});
+
+test("dreams: a dream that changes so many files with long names that their paths don't fit in one command still files them all", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(folders);
+  await page.goto('/');
+  const steps = [tool('bash', { command: 'cp -r many more; rm -r many' }), { answer: 'Filed.' }];
+  const seen = await staged(
+    page,
+    'the many files',
+    async (given) => {
+      await window.bootFolder(given);
+      const made = await window.sh(
+        `mkdir -p ~/kb/many/${given.deep} && cd ~/kb/many/${given.deep} && for i in {1..100}; do echo $i > $i.md; done`,
+        'cone'
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t', 90000);
+      const listed = await window.dreams();
+      const after = (
+        await window.sh(
+          `cd /home/cone/kb && ls more/${given.deep} | wc -l && ls many/${given.deep} | wc -l`
+        )
+      ).stdout;
+      await window.owner.release();
+      return { made: made.status, listed, after };
+    },
+    {
+      steps,
+      prepare: folderSettings([], '/home/cone/kb'),
+      deep: Array(14).fill('x'.repeat(250)).join('/'),
+    }
+  );
+  assert.equal(seen.made, 0);
+  assert.match(seen.listed, /^done\tcone\tkb \/home\/cone\/kb\t\S+\tFiled\.$/m);
+  assert.equal(seen.after, '100\n0\n');
 });
 
 test("dreams: without users: 'enforce' a cone with a knowledge base is told once why its knowledge-base dreams don't run, and its memory dream still runs", async (t) => {
