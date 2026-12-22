@@ -1041,6 +1041,119 @@ test('dreams: when the worker stops after a file was removed for a renamed one, 
   assert.equal(seen.left, '');
 });
 
+const CUT_CP = [
+  '#!/bin/bash',
+  'case "$*" in *"-t /home/cone/kb "*)',
+  '  [ ! -p /tmp/cut ] || : > /home/cone/kb/edited.md',
+  '  [ -e /tmp/at-write ] || { : > /tmp/at-write; PATH=/usr/bin cat /tmp/write; } ;;',
+  'esac',
+  'PATH=/usr/bin exec cp "$@"',
+].join('\n');
+
+const cutCp = () => {
+  window.bootCut = async (given) => {
+    await window.boot(given.steps, 'enforce', given.prepare, given.extra);
+    await when(
+      [every(200)],
+      async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+      'the cone user'
+    );
+    await window.sh(
+      `mkdir -p /usr/local/bin && printf '%s' '${given.cp}' > /usr/local/bin/cp && chmod 755 /usr/local/bin/cp`
+    );
+    await window.sh(
+      'mkdir ~/kb && for name in both edited; do echo old > ~/kb/$name.md; done',
+      'cone'
+    );
+    await window.closeGate('write');
+  };
+  window.cutResult = async () => {
+    const listed = await window.dreams();
+    const [place] = /\/var\/lib\/\S+-kept-\d+\/base/.exec(listed) ?? [];
+    const out = async (command) => (await window.sh(command)).stdout;
+    const files = await out(
+      'cd /home/cone/kb && for path in *; do echo "$path: $(< "$path")"; done'
+    );
+    const left = await out('ls /var/lib/slicc/agent/dreams');
+    const old = place ? await out(`cat ${place}/edited.md`) : null;
+    return { listed, files, left, old };
+  };
+};
+
+test('dreams: when the worker stops during the write-back and what it started still finishes, the note names only the file the owner changed, and no copy is set aside', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(cutCp);
+  await page.goto('/');
+  const command = 'echo dreamt > both.md; echo dreamt > edited.md; cat /tmp/looked';
+  const seen = await staged(
+    page,
+    'the finished write-back',
+    async (given) => {
+      await window.bootCut(given);
+      await window.closeGate('looked');
+      await window.sh('memory dream', 'cone');
+      const copied = '/var/lib/slicc/agent/dreams/*/bundle/edited.md';
+      await window.atWork(`cat ${copied}`, 'dreamt\n', 'dream at work');
+      await window.sh('echo mine > ~/kb/both.md', 'cone');
+      await window.openGate('looked');
+      await window.atWork('ls /tmp/at-write', '/tmp/at-write\n', 'write-back');
+      await window.owner.restart();
+      await window.openGate('write');
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
+      const result = await window.cutResult();
+      await window.owner.release();
+      return result;
+    },
+    {
+      steps: [tool('bash', { command }), { answer: 'Filed.' }],
+      prepare: folderSettings([], '/home/cone/kb'),
+      cp: CUT_CP,
+      extra: [['persist', '/.slicc/test-dream-finished']],
+    }
+  );
+  assert.match(
+    seen.listed,
+    /^done\tcone\tkb \/home\/cone\/kb\t\S+\tFiled\. Kept as changed in \/home\/cone\/kb during the dream: both\.md\. The next dream files these turns again\.$/m
+  );
+  assert.equal(seen.files, 'both.md: mine\nedited.md: dreamt\n');
+  assert.equal(seen.left, '');
+});
+
+test('dreams: a file cut off while it was overwritten, by a write-back that never finished, keeps its old content where the note says', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(cutCp);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the cut write-back',
+    async (given) => {
+      await window.bootCut(given);
+      await window.closeGate('cut');
+      await window.sh('memory dream', 'cone');
+      await window.atWork('ls /tmp/at-write', '/tmp/at-write\n', 'write-back');
+      await window.owner.restart();
+      await window.sh('rm /tmp/cut; kill -9 $(cat /var/lib/slicc/agent/dreams/*.pid)');
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
+      const result = await window.cutResult();
+      await window.owner.release();
+      return result;
+    },
+    {
+      steps: [
+        tool('bash', { command: 'echo dreamt > edited.md; echo new > new.md' }),
+        { answer: 'Filed.' },
+      ],
+      prepare: folderSettings([], '/home/cone/kb'),
+      cp: CUT_CP,
+      extra: [['persist', '/.slicc/test-dream-cut']],
+    }
+  );
+  assert.match(seen.listed, /could be put back; the old ones are in \S+-kept-\d+\/base\.$/m);
+  assert.equal(seen.old, 'old\n');
+});
+
 test("dreams: a dream that changes files whose quoted paths don't fit in one command still files them all", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
