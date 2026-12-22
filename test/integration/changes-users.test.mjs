@@ -21,7 +21,7 @@ const gitFiles = [
 ];
 const fakeGit = await readFile('test/integration/fixtures/changes/fake-git.sh', 'utf8');
 
-async function boot(page, { packages, prepare = '' }) {
+async function boot(page, { packages, prepare = [] }) {
   await page.goto('/');
   await staged(
     page,
@@ -108,7 +108,10 @@ async function boot(page, { packages, prepare = '' }) {
         for (const medium of media.splice(0)) await medium.insert(picked);
       };
       globalThis.r = { kernel, owner, local, model, sh, listed, until, accept, revert, mount };
-      if (prepare) await sh('cone', prepare);
+      for (const [at, script] of prepare.entries()) {
+        stage(`preparing ${at + 1} of ${prepare.length}`);
+        await sh('cone', script);
+      }
     },
     { packages, prepare }
   );
@@ -122,7 +125,7 @@ const SETUP = [
   IDENTITY,
   'mkdir -p $repo && cd $repo && git init -q',
   "printf 'one\\n' > a.txt; printf 'bye\\n' > gone.txt; git add -A; git commit -qm init",
-  "printf 'two\\n' > a.txt; rm gone.txt; printf 'hi\\n' > new.txt; printf 'no\\n' > junk.txt",
+  "printf 'changed\\n' > a.txt; rm gone.txt; printf 'hi\\n' > new.txt; printf 'no\\n' > junk.txt",
 ].join('; ');
 
 const CHECK =
@@ -134,12 +137,17 @@ const actOn = (page, places) =>
     'list, accept and revert in each repo',
     async ({ places, setup, check }) => {
       const { sh, listed, until, accept, revert } = globalThis.r;
-      for (const [user, repo] of places) await sh(user, `repo=${repo}; ${setup}`);
+      for (const [user, repo] of places) {
+        stage(`making ${repo}`);
+        await sh(user, `repo=${repo}; ${setup}`);
+      }
       listed();
       await until(() => listed().length === places.length * 4, 'four changes in each repo');
       const out = { listed: listed(), answers: [], after: [] };
-      for (const [, repo] of places)
+      for (const [, repo] of places) {
+        stage(`acting on ${repo}`);
         out.answers.push(await revert(`${repo}/a.txt`), await accept(`${repo}/new.txt`));
+      }
       const [, first] = places[0];
       out.answers.push(await revert(`${first}/junk.txt`), await accept(`${first}/gone.txt`));
       out.left = listed().map(({ path }) => path);
@@ -156,7 +164,7 @@ function assertActed(seen, places) {
     byPath(seen.listed),
     byPath(
       places.flatMap(([, repo]) => [
-        { path: `${repo}/a.txt`, status: 'modified', before: 'one\n', after: 'two\n' },
+        { path: `${repo}/a.txt`, status: 'modified', before: 'one\n', after: 'changed\n' },
         { path: `${repo}/gone.txt`, status: 'deleted', before: 'bye\n', after: null },
         { path: `${repo}/junk.txt`, status: 'added', before: null, after: 'no\n' },
         { path: `${repo}/new.txt`, status: 'added', before: null, after: 'hi\n' },
@@ -181,28 +189,36 @@ function assertActed(seen, places) {
   );
 }
 
-test("changes with kernel users: repos of a cone, a second cone and a scoop are listed, and accept and revert work as the folder's owner, with SLICC's own git", async (t) => {
+test("changes with kernel users: a cone's repo is listed, and accept and revert work as its owner, with SLICC's own git", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    packages: { [WASM_GIT]: gitFiles },
+    prepare: [
+      "mkdir -p ~/.local/share/pnpm/bin && printf '#!/bin/bash\\ntouch ~/other-git\\n' > ~/.local/share/pnpm/bin/git && chmod 755 ~/.local/share/pnpm/bin/git",
+    ],
+  });
+  const places = [['cone', '/home/cone/repo']];
+  assertActed(await actOn(page, places), places);
+  const other = await page.evaluate(() => globalThis.r.sh('root', 'ls /home/cone/other-git'));
+  assert.match(other, /No such file/);
+  await page.evaluate(() => globalThis.r.owner.release());
+});
+
+test('changes with kernel users: repos of a second cone and of a scoop are listed, accepted and reverted as their owners', async (t) => {
   const page = await chrome.page(t);
   await boot(page, { packages: { [WASM_GIT]: gitFiles } });
-  await staged(page, 'the second cone, the scoop and another git', async () => {
+  await staged(page, 'the second cone and the scoop', async () => {
     const { kernel, local, sh, until } = globalThis.r;
     const known = async (user) => (await kernel.users.list()).some(({ name }) => name === user);
     await local.control.createCone('Second', BACKGROUND_CONTEXT);
     await sh('cone', 'agent --async --name helper --prompt "Say hi."');
     await until(async () => (await known('cone-2')) && (await known('scoop-helper')), 'the users');
-    await sh(
-      'cone',
-      "mkdir -p ~/.local/share/pnpm/bin && printf '#!/bin/bash\\ntouch ~/other-git\\n' > ~/.local/share/pnpm/bin/git && chmod 755 ~/.local/share/pnpm/bin/git"
-    );
   });
   const places = [
-    ['cone', '/home/cone/repo'],
     ['cone-2', '/home/cone-2/repo'],
     ['scoop-helper', '/home/scoop-helper/repo'],
   ];
   assertActed(await actOn(page, places), places);
-  const other = await page.evaluate(() => globalThis.r.sh('root', 'ls /home/cone/other-git'));
-  assert.match(other, /No such file/);
   await page.evaluate(() => globalThis.r.owner.release());
 });
 
@@ -245,11 +261,24 @@ const COMMANDS = {
     'for each in status show cat-file add restore; do git config pager.$each ~/run/$name; done; git config core.pager ~/run/$name',
   alias:
     'for each in status show cat-file add restore config check-attr rev-parse; do git config alias.$each "!$HOME/run/$name"; done',
-  submodule: `cp -R ~/inner sub; git -C sub config core.fsmonitor ~/run/$name; to=sub/.git/hooks; ${HOOKS}; git config submodule.recurse true; git config diff.ignoreSubmodules none; git config submodule.sub.ignore none`,
+  submodule: `mv ~/inner sub; git -C sub config core.fsmonitor ~/run/$name; to=sub/.git/hooks; ${HOOKS}; git config submodule.recurse true; git config diff.ignoreSubmodules none; git config submodule.sub.ignore none`,
   'missing-object': 'git config remote.origin.uploadpack ~/run/$name',
 };
 const LOST =
-  'id=$(git rev-parse :lost.txt); rm -f .git/objects/${id:0:2}/${id:2}; git config core.repositoryformatversion 1; git config extensions.partialClone origin; git config remote.origin.promisor true; git config remote.origin.url ~/inner';
+  'id=$(git rev-parse :lost.txt); rm -f .git/objects/${id:0:2}/${id:2}; git config core.repositoryformatversion 1; git config extensions.partialClone origin; git config remote.origin.promisor true; git config remote.origin.url ~/one/sub';
+const CONTROL = [
+  'status',
+  'diff',
+  'show :a.txt',
+  'diff a.txt',
+  'diff --no-ext-diff a.txt',
+  'add a.txt f.clean f.included',
+  'restore b.txt',
+  'restore f.smudge',
+  'restore f.process',
+  '-C sub status',
+  '-C ../two add a.txt',
+];
 const FILTERED = ['clean', 'smudge', 'process', 'included'];
 const LINES = "$'two\\nlines.txt'";
 
@@ -259,23 +288,17 @@ test("changes with kernel users: nothing a repository's configuration names is r
   await boot(page, {
     packages: { [WASM_GIT]: gitFiles },
     prepare: [
-      IDENTITY,
-      'mkdir -p ~/run ~/hooks ~/inner ~/one && cd ~/inner && git init -q && echo one > a.txt && git add -A && git commit -qm init && echo two > a.txt',
-      ...names.map(
-        (name) =>
-          `printf '#!/bin/bash\\necho "${name}" >> ~/ran.txt\\nexec cat $1\\n' > ~/run/'${name}'; chmod 755 ~/run/'${name}'`
-      ),
+      `${IDENTITY}; mkdir -p ~/run ~/hooks ~/inner ~/one && cd ~/inner && git init -q && echo one > a.txt && git add -A && git commit -qm init && echo changed > a.txt`,
+      `for name in ${names.join(' ')}; do printf '#!/bin/bash\\necho "%s" >> ~/ran.txt\\nexec cat $1\\n' $name > ~/run/$name; chmod 755 ~/run/$name; done`,
       `cd ~/one && git init -q && for file in a.txt b.txt ${LINES}; do echo one > "$file"; done; echo lost > lost.txt`,
-      ...Object.entries(COMMANDS).map(([name, set]) => `name='${name}'; ${set}`),
-      'git -c core.fsmonitor=false -c filter.process.process= add -A 2> /dev/null; git -c core.fsmonitor=false commit -qm init',
-      LOST,
-      `for file in a.txt b.txt lost.txt ${LINES} ${FILTERED.map((name) => `f.${name}`).join(' ')}; do echo two > "$file"; done`,
-      'cp -R ~/one ~/two',
-      `name='hook-in-folder'; to=.git/hooks; ${HOOKS}`,
-      `cd ~/two; name='hook-in-hooksPath'; to=~/hooks; ${HOOKS}; git config core.hooksPath ~/hooks`,
-      'cp -R ~/one ~/two /tmp; cd /tmp/one; for command in status diff "show :a.txt" "diff a.txt" "diff --no-ext-diff a.txt" "add a.txt f.clean f.included" "restore b.txt" "restore f.smudge" "restore f.process" "-C sub status" "-C ../two add a.txt"; do git $command; done > /dev/null 2>&1',
+      ...Object.entries(COMMANDS).map(([name, set]) => `cd ~/one; name='${name}'; ${set}`),
+      'cd ~/one; git -c core.fsmonitor=false -c filter.process.process= add -A 2> /dev/null; git -c core.fsmonitor=false commit -qm init',
+      `cd ~/one; ${LOST}; for file in a.txt b.txt lost.txt ${LINES} ${FILTERED.map((name) => `f.${name}`).join(' ')}; do echo changed > "$file"; done`,
+      `cd ~/one; name=hook-in-folder; to=.git/hooks; ${HOOKS}; mkdir ~/two && cd ~/two && git init -q && echo one > a.txt && git add -A && git commit -qm init; echo changed > a.txt; name=hook-in-hooksPath; to=~/hooks; ${HOOKS}; git config core.hooksPath ~/hooks`,
+      'cp -R ~/one ~/two /tmp; rm -f ~/ran.txt',
+      ...CONTROL.map((command) => `cd /tmp/one; git ${command} > /dev/null 2>&1`),
       'mv ~/ran.txt ~/control.txt; rm -rf /tmp/one /tmp/two',
-    ].join('\n'),
+    ],
   });
   const seen = await staged(
     page,
@@ -285,26 +308,29 @@ test("changes with kernel users: nothing a repository's configuration names is r
       const ran = async (file) => (await sh('cone', `sort -u ~/${file} 2>/dev/null`)).split('\n');
       const out = { control: await ran('control.txt') };
       listed();
+      const at = (name) => `/home/cone/${name}`;
       await until(
         () =>
-          ['one', 'two'].every((repo) =>
-            listed().some(({ path }) => path === `/home/cone/${repo}/b.txt`)
-          ),
+          ['one/b.txt', 'two/a.txt'].every((name) => listed().some((row) => row.path === at(name))),
         'the changes of both repos'
       );
       out.rows = listed();
       out.listed = await ran('ran.txt');
-      out.done = [];
+      stage('accept and revert');
+      out.done = [
+        await accept(at('one/a.txt')),
+        await revert(at('one/b.txt')),
+        await accept(at('two/a.txt')),
+      ];
       out.refused = [];
-      for (const repo of ['one', 'two']) {
-        out.done.push(await accept(`/home/cone/${repo}/a.txt`));
-        out.done.push(await revert(`/home/cone/${repo}/b.txt`));
+      for (const [name, act] of filtered.flatMap((name) => [
+        [name, accept],
+        [name, revert],
+      ])) {
+        stage(`${name} is refused`);
+        out.refused.push(await act(at(`one/f.${name}`)));
       }
-      for (const name of filtered) {
-        out.refused.push(await accept(`/home/cone/one/f.${name}`));
-        out.refused.push(await revert(`/home/cone/one/f.${name}`));
-      }
-      out.lost = await revert('/home/cone/one/lost.txt');
+      out.lost = await revert(at('one/lost.txt'));
       out.acted = await ran('ran.txt');
       await owner.release();
       return out;
@@ -312,24 +338,21 @@ test("changes with kernel users: nothing a repository's configuration names is r
     FILTERED
   );
   assert.deepEqual(seen.control, names.filter((name) => !['alias', 'pager'].includes(name)).sort());
-  for (const repo of ['one', 'two'])
-    assert.deepEqual(
-      seen.rows.filter(({ path }) => path.startsWith(`/home/cone/${repo}/`) && !/lost/.test(path)),
-      byPath([
-        ...['a.txt', 'b.txt', 'two\nlines.txt'].map((name) => ({
-          path: `/home/cone/${repo}/${name}`,
-          status: 'modified',
-          before: 'one\n',
-          after: 'two\n',
-        })),
-        ...FILTERED.map((name) => ({
-          path: `/home/cone/${repo}/f.${name}`,
-          status: 'modified',
-          before: null,
-          after: null,
-        })),
-      ])
-    );
+  const row = (name, before, after) => ({
+    path: `/home/cone/${name}`,
+    status: 'modified',
+    before,
+    after,
+  });
+  assert.deepEqual(
+    seen.rows.filter(({ path }) => !path.endsWith('/lost.txt')),
+    byPath([
+      ...['one/a.txt', 'one/b.txt', 'one/two\nlines.txt', 'two/a.txt'].map((name) =>
+        row(name, 'one\n', 'changed\n')
+      ),
+      ...FILTERED.map((name) => row(`one/f.${name}`, null, null)),
+    ])
+  );
   assert.deepEqual(seen.listed, ['']);
   assert.deepEqual(new Set(seen.done), new Set([null]));
   for (const refused of seen.refused) assert.match(refused, /goes through the git filter/);
@@ -342,13 +365,15 @@ test('changes with kernel users: a file that needs a git filter is listed withou
   await boot(page, {
     packages: { [WASM_GIT]: gitFiles },
     prepare: [
-      IDENTITY,
-      'mkdir -p ~/art && cd ~/art && git init -q',
-      "git config filter.upper.clean 'tr a-z A-Z'; git config filter.upper.smudge 'tr A-Z a-z'",
-      "printf '*.psd filter=upper\\n*.raw filter=unknown\\n' > .gitattributes",
-      "for name in a.psd b.psd gone.psd c.raw; do printf 'one\\n' > $name; done; git add -A; git commit -qm init",
-      "for name in a.psd b.psd new.psd junk.psd c.raw; do printf 'two\\n' > $name; done; rm gone.psd",
-    ].join('\n'),
+      [
+        IDENTITY,
+        'mkdir -p ~/art && cd ~/art && git init -q',
+        "git config filter.upper.clean 'tr a-z A-Z'; git config filter.upper.smudge 'tr A-Z a-z'",
+        "printf '*.psd filter=upper\\n*.raw filter=unknown\\n' > .gitattributes",
+        "for name in a.psd b.psd gone.psd c.raw; do printf 'one\\n' > $name; done; git add -A; git commit -qm init",
+        "for name in a.psd b.psd new.psd junk.psd c.raw; do printf 'changed\\n' > $name; done; rm gone.psd",
+      ].join('; '),
+    ],
   });
   const seen = await staged(page, 'a repo with a filter', async () => {
     const { sh, listed, until, accept, revert, owner } = globalThis.r;
@@ -384,7 +409,7 @@ test('changes with kernel users: a file that needs a git filter is listed withou
   assert.deepEqual(seen.listed, [
     row('a.psd', 'modified'),
     row('b.psd', 'modified'),
-    row('c.raw', 'modified', 'one\n', 'two\n'),
+    row('c.raw', 'modified', 'one\n', 'changed\n'),
     row('gone.psd', 'deleted'),
     row('junk.psd', 'added'),
     row('new.psd', 'added'),
@@ -397,10 +422,10 @@ test('changes with kernel users: a file that needs a git filter is listed withou
   ]);
   assert.equal(seen.kept[0], 'ONE');
   assert.match(seen.kept[1], /new\.psd/);
-  assert.equal(seen.kept[2], 'two');
-  assert.deepEqual(seen.done, [null, null, null, 'two']);
+  assert.equal(seen.kept[2], 'changed');
+  assert.deepEqual(seen.done, [null, null, null, 'changed']);
   assert.equal(seen.staged, needs('b.psd'));
-  assert.equal(seen.files, 'a.psd\nb.psd\nc.raw\nnew.psd\ntwo');
+  assert.equal(seen.files, 'a.psd\nb.psd\nc.raw\nnew.psd\nchanged');
 });
 
 test('changes with kernel users: git that only a cone has installed is found', async (t) => {
