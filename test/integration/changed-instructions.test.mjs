@@ -748,3 +748,75 @@ test("a watch's message about a file a guest's program created starts a run that
     pending: 0,
   });
 });
+
+test("a watch's message that joins one still waiting, about a file changed while a program SLICC can't identify was running, doesn't enter the owner's run that is going, and its own run has no rights of the owner's", async (t) => {
+  const page = await chrome.page(t);
+  await boot(
+    page,
+    [
+      bash('echo one'),
+      bash('echo two'),
+      bash('touch /tmp/by-owner'),
+      answer('Owner done.'),
+      bash('touch /tmp/by-message'),
+      answer('Message done.'),
+      ...Array(4).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.slicc/watches ~/inbox',
+      `echo '{"path":"~/inbox","debounce":100}' > ~/.slicc/watches/inbox.json`,
+    ].join('; ')
+  );
+  const seen = await staged(page, 'a message that joins another', async () => {
+    const { seat, said, cone, kernel, root, until, pause, local, model, licks, close } =
+      globalThis.r;
+    await seat();
+    await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
+    await local.control.approvalPolicySet({ owner: { tools: 'user' } }, BACKGROUND_CONTEXT);
+    await pause(2500);
+    const call = (what) =>
+      until(() => local.approvals.value.find(({ state }) => state === 'pending'), what);
+    const reviews = [];
+    const allow = async (what) => {
+      const item = await call(what);
+      reviews.push([item.kind, item.detail.summary]);
+      await model.approvals.decide(item.id, 'once');
+      await until(
+        () => local.approvals.value.find(({ id }) => id === item.id).state !== 'pending',
+        `${what} answered`
+      );
+    };
+    await model.agent.send(model.agent.active(), 'Do three things.');
+    await call('the first call');
+    await cone('touch ~/inbox/first');
+    await pause(1500);
+    await kernel.run(['bash', '-c', 'touch ~/inbox/second; sleep 3'], { user: 'cone' });
+    await pause(6000);
+    await cone('touch ~/inbox/third');
+    await pause(1500);
+    await allow('the first call');
+    await call('the second call');
+    await pause(4500);
+    await allow('the second call');
+    await allow('the third call');
+    await said('Owner done.');
+    await said('Message done.');
+    const made = async (name) => (await root(`test -e /tmp/by-${name}`)).status === 0;
+    const out = {
+      reviews,
+      made: [await made('owner'), await made('message')],
+      told: licks().map(({ body }) => body.replaceAll('/home/cone/inbox/', '')),
+    };
+    await close();
+    return out;
+  });
+  assert.deepEqual(seen, {
+    reviews: [
+      ['owner-tool', 'echo one'],
+      ['owner-tool', 'echo two'],
+      ['owner-tool', 'touch /tmp/by-owner'],
+    ],
+    made: [true, false],
+    told: ['changed first', 'changed second\nchanged third'],
+  });
+});
