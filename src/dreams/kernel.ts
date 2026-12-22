@@ -181,6 +181,22 @@ export async function wikiRoot(shell: Shell | undefined, context: Context): Prom
   return root.startsWith('/') ? root : null;
 }
 
+export async function wikiFiles(shell: Shell | undefined, context: Context): Promise<string[]> {
+  if (!shell) return [];
+  const asked = 'printf "%s\\n" ~/.config/wiki/config.json; command -v wiki';
+  const found = await run(shell, asked, context).catch(() => undefined);
+  return (found?.out ?? '').split('\n').filter((path) => path.startsWith('/'));
+}
+
+export class CommandFailed extends Error {
+  readonly what: string;
+
+  constructor(what: string, output: string) {
+    super(`${what}: ${output.trim()}`);
+    this.what = what;
+  }
+}
+
 export type People = { envOfAgent(agentId: string): Promise<Shell | undefined> };
 
 export function dreamKernel(options: {

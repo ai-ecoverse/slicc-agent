@@ -62,7 +62,7 @@ export interface MemoryAttach {
   home: string;
   agentDir?: string;
   reloadMs: number;
-  trust: Pick<Trust, 'file' | 'writing'>;
+  trust: Pick<Trust, 'file' | 'writing' | 'marks'>;
   held: (context: Context) => Promise<Skipped | undefined>;
   floor?: Floor;
   roles?: (context: Context) => Promise<{ roles: readonly Role[] } | undefined>;

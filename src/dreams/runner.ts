@@ -10,15 +10,19 @@ import {
   type TaskRuntime,
   type Tx,
 } from '@earendil-works/pi-durable';
+import { distinctTaints } from '../guests/guard.ts';
 import { textHash } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import { type Place, placeOf } from '../memory/store.ts';
+import { CommandFailed } from './kernel.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { landCopy, linesSince, restoreBundle, stageBundle } from './stage.ts';
 import {
   type DreamAttach,
   DreamsDoc,
   type DreamsState,
+  marked,
+  marksAt,
   type Outcome,
   offReason,
   problemLick,
@@ -83,9 +87,17 @@ async function prepareKb(
     attached.kernel as NonNullable<DreamAttach['kernel']>,
     { ...staging, from, lines },
     context
-  ).catch((error: Error) => ({ problem: error.message }));
+  ).catch((error: Error) => ({ problem: error.message, error }));
   if ('problem' in staged) {
-    await attached.licks?.deliver(problemLick(job, staged.problem), context).catch(() => undefined);
+    const command = 'error' in staged && staged.error instanceof CommandFailed && staged.error.what;
+    const lick = problemLick(job, command || staged.problem, Boolean(command));
+    const marks = [
+      ...(job.marks ?? []),
+      ...(await marksAt(attached, [job.root as string], context)),
+    ];
+    await attached.licks
+      ?.deliver(marked(lick, distinctTaints(marks)), context)
+      .catch(() => undefined);
     return ending(runtime, { state: 'failed', note: staged.problem }, context);
   }
   return ahead(

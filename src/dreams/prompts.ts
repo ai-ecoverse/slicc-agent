@@ -1,5 +1,6 @@
 import { dreamPrompt, okfDreamPrompt } from '@ai-ecoverse/pi-durable-extras/dream';
 import type { ModelRef } from '@earendil-works/pi-durable';
+import type { InheritedTaint } from '../guests/guard.ts';
 import { type Allow, allowedText, allowOf, extraText } from './allow.ts';
 import type { Copy } from './copy.ts';
 import type { Bundle } from './kernel.ts';
@@ -19,6 +20,7 @@ export type Job = {
   idleMinutes: number;
   root?: string;
   chosen?: 'owner' | 'cone';
+  marks?: InheritedTaint[];
   allow?: Allow;
   model?: ModelRef;
   thinkingLevel?: string;

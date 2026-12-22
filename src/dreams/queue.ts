@@ -1,14 +1,17 @@
 import type { Context } from '@earendil-works/chord/context';
 import { AgentDoc, type ConversationId, type ModelRef, type Tx } from '@earendil-works/pi-durable';
 import type { ConeRecord } from '../agents.ts';
+import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
 import type { Host } from '../memory/prompt.ts';
-import { bundleOf, wikiRoot } from './kernel.ts';
+import { bundleOf, wikiFiles, wikiRoot } from './kernel.ts';
 import type { Job } from './prompts.ts';
 import { bundleRoot, type DreamSettings } from './settings.ts';
 import {
   type DreamAttach,
   DreamsDoc,
   type DreamsState,
+  marked,
+  marksAt,
   offLick,
   offReason,
   type Queued,
@@ -24,7 +27,7 @@ export type QueueDeps = {
 
 type Wanted = Omit<Job, 'id'>;
 
-type Roots = { roots: string[]; chosen: 'owner' | 'cone' };
+type Roots = { roots: string[]; chosen: 'owner' | 'cone'; marks: InheritedTaint[] };
 
 async function bundlesOf(
   deps: QueueDeps,
@@ -32,10 +35,13 @@ async function bundlesOf(
   listed: string[] | null,
   context: Context
 ): Promise<Roots> {
-  if (listed) return { roots: listed, chosen: 'owner' };
-  const env = await (await deps.attached()).kernel?.coneEnv(cone);
+  if (listed) return { roots: listed, chosen: 'owner', marks: [] };
+  const attached = await deps.attached();
+  const env = await attached.kernel?.coneEnv(cone);
   const root = bundleRoot(await wikiRoot(env, context));
-  return { roots: root ? [root] : [], chosen: 'cone' };
+  if (!root) return { roots: [], chosen: 'cone', marks: [] };
+  const marks = await marksAt(attached, await wikiFiles(env, context), context);
+  return { roots: [root], chosen: 'cone', marks };
 }
 
 async function placed(doc: DreamsState, wanted: readonly Wanted[]): Promise<Job[]> {
@@ -59,13 +65,14 @@ type Plan = {
   chosen: DreamSettings;
   roots: string[];
   from: Roots['chosen'];
+  marks: InheritedTaint[];
   off: string | null;
   model?: ModelRef;
   thinking?: string;
 };
 
 function wantedOf(plan: Plan, tail: number): Wanted[] {
-  const { cone, record, by, chosen, roots, from, off, model, thinking } = plan;
+  const { cone, record, by, chosen, roots, from, marks, off, model, thinking } = plan;
   const base = {
     cone,
     name: record.name,
@@ -86,6 +93,7 @@ function wantedOf(plan: Plan, tail: number): Wanted[] {
           kind: 'kb' as const,
           root,
           chosen: from,
+          ...(marks.length ? { marks } : {}),
           allow: chosen.allow,
         }))),
   ];
@@ -97,7 +105,7 @@ export function enqueuer(deps: QueueDeps) {
     const record = host.agents.state().cones[cone];
     if (!record) return { cone, jobs: [], off: null };
     const chosen = await deps.settings(context);
-    const { roots, chosen: from } = await bundlesOf(deps, cone, chosen.bundles, context);
+    const { roots, chosen: from, marks } = await bundlesOf(deps, cone, chosen.bundles, context);
     const off = roots.length ? offReason((await deps.attached()).kernel) : null;
     const conversation = record.conversation as ConversationId;
     const stored = await host.harness.snapshot(AgentDoc, conversation, context);
@@ -110,6 +118,7 @@ export function enqueuer(deps: QueueDeps) {
       chosen,
       roots,
       from,
+      marks,
       off,
       ...(model ? { model } : {}),
       ...(thinking ? { thinking } : {}),
@@ -124,10 +133,12 @@ export function enqueuer(deps: QueueDeps) {
       await deps.next(tx, doc);
       return queued;
     }, context);
-    if (tell && off)
-      await (await deps.attached()).licks
-        ?.deliver(offLick(cone, record.name, roots, off), context)
-        .catch(() => undefined);
+    if (tell && off) {
+      const attached = await deps.attached();
+      const all = distinctTaints([...marks, ...(await marksAt(attached, roots, context))]);
+      const lick = marked(offLick(cone, record.name, roots, off), all);
+      await attached.licks?.deliver(lick, context).catch(() => undefined);
+    }
     return { cone, name: record.name, jobs, off };
   };
 }

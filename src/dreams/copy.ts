@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
-import { type Bundle, run, type Shell } from './kernel.ts';
+import { type Bundle, CommandFailed, run, type Shell } from './kernel.ts';
 
 export const COPIES = '/var/lib/slicc/agent/dreams';
 export const MOUNTED = new Set(['fsa', 'hostfs']);
@@ -344,7 +344,7 @@ export function keptNote(live: string, kept: readonly string[]): string | null {
 
 async function rooted(shell: Shell, script: string, failed: string, context: Context) {
   const done = await run(shell, script, context, COPY_SECONDS);
-  if (done.code !== 0) throw new Error(`${failed}: ${done.err.trim()}`);
+  if (done.code !== 0) throw new CommandFailed(failed, done.err);
   return done.out;
 }
 
