@@ -214,22 +214,17 @@ async function tagged(
   options: Spawning,
   call: string | undefined
 ): Promise<Started> {
-  const { tag, ...untagged } = options;
+  const { tag, ...rest } = options;
   if (call !== undefined)
     try {
       const tags = tag === undefined ? [call] : [tag, call];
-      const process = await client.spawn(argv, { ...untagged, tag: tags });
+      const process = await client.spawn(argv, { ...rest, tag: tags });
       return { process, ...(tag === undefined ? {} : { tag }), traced: true };
     } catch (error) {
       if (!unsupported(error)) throw error;
     }
-  if (tag === undefined) return { process: await client.spawn(argv, options) };
-  try {
-    return { process: await client.spawn(argv, options), tag };
-  } catch (error) {
-    if (!unsupported(error)) throw error;
-    return { process: await client.spawn(argv, untagged) };
-  }
+  const process = await client.spawn(argv, options);
+  return { process, ...(tag === undefined ? {} : { tag }) };
 }
 
 async function start(

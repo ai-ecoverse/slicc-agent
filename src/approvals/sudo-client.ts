@@ -42,7 +42,8 @@ export function replyOf(item: Approval | undefined, stamps = false): SudoReply |
   if (answer === 'deny' && item?.reason === REASONS.stopped)
     return { answer: 'deny', message: STOPPED };
   const by = item?.decidedBy;
-  if (stamps && answer !== null && answer !== 'deny' && by && personal(by))
+  const known = item?.requester.kind !== 'program' && !item?.requester.guests;
+  if (stamps && known && answer !== null && answer !== 'deny' && by && personal(by))
     return { answer, timestamp: true };
   if (answer !== 'deny' || item?.state !== 'rejected' || item.decidedBy !== 'judge') return answer;
   const reason = item.verdict?.reason;

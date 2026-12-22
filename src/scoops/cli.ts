@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { Agents, AgentsState } from '../agents.ts';
+import { guestTagged, identified, recordedTags } from '../approvals/attributed.ts';
 import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
 import { reviewersOf } from '../guests/scoop.ts';
 import { taggedTaints } from '../guests/tags.ts';
@@ -9,7 +10,7 @@ import { CONE_PREFIX } from '../kernel/accounts.ts';
 import type { Lineage } from '../kernel/lineage.ts';
 import { resolve } from '../kernel/paths.ts';
 import { agentOfUser, type Layout, LEGACY, ROOT_USER } from '../layout.ts';
-import { cronLick } from '../licks/crontab.ts';
+import { cronLick, tableHas } from '../licks/crontab.ts';
 import { webhookDelivery } from '../licks/events.ts';
 import { LICK_CHANNELS, type LickTarget } from '../licks/lick.ts';
 import type { Licks } from '../licks/licks.ts';
@@ -131,6 +132,7 @@ export interface Caller {
   tagged?: InheritedTaint[];
   via?: string;
   hop?: number;
+  guest?: boolean;
 }
 
 export type Flags = { values: Map<string, string[]>; switches: Set<string>; rest: string[] };
@@ -213,6 +215,11 @@ export function callerOf(agents: Agents, request: Request, lineage: Lineage | un
 
 const UNCHECKED = new Set(['__cancel', '__detach']);
 
+const HELP = new Set(['help', '--help', '-h']);
+
+const helps = (request: Request): boolean =>
+  request.as !== 'panel' && HELP.has(request.argv[0] ?? '');
+
 function unchecked(request: Request): boolean {
   return request.as === 'agent' && UNCHECKED.has(request.argv[0] ?? '');
 }
@@ -256,7 +263,7 @@ async function tagTaints(
   lineage: Lineage | undefined,
   context: Context
 ): Promise<InheritedTaint[]> {
-  const tags = lineage ? [...lineage.tags, ...lineage.recent] : [];
+  const tags = lineage ? [...lineage.tags, ...recordedTags(lineage), ...lineage.recent] : [];
   return tags.length ? taggedTaints(deps.harness, tags, context) : [];
 }
 
@@ -266,6 +273,54 @@ function withTags(who: Caller, tagged: readonly InheritedTaint[]): Caller {
 
 function withSudo(who: Caller, lineage: Lineage | undefined): Caller {
   return lineage?.hop ? { ...who, hop: lineage.hop.uid } : who;
+}
+
+const stampOf = (request: Request, lineage: Lineage) => {
+  const root = !request.user || request.user === ROOT_USER;
+  return { stamp: { uid: lineage.uid ?? (root ? 0 : undefined), tags: lineage.tags } };
+};
+
+function withGuest(who: Caller, request: Request, lineage: Lineage | undefined): Caller {
+  const guest =
+    lineage && (guestTagged(stampOf(request, lineage)) || recordedTags(lineage).length > 0);
+  return guest ? { ...who, guest } : who;
+}
+
+export const unidentified = (as: string): string =>
+  `SLICC can't tell who started this program, so it can't use ${as}`;
+
+async function refusedJob(deps: Deps, request: Request, context: Context): Promise<void> {
+  const job = request.cron?.job as string;
+  await deps.licks?.deliver(
+    {
+      channel: 'cron',
+      source: job,
+      title: job,
+      text: `[the cron job ${job} can't use ${request.as}]`,
+      body: `SLICC can't tell who set up this job, so it refused its ${request.as} command. Tell the user. If they want to keep the job, set it up again with crontab.`,
+      target: cronHome(deps, request),
+      severity: 'warn',
+      coalesce: false,
+      eventId: `unidentified:${request.user ?? ROOT_USER}:${job}:${request.as}`,
+    },
+    context
+  );
+}
+
+async function admitted(
+  deps: Deps,
+  request: Request,
+  lineage: Lineage | undefined,
+  lick: boolean,
+  context: Context
+): Promise<void> {
+  if (!lineage || identified(stampOf(request, lineage), lineage)) return;
+  const user = request.user ?? ROOT_USER;
+  const listed =
+    request.cron !== undefined && (await tableHas(deps.env, user, request.cron.job, context));
+  if (listed && lick) return;
+  if (listed) await refusedJob(deps, request, context);
+  throw new CallerError(unidentified(request.as));
 }
 
 export async function readText(
@@ -660,6 +715,12 @@ async function send(deps: Deps, request: Request, who: Caller, context: Context)
   );
 }
 
+function cronHome(deps: Deps, request: Request): LickTarget {
+  const user = request.user && request.user !== ROOT_USER ? request.user : undefined;
+  const own = user ? agentOfUser(deps.agents.state(), user) : undefined;
+  return (own as LickTarget | undefined) ?? 'cone';
+}
+
 function cronTarget(deps: Deps, request: Request, name: string): LickTarget | Answer {
   const state = deps.agents.state();
   if (!name) return fail('send needs cone or a scoop handle', 2);
@@ -1001,6 +1062,20 @@ async function dispatch(
   return runSync(deps, request, who, context);
 }
 
+const LASTING: Record<string, readonly string[]> = {
+  memory: ['dream'],
+  models: ['use'],
+  freezer: ['thaw', 'import'],
+};
+
+const lasting = (request: Request): boolean =>
+  LASTING[request.as]?.includes(request.argv[0] ?? '') === true;
+
+const guestRefused = (request: Request): string =>
+  `a guest's run can't use ${request.as} ${request.argv[0]}; the owner can`;
+
+const cronLicks = (argv: readonly string[]): boolean => argv[argv.indexOf('--lick') + 1] === 'cron';
+
 const BLOCKING = new Set([
   'wait',
   'workflow',
@@ -1029,14 +1104,17 @@ export function createCli(options: CliOptions): Runner {
     },
     async run(request, context) {
       try {
-        if (unchecked(request))
+        if (unchecked(request) || helps(request))
           return await dispatch(deps, request, anonymous(deps.agents), context);
         const lineage = await attested(deps, request, context);
         const tagged = await tagTaints(deps, lineage, context);
         const argv = expanded(request.argv);
-        if (request.as === 'agent' && argv[0] === 'send' && argv.includes('--lick'))
-          return await lickSend(deps, { ...request, argv }, lineage, tagged, context);
-        const who = withSudo(withTags(callerOf(deps.agents, request, lineage), tagged), lineage);
+        const lick = request.as === 'agent' && argv[0] === 'send' && argv.includes('--lick');
+        await admitted(deps, request, lineage, lick && cronLicks(argv), context);
+        if (lick) return await lickSend(deps, { ...request, argv }, lineage, tagged, context);
+        const caller = withTags(callerOf(deps.agents, request, lineage), tagged);
+        const who = withGuest(withSudo(caller, lineage), request, lineage);
+        if (who.guest && lasting(request)) return fail(guestRefused(request));
         return await dispatch(deps, request, who, context);
       } catch (error) {
         return fail((error as Error).message);

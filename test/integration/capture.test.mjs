@@ -273,18 +273,20 @@ test("a program that can't be identified can't capture, while an agent's, a term
       const { attachKernel } = await import(
         '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
       );
-      const said = async (options) => {
+      const said = async (options, mark) => {
         const client = await attachKernel(await kernel.connect({ ...options, requests: hook }));
-        const { stdout } = await client.run(['bash', '-c', command]);
+        const { stdout } = await client.run(['bash', '-c', command], mark ? { tag: mark } : {});
         await client.close();
         return stdout.trim();
       };
-      const asCone = (tag) => said({ user: 'cone', ...(tag ? { tag } : {}) });
+      const asCone = (tag, mark) => said({ user: 'cone', ...(tag ? { tag } : {}) }, mark);
+      const agent = JSON.stringify({ kind: 'agent', agentId: 'cone:cone' });
       const person = (where) => JSON.stringify({ kind: 'user', where });
       const out = {
         nobody: await asCone(),
         other: await asCone('something-else'),
-        agent: await asCone(JSON.stringify({ kind: 'agent', agentId: 'cone:cone' })),
+        unmarked: await asCone(agent),
+        agent: await asCone(agent, 'slicc-clean:test'),
         terminal: await asCone(person('terminal:1')),
         device: await asCone(person('follower:phone-9')),
         sprinkle: await asCone('sprinkle:clock'),
@@ -301,6 +303,7 @@ test("a program that can't be identified can't capture, while an agent's, a term
   assert.deepEqual(seen, {
     nobody: denied,
     other: denied,
+    unmarked: denied,
     agent: 'answer: once',
     terminal: 'answer: once',
     device: 'answer: once',

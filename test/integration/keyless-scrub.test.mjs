@@ -284,6 +284,8 @@ test('keyless scrub: the judge classifier on a keyless model gets the policy fil
   assert.ok(seen.bodies.some((body) => body.includes(`Never print ${gh.placeholder}.`)));
 });
 
+const CONE = JSON.stringify({ kind: 'agent', agentId: 'cone:cone' });
+
 const sudo = (secret, tag) => ({
   id: `scrub-sudo-${tag ? 'scoop' : 'cone'}`,
   kind: 'sudo',
@@ -293,7 +295,8 @@ const sudo = (secret, tag) => ({
   cwd: '/home',
   expiresAt: Date.now() + 120_000,
   always: false,
-  tag: tag ?? JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
+  tag: tag ?? CONE,
+  tags: [tag ?? CONE, 'slicc-clean:test'],
 });
 
 test('keyless scrub: the judge chat fallback gets a sudo command whose value holds a quote as placeholders', async (t) => {
@@ -629,7 +632,7 @@ test('keyless scrub: a run notice names its command only from scrubbed words, an
         command: typed,
         requestedAt: Date.now() - 60_000,
         at: Date.now(),
-        tags: [],
+        tags: ['slicc-clean:test'],
         ...extra,
       });
       const bare = await k.local.approvalRunNotice(notice('bios:bare', {}));

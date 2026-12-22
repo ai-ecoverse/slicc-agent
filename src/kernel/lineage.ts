@@ -1,6 +1,6 @@
 import type { KernelClient, KernelProcess } from './client.ts';
 import { boundedPs, PS_MS } from './jobs.ts';
-import { sightings, tagsOf } from './sightings.ts';
+import { sightings, TAINT_TAG, tagsOf } from './sightings.ts';
 
 export interface Lineage {
   agent: number | null;
@@ -8,6 +8,8 @@ export interface Lineage {
   argv: readonly string[];
   uid?: number;
   hop?: { pid: number; uid: number };
+  started?: { tag?: string };
+  top?: number;
   tags: string[];
   recent: string[];
 }
@@ -53,14 +55,15 @@ export function spawns(
   warn: (message: string) => void = (message) => console.warn(message),
   bound = PS_MS
 ): Spawns {
-  const live = new Map<number, number>();
+  const live = new Map<number, { owner: number; tag?: string }>();
   const tagged = sightings(client, bound);
   const groups = new Set<number>();
   const seen = (found: Lineage, row: Row) => {
-    const owner = live.get(row.pid);
-    if (owner !== undefined || (row.pgid !== undefined && groups.has(row.pgid)))
-      found.spawned = true;
-    if (owner !== undefined && found.agent === null) found.agent = owner;
+    const ours = live.get(row.pid);
+    if (ours || (row.pgid !== undefined && groups.has(row.pgid))) found.spawned = true;
+    if (!ours || found.agent !== null) return;
+    found.agent = ours.owner;
+    found.started = ours.tag === undefined ? {} : { tag: ours.tag };
   };
   const walk = (rows: readonly Row[], pid: number, at: number): Lineage | undefined => {
     for (const pgid of [...groups]) if (!rows.some((row) => row.pgid === pgid)) groups.delete(pgid);
@@ -81,13 +84,14 @@ export function spawns(
     for (; row && !visited.has(row.pid); row = parentOf(byPid, row)) {
       visited.add(row.pid);
       seen(found, row);
+      if (row.uid !== undefined) found.top = row.uid;
     }
     return found;
   };
   return {
     started(process, owner, tag) {
-      if (tag !== undefined) tagged.spawned(process, tag);
-      live.set(process.pid, owner);
+      if (tag?.startsWith(TAINT_TAG)) tagged.spawned(process, tag);
+      live.set(process.pid, { owner, ...(tag === undefined ? {} : { tag }) });
       groups.add(process.pgid);
       const ended = () => live.delete(process.pid);
       process.exited.then(ended, ended);

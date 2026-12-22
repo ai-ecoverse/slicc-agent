@@ -19,7 +19,11 @@ const chrome = await launch();
 after(() => chrome.close());
 
 const helpers = () => {
-  window.sh = async (command, options = {}) => window.kernel.run(['bash', '-c', command], options);
+  window.sh = async (command, options = {}) =>
+    window.kernel.run(['bash', '-c', command], {
+      ...(options.user ? { tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}),
+      ...options,
+    });
   window.put = async (path, base64) => {
     const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
     let dir = await navigator.storage.getDirectory();

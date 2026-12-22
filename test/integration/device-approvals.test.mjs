@@ -694,7 +694,7 @@ test('a run notice scrubs its displayed source and paths while keeping duplicate
         command: 'a bare command',
         requestedAt: 1,
         at: 3,
-        tags: [],
+        tags: ['slicc-clean:test'],
         stdout: '/out/' + value,
       };
       const sent = local.approvalRunNotice(event);

@@ -55,7 +55,11 @@ async function boot(page, { steps, clock = false, sudo = false }) {
         async revoke() {},
       };
       const r = { kernel, owner, until, pause, base };
-      r.sh = (command, user) => kernel.run(['bash', '-c', command], user ? { user } : {});
+      r.sh = (command, user) =>
+        kernel.run(
+          ['bash', '-c', command],
+          user ? { user, tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}
+        );
       r.clock = (now) => new BroadcastChannel('slicc-test-clock').postMessage({ now });
       r.open = async () => {
         r.local = await owner.connect();

@@ -4,7 +4,7 @@ import type { Harness } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { type Agents, live } from '../agents.ts';
 import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
-import { taintTag } from '../guests/tags.ts';
+import { cleanTag, taintTag } from '../guests/tags.ts';
 import type { TaggedExecOptions } from '../kernel/exec.ts';
 import { ROOT_USER } from '../layout.ts';
 import { installJobs, readTable, relickJobs, scheduleOf, sendCommand } from '../licks/crontab.ts';
@@ -367,7 +367,7 @@ async function install(g: G, id: string, context: Context): Promise<Answer> {
   const how: TaggedExecOptions = {
     cwd: home,
     onOutput: (text) => void lines.push(text),
-    ...(taints.length ? { tag: await taintTag(g.options.harness, taints, context) } : {}),
+    tag: taints.length ? await taintTag(g.options.harness, taints, context) : cleanTag(),
   };
   const ran = await env.exec(
     upskillScript(repo, skill, { ...(path ? { path } : {}), ...(all ? { all } : {}) }),

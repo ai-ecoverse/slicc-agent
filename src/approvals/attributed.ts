@@ -1,4 +1,4 @@
-import { TAINT_TAG } from '../kernel/sightings.ts';
+import { CLEAN_TAG, TAINT_TAG } from '../kernel/sightings.ts';
 import { sprinklesOf } from '../sprinkles/cgi.ts';
 
 export const UNATTRIBUTED = 'unavailable';
@@ -52,12 +52,32 @@ export function starterOf(request: unknown): Starter | undefined {
   return tags.map(named).find((starter) => starter !== undefined);
 }
 
-export const asRoot = (request: unknown): boolean => stampOf(request).uid === 0;
+const has = (request: unknown, prefix: string): boolean =>
+  stampTags(request).some((tag) => tag.startsWith(prefix));
 
-export const started = (request: unknown): boolean =>
-  asRoot(request) || starterOf(request) !== undefined;
+export const guestTagged = (request: unknown): boolean => has(request, TAINT_TAG);
 
-export const guestTagged = (request: unknown): boolean =>
-  stampTags(request).some((tag) => tag.startsWith(TAINT_TAG));
+export interface Seen {
+  started?: { tag?: string };
+  top?: number;
+}
 
-export const identified = (request: unknown): boolean => started(request) || guestTagged(request);
+const rooted = (request: unknown, seen: Seen | undefined): boolean =>
+  (seen?.top ?? stampOf(request).uid) === 0;
+
+const clean = (request: unknown, seen: Seen | undefined): boolean =>
+  has(request, CLEAN_TAG) && (!seen?.started || seen.started.tag?.startsWith(CLEAN_TAG) === true);
+
+export function started(request: unknown, seen?: Seen): boolean {
+  const starter = starterOf(request);
+  if (starter && starter.kind !== 'agent') return true;
+  return rooted(request, seen) || clean(request, seen);
+}
+
+export const recordedTags = (seen: Seen | undefined): string[] => {
+  const tag = seen?.started?.tag;
+  return tag?.startsWith(TAINT_TAG) ? [tag] : [];
+};
+
+export const identified = (request: unknown, seen?: Seen): boolean =>
+  started(request, seen) || guestTagged(request) || recordedTags(seen).length > 0;

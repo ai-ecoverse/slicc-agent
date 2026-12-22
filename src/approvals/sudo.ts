@@ -6,7 +6,7 @@ import { type GuestsAsking, guestRun, guestsAsking, seatsLive } from '../guests/
 import type { AgentCapture } from '../guests/capture.ts';
 import type { Licks } from '../licks/licks.ts';
 import type { State } from '../state.ts';
-import { stampTags, started, starterOf } from './attributed.ts';
+import { recordedTags, type Seen, stampTags, started, starterOf } from './attributed.ts';
 import type { Approvals } from './index.ts';
 import { approvalPanel } from './published.ts';
 import { EXPIRED } from './reasons.ts';
@@ -92,10 +92,13 @@ export function sudoRequester(
   request: SudoRequest,
   agents: Readonly<AgentsState> | undefined,
   where?: string | null,
-  guests?: GuestsAsking
+  guests?: GuestsAsking,
+  seen?: Seen
 ): { requester: ApprovalRequester; agentId: string } {
   const starter = starterOf({ stamp: request });
   const name = request.user;
+  if (!guests && !started({ stamp: request }, seen))
+    return { requester: { kind: 'program', name: unidentifiedName(name) }, agentId: '' };
   if (guests && starter?.kind !== 'agent')
     return {
       requester: { kind: 'program', name: guestRun(name, guests.names), guests: guests.seats },
@@ -128,9 +131,10 @@ export function sudoRequester(
     };
   }
   return {
-    requester: started({ stamp: request })
-      ? { kind: 'user', name }
-      : { kind: 'program', name: unidentifiedName(name) },
+    requester:
+      request.uid === 0
+        ? { kind: 'user', name }
+        : { kind: 'program', name: unidentifiedName(name) },
     agentId: '',
   };
 }
@@ -229,6 +233,7 @@ function scoopLick(
 
 export interface SudoAttach {
   harness: Pick<Harness, 'snapshot'>;
+  lineage?: (pid: number) => Promise<Seen | undefined>;
   approvals: Approvals;
   published?: State<Approval[]>;
   capture: AgentCapture;
@@ -237,6 +242,16 @@ export interface SudoAttach {
 }
 
 type Waiting = { agentId: string; request: SudoRequest; taints?: GuestsAsking['taints'] };
+
+const seenBy = async ({ lineage }: SudoAttach, pid: number | undefined) =>
+  pid === undefined ? undefined : lineage?.(pid).catch(() => undefined);
+
+function recorded(request: SudoRequest, seen: Seen | undefined): SudoRequest {
+  const more = recordedTags(seen);
+  return more.length
+    ? { ...request, tags: [...new Set([...stampTags({ stamp: request }), ...more])] }
+    : request;
+}
 
 export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
   const { approvals, harness } = options;
@@ -261,10 +276,12 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
     approvals: options.published ?? (panel as ReturnType<typeof approvalPanel>).owner,
     capture: (request, where, context) => options.capture.capture(request, where, context),
     async request(value, where, context) {
-      const request = sudoRequest(value);
-      if (!request) return { id: null, error: 'This is not a sudo request.' };
+      const given = sudoRequest(value);
+      if (!given) return { id: null, error: 'This is not a sudo request.' };
+      const seen = await seenBy(options, given.pid);
+      const request = recorded(given, seen);
       const guests = await guestsAsking(harness, stampTags({ stamp: request }), context);
-      const { requester, agentId } = sudoRequester(request, agents(), where, guests);
+      const { requester, agentId } = sudoRequester(request, agents(), where, guests, seen);
       const signal = context.abortSignal;
       const { value: shown, exact } = await awaitWithContext(
         shownWordsExact(request, signal ? { signal } : {}),

@@ -416,6 +416,7 @@ const sudoOf = (
 ) =>
   createSudo({
     harness: agent.harness,
+    ...(options.scoops ? { lineage: options.scoops.scoops.lineage } : {}),
     approvals,
     published,
     capture: captureOf(agent, approvals, guests, options),

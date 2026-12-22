@@ -18,7 +18,11 @@ const helpers = () => {
     await writable.close();
   };
   window.clock = (now) => new BroadcastChannel('slicc-test-clock').postMessage({ now });
-  window.sh = async (command, options = {}) => window.kernel.run(['bash', '-c', command], options);
+  window.sh = async (command, options = {}) =>
+    window.kernel.run(['bash', '-c', command], {
+      ...(options.user ? { tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}),
+      ...options,
+    });
   window.cronLicks = (id) =>
     window.agent
       .messages(id)

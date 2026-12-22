@@ -49,7 +49,7 @@ const helpers = () => {
     );
     window.sh = (command, user, stdin) =>
       kernel.run(['bash', '-c', command], {
-        ...(user ? { user } : {}),
+        ...(user ? { user, tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}),
         ...(stdin ? { stdin } : {}),
       });
     const answers = Array.from({ length: 4 }, () => 'answer=Noted.').join('&');

@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { type Licks, LicksOutbox } from '../licks/licks.ts';
 import { scrubText } from '../secrets/scrub.ts';
+import { identified } from './attributed.ts';
 import type { SudoRun } from './record.ts';
 import { endLick, type LickHost, type RunFacts, startLick } from './run-licks.ts';
 import { frozenOf, goneOf } from './runnable.ts';
@@ -61,6 +62,7 @@ export const NOTICE_REASONS = {
   tagsMissing:
     "A run notice needs tags, the kernel's tags for the run exactly (an empty list when it has none).",
   tags: `tags is a list of at most ${NOTICE_LIMITS.tags} tags of at most ${NOTICE_LIMITS.tag} characters.`,
+  unidentified: "SLICC can't tell which run asked for this, so nobody was told.",
   licks: 'This agent has no licks.',
   gone: 'The agent that asked is gone, so nobody was told.',
   seen: 'This notice was already delivered.',
@@ -218,6 +220,8 @@ async function refusedNotice(reason: string): Promise<NoticeAnswer> {
 export async function deliverNotice(host: NoticeHost, raw: unknown): Promise<NoticeAnswer> {
   const notice = checkNotice(raw);
   if (typeof notice === 'string') return refusedNotice(notice);
+  if (!identified({ stamp: { tags: notice.tags } }))
+    return refusedNotice(NOTICE_REASONS.unidentified);
   const licks = host.licks;
   if (!licks) return { delivered: false, reason: NOTICE_REASONS.licks };
   const agentId = notice.agentId.startsWith('cone:')

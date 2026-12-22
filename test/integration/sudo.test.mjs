@@ -102,8 +102,6 @@ async function boot(
           () => sudoItems(connection).filter((item) => item.state === 'pending').length >= count,
           'a pending sudo approval'
         );
-      const sudo = (argv, tag, extra = {}) =>
-        kernel.run(['sudo', ...argv], { user: 'cone', ...(tag ? { tag } : {}), ...extra });
       const tags = {
         cone: JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
         terminal: JSON.stringify({ kind: 'user', where: 'terminal:7' }),
@@ -113,6 +111,14 @@ async function boot(
         '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
       );
       const client = async (tag) => attachKernel(await kernel.connect({ user: 'cone', tag }));
+      const sudo = async (argv, tag, extra = {}) => {
+        if (!tag?.includes('"agent"'))
+          return kernel.run(['sudo', ...argv], { user: 'cone', ...(tag ? { tag } : {}), ...extra });
+        const agent = await client(tag);
+        return agent
+          .run(['sudo', ...argv], { tag: 'slicc-clean:test', ...extra })
+          .finally(() => agent.close());
+      };
       let root;
       const tagged = async (tag) => {
         root ??= kernel.connect().then(attachKernel);
@@ -130,7 +136,7 @@ async function boot(
       const decideAs = (id, answer, by) => call((reply) => ({ decide: { id, answer, by }, reply }));
       const judged = () => call((port) => ({ judged: port }));
       const setTable = (judgeTable) => running.postMessage({ judgeTable });
-      const timeOut = async (local, argv, extra = {}, change = {}) => {
+      const timeOut = async (local, argv, extra = {}, change = {}, tag = tags.cone) => {
         held.late = (req) => {
           late.push(structuredClone(req));
           const stop = new AbortController();
@@ -141,7 +147,7 @@ async function boot(
           setTimeout(() => stop.abort('expired'), 1200);
           return reply;
         };
-        const ran = await sudo(argv, tags.cone, extra);
+        const ran = await sudo(argv, tag, extra);
         delete held.late;
         await until(() => newest(local)?.state === 'unanswered', 'the timeout');
         return { id: newest(local).id, status: ran.status };
@@ -342,7 +348,12 @@ test("sudo from a program that can't be identified waits for a person who sees i
     const ran = await running;
     const count = asked.length - before;
     const validated = await sudo(['-v']);
+    const unmarked = kernel.run(['sudo', 'ls', '/root'], { user: 'cone', tag: tags.cone });
+    await pending(local, 1);
+    const half = newest(local);
+    await model.approvals.decide(half.id, 'deny');
     const result = {
+      unmarked: [half.requester, (await unmarked).status],
       judged,
       item: {
         requester: later.requester,
@@ -371,6 +382,7 @@ test("sudo from a program that can't be identified waits for a person who sees i
   });
   const name = "A program SLICC can't identify (as cone)";
   assert.deepEqual(seen, {
+    unmarked: [{ kind: 'program', name }, 1],
     judged: [
       [0, 'judge'],
       [0, 'judge'],
@@ -872,6 +884,7 @@ test('the judge approving a sudo never answers with a timestamp', async (t) => {
       kind: 'sudo',
       user: 'cone',
       tag: tags.cone,
+      tags: [tags.cone, 'slicc-clean:test'],
       argv: ['ls'],
       expiresAt: Date.now() + 60_000,
       timestamp: true,
@@ -1295,7 +1308,7 @@ test("a timed-out sudo from a program that can't be identified can't run with Ru
             .find((entry) => entry.approval.id === id && entry.runnable !== undefined),
         'the gate'
       );
-    const other = await timeOut(local, ['ls', '/'], { tag: undefined });
+    const other = await timeOut(local, ['ls', '/'], {}, {}, null);
     const { runnable } = await recordOf(other.id);
     const refused = await model.approvals.run(other.id).then(
       () => 'ran',
@@ -2481,7 +2494,7 @@ const biosHelpers = () => {
     at: now,
     stdout: '/home/cone/.slicc/sudo-runs/k-7.out',
     stderr: '/home/cone/.slicc/sudo-runs/k-7.err',
-    tags: [],
+    tags: ['slicc-clean:test'],
     ...extra,
   });
   const licks = (connection) =>

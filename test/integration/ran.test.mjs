@@ -57,6 +57,7 @@ const helpers = () => {
     const { bootKernel } = await import('/kernel.js');
     await import('/dist-test/page.js');
     const kernel = await bootKernel(packages);
+    window.kernel = kernel;
     const owner = await startTracked({
       worker: () =>
         (window.worker = new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' })),
@@ -349,24 +350,44 @@ test('a background job that outlives its command is traced for 2 s after bash ex
   );
 });
 
-for (const missing of ['trace', 'tags'])
-  test(`on a kernel without ${missing === 'trace' ? 'trace' : 'tag lists'} (ENOSYS) a bash call runs as before, with its parsed title and no trace`, async (t) => {
-    const page = await chrome.page(t);
-    await boot(
-      page,
-      [bash({ command: 'cd /tmp; seq 1 2 2>&1' }), answer('Done.')],
-      [['older-kernel', missing]]
-    );
-    const seen = await staged(page, 'an older kernel', async () => {
-      await window.run('Go.', 'Done.');
-      return { cards: window.cards(), details: window.details() };
-    });
-    assert.equal(seen.cards[0].title, 'Running cd, seq and 1');
-    assert.equal(seen.cards[0].meta, null);
-    assert.deepEqual(seen.cards[0].exit, { code: 0 });
-    assert.equal(seen.cards[0].output.trim(), '1\n2');
-    assert.equal(seen.details[0], null);
+test('on a kernel that takes one tag but no tag list and has no trace (ENOSYS) a bash call runs, with its parsed title and no trace', async (t) => {
+  const page = await chrome.page(t);
+  await boot(
+    page,
+    [bash({ command: 'cd /tmp; seq 1 2 2>&1' }), answer('Done.')],
+    [['older-kernel', 'trace']]
+  );
+  const seen = await staged(page, 'an older kernel', async () => {
+    await window.run('Go.', 'Done.');
+    return { cards: window.cards(), details: window.details() };
   });
+  assert.equal(seen.cards[0].title, 'Running cd, seq and 1');
+  assert.equal(seen.cards[0].meta, null);
+  assert.deepEqual(seen.cards[0].exit, { code: 0 });
+  assert.equal(seen.cards[0].output.trim(), '1\n2');
+  assert.equal(seen.details[0], null);
+});
+
+test('on a kernel that takes no tags at all (ENOSYS) a bash call fails with the reason, and nothing starts', async (t) => {
+  const page = await chrome.page(t);
+  await boot(
+    page,
+    [bash({ command: 'touch /tmp/started' }), answer('Done.')],
+    [['older-kernel', 'tags']]
+  );
+  const seen = await staged(page, 'a kernel without tags', async () => {
+    await window.run('Go.', 'Done.');
+    const started = await window.kernel.run(['test', '-e', '/tmp/started'], {});
+    return { cards: window.cards(), started: started.status };
+  });
+  assert.equal(seen.cards[0].status, 'error');
+  assert.match(
+    JSON.stringify(seen.cards[0]),
+    /this kernel speaks protocol 1\.14, which has no tags/
+  );
+  assert.equal(seen.cards[0].exit, null);
+  assert.equal(seen.started, 1);
+});
 
 test("a guest run's argv --intent never titles its call: it shows the programs, and its details keep no intent", async (t) => {
   const page = await chrome.page(t);

@@ -2,6 +2,7 @@ import type { KernelClient, KernelProcess } from './client.ts';
 import { boundedPs, PS_MS } from './jobs.ts';
 
 export const TAINT_TAG = 'slicc-taint:';
+export const CLEAN_TAG = 'slicc-clean:';
 export const CRON_TAGS = '/var/spool/cron/tags';
 
 const TAGGED = /slicc-taint:[0-9a-f-]+/g;
