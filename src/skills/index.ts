@@ -6,6 +6,7 @@ import {
   section,
 } from '@earendil-works/pi-durable';
 import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
+import type { Trust } from '../files/trust.ts';
 import { dirname } from '../kernel/paths.ts';
 import type { Licks } from '../licks/licks.ts';
 import {
@@ -19,6 +20,7 @@ import { PACKAGE_ROOTS, type PiPackages, piPackages } from '../roles/roles.ts';
 import type { Command, PrivateRevision } from '../services.ts';
 import { createState, type State } from '../state.ts';
 import {
+  type Allow,
   type Diagnostic,
   expandSkillCommand,
   formatSkillsForPrompt,
@@ -65,6 +67,7 @@ export interface SkillsAttach {
   assets?: (path: string) => Promise<string>;
   reloadMs: number;
   people?: SkillPeople;
+  trust: Pick<Trust, 'uses' | 'marks'>;
 }
 
 export interface SkillPeople {
@@ -280,6 +283,10 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
       const privateRevision = createState<PrivateRevision>({ revision: 0 });
       let privateKey = '[]';
       const reported = new Set<string>();
+      const allow =
+        (using: Context): Allow =>
+        ({ filePath, sha }) =>
+          options.trust.uses(filePath, sha, using);
       const reload = async (using: Context) => {
         const packages = await piPackages(env, PACKAGE_ROOTS, using);
         const tail: SkillRoot[] = [
@@ -287,14 +294,14 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
           ...packaged(packages, 'skills').map((dir) => ({ dir, source: 'package' as const })),
         ];
         const shared = await ownRoots(env, options.people ? undefined : { home, dir }, tail, using);
-        const loaded = await loadSkills(env, shared.roots, using);
+        const loaded = await loadSkills(env, shared.roots, using, allow(using));
         loaded.diagnostics.unshift(...shared.problems);
         const homesLoaded = new Map<string, Skill[]>();
         for (const at of homes()) {
           const files = await options.people?.envOf(at);
           if (!files) continue;
           const theirs = await ownRoots(files, { home: at }, tail, using);
-          const found = await loadSkills(files, theirs.roots, using);
+          const found = await loadSkills(files, theirs.roots, using, allow(using));
           homesLoaded.set(at, await labelPackages(files, found.skills, using));
           loaded.diagnostics.push(...theirs.problems, ...found.diagnostics);
         }
@@ -325,7 +332,16 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
           const key = `${problem.path}\n${problem.message}`;
           if (reported.has(key)) continue;
           reported.add(key);
-          await licks.deliver(problemLick(problem, home), using).catch(() => undefined);
+          const taints = await options.trust.marks(problem.path, using);
+          await licks
+            .deliver(
+              {
+                ...problemLick(problem, home),
+                ...(taints.length ? { taints, followUp: true } : {}),
+              },
+              using
+            )
+            .catch(() => undefined);
         }
       };
       await reload(context);
@@ -397,7 +413,8 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
           const at = people?.homeOf(conversationId);
           const files = at ? await people?.envOf(at) : env;
           if (!files) return text;
-          const expanded = await expandSkillCommand(text, mine(conversationId), files, using);
+          const skills = mine(conversationId);
+          const expanded = await expandSkillCommand(text, skills, files, using, allow(using));
           return expanded === text ? expandPromptTemplate(text, templates) : expanded;
         },
         async reload(using) {

@@ -3,12 +3,16 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { type Agents, live } from '../agents.ts';
+import { whyText } from '../files/tell.ts';
+import type { Trust } from '../files/trust.ts';
 import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
 import { cleanTag, taintTag } from '../guests/tags.ts';
 import type { TaggedExecOptions } from '../kernel/exec.ts';
+import { CLEAN_TAG } from '../kernel/sightings.ts';
 import { ROOT_USER } from '../layout.ts';
 import { installJobs, readTable, relickJobs, scheduleOf, sendCommand } from '../licks/crontab.ts';
 import type { Licks } from '../licks/licks.ts';
+import type { Skipped } from '../memory/context.ts';
 import type { Roles } from '../roles/roles.ts';
 import type { Scoops } from '../scoops/service.ts';
 import { skillFromText } from '../skills/skills.ts';
@@ -53,6 +57,7 @@ export interface GelatiereAttach {
   licks: Licks;
   env: ExecutionEnv;
   home: string;
+  trust: Pick<Trust, 'file' | 'writing'>;
   scoops: Scoops;
   roles: (context: Context) => Promise<Roles>;
   assets?: (path: string) => Promise<string>;
@@ -80,6 +85,7 @@ export interface GelatiereRuntime {
     taints?: readonly InheritedTaint[]
   ): Promise<Answer>;
   intercept(action: string, data: unknown, context: Context): Promise<Intercepted>;
+  held(context: Context): Promise<Skipped | undefined>;
   readonly seeded: Promise<Seeded>;
 }
 
@@ -185,7 +191,12 @@ async function seed(g: G, context: Context, create: boolean): Promise<Seeded> {
     if (!result.ok) throw new Error(result.error?.message ?? 'write failed');
   };
   const write = async (state: Seeded): Promise<Seeded> => {
-    must(await env.writeFile(g.procedure, text, context));
+    await g.options.trust.writing(
+      g.procedure,
+      new TextEncoder().encode(text),
+      CLEAN_TAG,
+      async () => must(await env.writeFile(g.procedure, text, context))
+    );
     must(await env.writeFile(marker, `${bundled}\n`, context));
     must(await env.remove(g.pending, { force: true }, context));
     return state;
@@ -198,6 +209,14 @@ async function seed(g: G, context: Context, create: boolean): Promise<Seeded> {
   if ((last.ok && last.value.trim() === mine) || SHIPPED.includes(mine)) return write('updated');
   must(await env.writeFile(g.pending, text, context));
   return 'kept';
+}
+
+async function held(g: G, context: Context): Promise<Skipped | undefined> {
+  const read = await g.files?.readBinaryFile(g.procedure, context);
+  const mark = read?.ok ? await g.options.trust.file(g.procedure, read.value, context) : undefined;
+  return mark
+    ? { path: g.procedure, reason: `${whyText(mark)}, and SLICC told the user, so skip the pass` }
+    : undefined;
 }
 
 async function init(g: G, context: Context): Promise<Answer> {
@@ -238,6 +257,8 @@ async function init(g: G, context: Context): Promise<Answer> {
 async function run(g: G, context: Context): Promise<Answer> {
   const handle = handleOf(g.options.agents);
   if (!handle) return fail('there is no gelatiere yet; run gelatiere init');
+  const left = await held(g, context);
+  if (left) return fail(`${left.path} isn't followed: ${left.reason}`);
   await g.options.licks.deliver(
     {
       channel: 'sprinkle',
@@ -599,6 +620,7 @@ export function attachGelatiere(options: GelatiereAttach): GelatiereRuntime {
     });
   return {
     seeded,
+    held: (context) => held(g, context),
     async command(argv, caller, context, taints = []) {
       const verb = argv[0] ?? 'help';
       const handler = VERBS[verb];
@@ -623,6 +645,7 @@ export function attachGelatiere(options: GelatiereAttach): GelatiereRuntime {
 export function lateGelatiere() {
   let runtime: GelatiereRuntime | undefined;
   return {
+    held: async (context: Context) => runtime?.held(context),
     async intercept(
       id: string,
       payload: { action: string; data: unknown },

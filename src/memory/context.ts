@@ -1,22 +1,20 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import type { Mark } from '../files/doc.ts';
+import { whyText } from '../files/tell.ts';
+import { NAMES } from '../files/trust.ts';
 
-export const CANDIDATES = [
-  'AGENTS.override.md',
-  'AGENTS.md',
-  'AGENTS.MD',
-  'CLAUDE.md',
-  'CLAUDE.MD',
-];
 export const TRUSTED_ROOTS = ['/home', '/scoops'];
 export const UNTRUSTED =
   'outside /home: mounted folders and other roots load once SLICC can trust a folder';
 
 export type ContextFile = { path: string; content: string };
+export type Check = (path: string, bytes: Uint8Array) => Promise<Mark | null>;
+type Read = ContextFile & { bytes: Uint8Array };
 export type Skipped = { path: string; reason: string };
 export type ContextFiles = { files: ContextFile[]; skipped: Skipped[] };
 
-type Files = Pick<ExecutionEnv, 'readTextFile' | 'canonicalPath'>;
+type Files = Pick<ExecutionEnv, 'readBinaryFile' | 'canonicalPath'>;
 
 export function trusted(path: string): boolean {
   return TRUSTED_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
@@ -31,11 +29,11 @@ function join(dir: string, name: string): string {
   return dir === '/' ? `/${name}` : `${dir}/${name}`;
 }
 
-async function fromDir(env: Files, dir: string, context: Context): Promise<ContextFile | null> {
-  for (const name of CANDIDATES) {
+async function fromDir(env: Files, dir: string, context: Context): Promise<Read | null> {
+  for (const name of NAMES) {
     const path = join(dir, name);
-    const read = await env.readTextFile(path, context);
-    if (read.ok) return { path, content: read.value.replace(/^﻿/, '') };
+    const read = await env.readBinaryFile(path, context);
+    if (read.ok) return { path, content: new TextDecoder().decode(read.value), bytes: read.value };
   }
   return null;
 }
@@ -47,17 +45,23 @@ async function real(env: Files, path: string, context: Context): Promise<string>
 
 export async function loadContextFiles(
   env: Files,
-  options: { cwd: string; agentDir: string; global?: boolean; project?: boolean },
+  options: { cwd: string; agentDir: string; global?: boolean; project?: boolean; check?: Check },
   context: Context
 ): Promise<ContextFiles> {
   const files: ContextFile[] = [];
   const skipped: Skipped[] = [];
   const seen = new Set<string>();
-  const accept = async (file: ContextFile, list: ContextFile[], front: boolean) => {
+  const accept = async (read: Read, list: ContextFile[], front: boolean) => {
+    const { bytes, ...file } = read;
     if (seen.has(file.path)) return;
     seen.add(file.path);
     if (!trusted(file.path) || !trusted(await real(env, file.path, context))) {
       skipped.push({ path: file.path, reason: UNTRUSTED });
+      return;
+    }
+    const mark = await options.check?.(file.path, bytes);
+    if (mark) {
+      skipped.push({ path: file.path, reason: `${whyText(mark)}, and SLICC told the user` });
       return;
     }
     if (front) list.unshift(file);

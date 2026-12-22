@@ -41,6 +41,7 @@ import { COPILOT, COPILOT_BASES, copilotFetch } from './copilot.ts';
 import { dreamKernel } from './dreams/kernel.ts';
 import type { DreamEnv } from './dreams/state.ts';
 import { type PiExtensions, setupPiExtensions } from './extensions/index.ts';
+import { createTrust, type Trust } from './files/trust.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
 import { runTag } from './guests/tags.ts';
@@ -50,9 +51,10 @@ import { intentExtension } from './intent/index.ts';
 import { createActivity } from './kernel/activity.ts';
 import { type AgentUsers, agentUsers, modeOf, warnSupport } from './kernel/agent-users.ts';
 import type { KernelClient } from './kernel/client.ts';
-import { HOME, kernelEnvironment, SliccKernelEnv } from './kernel/env.ts';
-import { processGroups } from './kernel/groups.ts';
+import { HOME, kernelEnvironment, SliccKernelEnv, type Writing } from './kernel/env.ts';
+import { type ProcessGroups, processGroups } from './kernel/groups.ts';
 import { backgroundJobs } from './kernel/jobs.ts';
+import { CLEAN_TAG } from './kernel/sightings.ts';
 import { adminOver, type UserClient, type UserClients, userClients } from './kernel/users.ts';
 import { AGENT_DIR, ROOT_HOME, ROOT_USER } from './layout.ts';
 import {
@@ -612,7 +614,36 @@ async function asking(host: AgentHost, agent: Agent, { extensions }: Extended, l
 }
 
 function kernelParts(client: KernelClient) {
-  return [createActivity(), processGroups(client), backgroundJobs(client)] as const;
+  return {
+    activity: createActivity(),
+    groups: processGroups(client),
+    jobs: backgroundJobs(client),
+  };
+}
+
+function trusting(client: KernelClient, groups: ProcessGroups, opened: () => Agent | undefined) {
+  const trust = Promise.withResolvers<Trust>();
+  const tagOf = modeOf(client) === 'off' ? undefined : runTag(() => opened()?.harness);
+  return {
+    hooks: {
+      ...(tagOf ? { tagOf } : {}),
+      writingBy:
+        (owner: number): Writing =>
+        async (path, bytes, write, context) => {
+          const tag = tagOf ? await tagOf(owner, context) : CLEAN_TAG;
+          await (await trust.promise).writing(path, bytes, tag, write);
+        },
+    },
+    async start({ harness, agents }: Agent, licks: Pick<Licks, 'deliver'>) {
+      const options = { harness, agents, licks, groups, fs: client.fs };
+      trust.resolve(await createTrust(options, BACKGROUND_CONTEXT));
+      return trust.promise;
+    },
+  };
+}
+
+function changesOf({ agents }: Agent, env: ExecutionEnv, vault: Vault) {
+  return attachChanges({ agents, env, reloadMs: CHANGES_MS, floor: vault.state });
 }
 
 function mcpReach(
@@ -650,32 +681,32 @@ export async function start(
   const skills = setupSkills(registry, licks.licks);
   registry.install(secretsExtension({ names, vault }));
   const titles = setupTitles(registry, models, home, at, () => opened);
-  const [activity, groups, jobs] = kernelParts(client);
+  const parts = kernelParts(client);
   const model = options.model ?? (await ready.defaultModel());
   let opened: Agent | undefined;
+  const files = trusting(client, parts.groups, () => opened);
   const people = users ? agentUsers(users, client, home, () => opened?.agents) : undefined;
   const environment = kernelEnvironment(client, {
-    activity,
-    groups,
-    jobs,
+    ...parts,
     identify: identity(() => opened?.agents, model),
     scrub: vault,
     spawn: shellGrants(names),
     route: memory.route(people),
-    ...(modeOf(client) === 'off' ? {} : { tagOf: runTag(() => opened?.harness) }),
+    ...files.hooks,
   });
   const agent = await openUnfrozen(options, scoops, ready, { model, env: environment });
   opened = agent;
   attachWorkerLease(lease, agent.agents, agent.harness);
   await people?.start(agent.agents);
+  const trusted = { ...at, trust: await files.start(agent, licks.licks) };
   const freezer = freezerOf(agent, { home, memory, titles, people, users, ready, licks });
   await freezer.swept;
   const sources = licks.attach(agent, {
     env: home,
     home: HOME,
     models,
-    activity,
-    jobs,
+    activity: parts.activity,
+    jobs: parts.jobs,
     ...(people ? { dirs: () => people.lickDirs(), cronUser: people.cronUser.bind(people) } : {}),
   });
   await sources.start(BACKGROUND_CONTEXT);
@@ -684,7 +715,7 @@ export async function start(
   const skillsRuntime = await skills.attach(
     {
       env: home,
-      ...at,
+      ...trusted,
       assets: options.assets ?? packageAssets(),
       reloadMs: RELOAD_MS,
       ...(people ? { people: people.people } : {}),
@@ -719,8 +750,9 @@ export async function start(
       harness: agent.harness,
       agents: agent.agents,
       env: home,
-      ...at,
+      ...trusted,
       ...(people ? { home: ROOT_HOME } : {}),
+      held: gelatiere.held,
       reloadMs: RELOAD_MS,
       roles: async (using) => roles?.roles(using),
       floor: vault.state,
@@ -735,7 +767,7 @@ export async function start(
     {
       harness: agent.harness,
       agents: agent.agents,
-      groups,
+      groups: parts.groups,
       env: home,
       ...at,
       ...(people ? { layout: people.layout, spools: people.spools } : {}),
@@ -758,6 +790,7 @@ export async function start(
     licks: licks.licks,
     env: home,
     home: HOME,
+    trust: trusted.trust,
     ...(await people?.gelatiere(home)),
     scoops: scoops.scoops,
     roles: runtime.roles,
@@ -778,12 +811,7 @@ export async function start(
     sprinkles,
     memory: memoryRuntime,
     freezer,
-    changes: attachChanges({
-      agents: agent.agents,
-      env: home,
-      reloadMs: CHANGES_MS,
-      floor: vault.state,
-    }),
+    changes: changesOf(agent, home, vault),
     pages,
     labels: await attachLabels({ ...agent, label: titles.label, vault: vault.state, intents }),
     previews: createPreviews({ fetch: transport }),
@@ -794,11 +822,11 @@ export async function start(
     runs: { kernel: client, boot: booted.boot, ...options.runTimes },
     monitor: {
       kernel: client,
-      groups,
+      groups: parts.groups,
       ...(users ? { users: () => users.users.list() } : {}),
     },
   });
-  return closing(await asking(host, agent, ready, licks.licks), staging, lease);
+  return closing(await asking(host, agent, ready, licks.licks), staging, lease, trusted.trust);
 }
 
 async function installCoding(
@@ -831,13 +859,15 @@ function bootLease(
 function closing(
   host: AgentHost,
   staging: Staging,
-  lease: ReturnType<typeof createWorkerLease>
+  lease: ReturnType<typeof createWorkerLease>,
+  trust: Pick<Trust, 'close'>
 ): AgentHost {
   const close = host.close;
   return Object.assign(host, {
     close: () => {
       closeWorkerLease(lease);
       staging.close();
+      trust.close();
       return close();
     },
   });

@@ -1,5 +1,7 @@
+import { identified } from '../approvals/attributed.ts';
 import type { KernelClient, KernelProcess } from './client.ts';
 import { boundedPs, PS_MS } from './jobs.ts';
+import type { Around } from './presence.ts';
 import { sightings, TAINT_TAG, tagsOf } from './sightings.ts';
 
 export interface Lineage {
@@ -17,6 +19,8 @@ export interface Lineage {
 export interface Spawns {
   started(process: KernelProcess, owner: number, tag?: string): void;
   lineage(pid: number | null): Promise<Lineage | undefined>;
+  around(listener: Around): () => void;
+  look(): Promise<void>;
 }
 
 type Row = {
@@ -56,7 +60,13 @@ export function spawns(
   bound = PS_MS
 ): Spawns {
   const live = new Map<number, { owner: number; tag?: string }>();
-  const tagged = sightings(client, bound);
+  const tagged = sightings(client, bound, undefined, (rows, at) =>
+    rows.flatMap(({ pid }) => {
+      const found = walk(rows, pid, at);
+      const stamp = { uid: found?.uid, tags: found?.tags };
+      return found?.uid === undefined || identified({ stamp }, found) ? [] : [found.uid];
+    })
+  );
   const groups = new Set<number>();
   const seen = (found: Lineage, row: Row) => {
     const ours = live.get(row.pid);
@@ -96,6 +106,8 @@ export function spawns(
       const ended = () => live.delete(process.pid);
       process.exited.then(ended, ended);
     },
+    around: tagged.around,
+    look: tagged.look,
     async lineage(pid) {
       if (pid === null) return undefined;
       const at = tagged.mark();

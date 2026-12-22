@@ -1,5 +1,5 @@
 import type { KernelClient, KernelProcess } from './client.ts';
-import { type Lineage, spawns } from './lineage.ts';
+import { type Lineage, type Spawns, spawns } from './lineage.ts';
 
 export const REFUSED = new Set(['ESRCH', 'EPERM', 'ENOSYS']);
 
@@ -14,6 +14,8 @@ export interface ProcessGroups {
   refused(owner: number, code: string): void;
   signal(owner: number, signal?: string): Promise<number[]>;
   lineage(pid: number | null): Promise<Lineage | undefined>;
+  around: Spawns['around'];
+  look: Spawns['look'];
 }
 
 export function processGroups(client: Pick<KernelClient, 'kill' | 'ps' | 'fs'>): ProcessGroups {
@@ -79,6 +81,8 @@ export function processGroups(client: Pick<KernelClient, 'kill' | 'ps' | 'fs'>):
       return signalled;
     },
     lineage: spawned.lineage,
+    around: spawned.around,
+    look: spawned.look,
   };
 }
 

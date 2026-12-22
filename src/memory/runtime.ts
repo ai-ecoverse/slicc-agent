@@ -3,11 +3,13 @@ import { awaitWithContext, withCancel } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
 import type { Agents } from '../agents.ts';
+import type { Trust } from '../files/trust.ts';
 import type { Role } from '../roles/roles.ts';
 import { workspace } from '../scoops/service.ts';
 import { displayError, type Floor } from '../secrets/projection.ts';
 import { scrubText } from '../secrets/scrub.ts';
 import type { State } from '../state.ts';
+import type { Skipped } from './context.ts';
 import {
   MEMORY_FILE,
   type MemoryEntry,
@@ -60,6 +62,8 @@ export interface MemoryAttach {
   home: string;
   agentDir?: string;
   reloadMs: number;
+  trust: Pick<Trust, 'file' | 'writing'>;
+  held: (context: Context) => Promise<Skipped | undefined>;
   floor?: Floor;
   roles?: (context: Context) => Promise<{ roles: readonly Role[] } | undefined>;
 }
@@ -174,7 +178,7 @@ export async function attachMemory(
   context: Context
 ): Promise<MemoryRuntime> {
   const { agents, env, home } = options;
-  const files = new MemoryFiles(env, options.harness);
+  const files = new MemoryFiles(env, options.harness, options.trust);
   const panel = new MemoryPanel(files, options.floor);
   const load = async (using: Context) => {
     const found = await listPlaces(options, using);
@@ -210,6 +214,8 @@ export async function attachMemory(
     env,
     home,
     ...(options.agentDir ? { agentDir: options.agentDir } : {}),
+    trust: options.trust,
+    held: options.held,
     files,
     changed: reload,
   });
