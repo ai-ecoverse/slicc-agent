@@ -12,7 +12,7 @@ export const POLICY_SECRET =
   "the approvals policy looks like it holds a secret, so a chat model can't be shown it";
 export const PAST_WINDOW =
   "the request and the owner's words are too long for the judge's model to read whole";
-export const RENDERING = 2;
+export const RENDERING = 3;
 export const PROSE_BYTES_PER_TOKEN = 3;
 export const SPARE_TOKENS = 128;
 

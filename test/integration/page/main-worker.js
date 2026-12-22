@@ -597,7 +597,7 @@ self.addEventListener('message', ({ data }) => {
           let stale = 0;
           for (const conversation of (await tx.scanConversations({}, 1000)).items) {
             const review = await tx.doc(ScoopReviewDoc, conversation.id);
-            if (!review.approval) continue;
+            if (!review.approval || !review.nonces) continue;
             if (!data.keep) delete review.rendering;
             stale += 1;
           }
@@ -841,6 +841,7 @@ const holdModel = (request) =>
     if (request.signal?.aborted) done();
     request.signal?.addEventListener('abort', done, { once: true });
   });
+const clefLevel = Number(params.get('clef-level') ?? 1) - 1;
 const clefRun = ({ input }) => ({
   success: true,
   result: {
@@ -853,9 +854,11 @@ const clefRun = ({ input }) => ({
           id,
           {
             type: 'choice',
-            choice: keys[0],
+            choice: keys[clefLevel],
             confidence: 0.95,
-            probabilities: Object.fromEntries(keys.map((key, at) => [key, at === 0 ? 0.95 : rest])),
+            probabilities: Object.fromEntries(
+              keys.map((key, at) => [key, at === clefLevel ? 0.95 : rest])
+            ),
           },
         ];
       })
