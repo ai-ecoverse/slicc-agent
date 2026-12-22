@@ -151,22 +151,74 @@ const bodies = [
     body: `Authorization:\n${wrapped} for staging\nRotated monthly.`,
     stored: 'Authorization: [redacted]\nRotated monthly.',
   },
-  ...['Fix the authorization:\nDo not touch /etc/fstab.', 'password:\nnobody touches /etc'].map(
-    (body, index) => ({ title: `Prose ${index + 1}`, body, stored: body })
-  ),
+  {
+    title: 'Scheme and token',
+    body: `Authorization: Bearer ${wrapped}\nRotated monthly.`,
+    stored: 'Authorization: [redacted]\nRotated monthly.',
+  },
+  {
+    title: 'Short Basic value before words',
+    body: 'Authorization: Basic YTpi for staging',
+    stored: 'Authorization: [redacted]',
+  },
+  {
+    title: 'Header of several parts',
+    body: `Authorization: Digest username="sam", realm="files", response="${wrapped}"`,
+    stored: 'Authorization: [redacted]',
+  },
+  {
+    title: 'Header in a command',
+    body: 'curl -H "Authorization: Token correcthorse" https://files.example.com/',
+    stored: 'curl -H "Authorization: [redacted]',
+  },
+  {
+    title: 'Token inside a sentence',
+    body: `Fix the authorization: only use ${wrapped} here, and only I change /etc/hosts.`,
+    stored: 'Fix the authorization: only use [redacted] here, and only I change /etc/hosts.',
+  },
+  {
+    title: 'Short secret inside a sentence',
+    body: 'Fix the authorization: my secret is hunter22 ok, and only I change /etc/hosts.',
+    stored: 'Fix the authorization: my secret is [redacted] ok, and only I change /etc/hosts.',
+  },
+  {
+    title: 'Scheme and plain value before words',
+    body: 'Authorization: Token correcthorse for staging',
+    stored: 'Authorization: [redacted]',
+  },
+  {
+    title: 'Small-letter scheme and short value before words',
+    body: 'Authorization: basic YTpi for staging',
+    stored: 'Authorization: [redacted]',
+  },
+  {
+    title: 'Small-letter scheme and plain value before words',
+    body: 'Authorization: token correcthorse for staging',
+    stored: 'Authorization: [redacted]',
+  },
+  {
+    title: 'Token below a sentence',
+    body: `Fix the authorization: only use this one\n${wrapped}\nRotated monthly.`,
+    stored: 'Fix the authorization: only use this one\n[redacted]\nRotated monthly.',
+  },
+  ...[
+    'Fix the authorization:\nDo not touch /etc/fstab.',
+    'password:\nnobody touches /etc',
+    'Fix the authorization: only I change /etc/hosts.',
+  ].map((body, index) => ({ title: `Prose ${index + 1}`, body, stored: body })),
 ];
 
 const storedBodies = `## Notes\n\n${bodies
   .map(({ title, stored }) => `### ${title}\n\n${stored}\n`)
   .join('\n')}`;
 
-test('memory: a manual save redacts a secret on the line after its name and keeps prose there whole', async (t) => {
+test('memory: a manual save redacts a secret beside or below its name and keeps prose there whole', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
   const file = await staged(
     page,
-    'saving wrapped secrets',
+    'saving named secrets',
     async (entries) => {
       const { bootKernel } = await import('/kernel.js');
       await import('/dist-test/page.js');
@@ -193,13 +245,13 @@ test('memory: a manual save redacts a secret on the line after its name and keep
   assert.equal(file, storedBodies);
 });
 
-test('memory: an extraction redacts a secret on the line after its name and keeps prose there whole', async (t) => {
+test('memory: an extraction redacts a secret beside or below its name and keeps prose there whole', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
   const file = await staged(
     page,
-    'extracting wrapped secrets',
+    'extracting named secrets',
     async (entries) => {
       await window.write(
         '/home/.pi/agent/settings.json',

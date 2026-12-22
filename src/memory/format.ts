@@ -308,17 +308,33 @@ const NEXT_VALUE = String.raw`${GAP}\n\s*["']?${token(6)}`;
 const REST = String.raw`[^\n]*(?<!\[redacted\])(?![^\n])`;
 const HEADER_BELOW = String.raw`[\w-]+${GAP}\n\s*(?:[\w-]+=[^\s,]+,${REST}|(?:[\w-]+=)?${token(16)})`;
 const HEADER_MORE = String.raw`${GAP}\n${GAP}${token(16)}|(?<=,${GAP})\n${GAP}[\w-]+=${REST}`;
-const PLAIN_WORD = String.raw`(?!\S*(?:[\d=]|[a-z][A-Z]))\S+[^\S\n]+`;
-const notSentence = (words: number) => String.raw`(?!${GAP}\n\s*(?:${PLAIN_WORD}){${words}}\S)`;
+const notSentence = (words: number, start = String.raw`${GAP}\n\s*`, never = '') =>
+  String.raw`(?!${start}(?:(?!${never}\S*(?:[\d=]|[a-z][A-Z]))\S+[^\S\n]+){${words}}\S)`;
+const HEADER = String.raw`\b(${anyCase('authorization|proxy-authorization')})\s*([:=])`;
+const NEVER_PLAIN = String.raw`\S{40}|(?:Basic|Bearer|Digest|Token|Api-?Key)\s|[^\s\x60]*\x60(?!\w)|\S*(?:\\|["'](?!\w))|`;
+const SCHEME = anyCase('(?:basic|bearer|digest|token|api-?key)');
+const NOT_SENTENCE_HERE = notSentence(2, String.raw`${GAP}(?!${SCHEME}\s)`, NEVER_PLAIN);
+const RUN = String.raw`[^\s"'\x60=,;()[\]]`;
+const RUNS = new RegExp(String.raw`${RUN}+?(?=[.:!?]?(?!${RUN}))(?:==?(?![\w"']))?`, 'g');
+const tokenLike = (part: string) =>
+  /^(?=.*(?:\d|[a-z][A-Z])).{12}|^(?=.*\d)(?=.*[A-Za-z]).{6}/.test(part);
+const hideTokens = (match: string) =>
+  match.replace(RUNS, (run) =>
+    run.split(/^(?:[~.]*|\w+:\/)\/[^A-Z]*$/.test(run) ? '/' : '\n').some(tokenLike) ? REDACTED : run
+  );
 
 const SECRETS: [RegExp, (match: string, ...groups: string[]) => string][] = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, () => REDACTED],
   [
     new RegExp(
-      String.raw`\b(${anyCase('authorization|proxy-authorization')})\s*([:=])${notSentence(2)}\s*(?:${HEADER_BELOW}|"[^"\n]*"|'[^'\n]*'|\S[^\n]*)(?:${HEADER_MORE})*`,
+      String.raw`${HEADER}${notSentence(2)}${NOT_SENTENCE_HERE}\s*(?:${HEADER_BELOW}|"[^"\n]*"|'[^'\n]*'|\S[^\n]*)(?:${HEADER_MORE})*`,
       'g'
     ),
     named,
+  ],
+  [
+    new RegExp(String.raw`${HEADER}(?!${NOT_SENTENCE_HERE})[^\n]*(?:${HEADER_MORE})*`, 'g'),
+    hideTokens,
   ],
   [/\bbearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi, () => REDACTED],
   [/\b(?:sk|pk|rk)-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_-]{16,}/g, () => REDACTED],
@@ -359,9 +375,10 @@ export function redactSecrets(text: string): { text: string; count: number } {
   let out = text;
   for (const [pattern, replace] of SECRETS)
     out = out.replace(pattern, (match: string, ...groups: string[]) => {
-      if (match.endsWith(REDACTED)) return match;
-      count++;
-      return replace(match, ...groups);
+      if (replace !== hideTokens && match.endsWith(REDACTED)) return match;
+      const next = replace(match, ...groups);
+      if (next !== match) count++;
+      return next;
     });
   return { text: out, count };
 }
