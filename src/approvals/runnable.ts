@@ -3,7 +3,7 @@ import { type AgentsState, live } from '../agents.ts';
 import { frozenTarget } from '../freezer/index.ts';
 import type { LickTarget } from '../licks/lick.ts';
 import { createState, type State } from '../state.ts';
-import { guestTagged } from './attributed.ts';
+import { guestTagged, started } from './attributed.ts';
 import { type Approval, MAX_DELAY, REASONS, type SudoApproval } from './record.ts';
 
 export type Runnable = true | { reason: string };
@@ -52,7 +52,9 @@ const isUid = (value: unknown): boolean => Number.isSafeInteger(value) && (value
 function noAgent({ requester, replay }: SudoApproval): string | undefined {
   if (requester.kind === 'program') return RUN_REASONS.unidentified;
   if (requester.kind !== 'agent' || !requester.agentId) return RUN_REASONS.terminal;
-  return !requester.guests && guestTagged({ stamp: replay }) ? RUN_REASONS.unnamed : undefined;
+  if (requester.guests) return undefined;
+  if (guestTagged({ stamp: replay })) return RUN_REASONS.unnamed;
+  return replay && !started({ stamp: replay }) ? RUN_REASONS.unidentified : undefined;
 }
 
 export function runnable(item: Approval, now: number, gates: RunGates): Runnable {

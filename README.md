@@ -223,9 +223,9 @@ Approvals cover a guest's message, every tool call in a guest's run, the owner's
 
 **The automatic judge** decides by the owner's intent (`/etc/slicc/APPROVALS.md`, recent owner messages and memory), never the requester's, on `approvals.judgeModel` (`adobe/clef` by default) or the chat model. It approves only clearly routine requests. Anything unclear goes to a person, and so does a request it can't judge whole because the request or the owner's own words are too long. The chat model isn't asked while the policy looks like it holds a secret. `npm run eval:judge` measures it against [`evals/judge.json`](evals/judge.json).
 
-**A program SLICC can't identify is untrusted.** That is one that doesn't run as root and carries no mark of the agent, person or sprinkle that started it. Its `sudo` waits for a person and is shown as such a program, without the judge, Always or Run now, and starts no sudo timestamp. It can't capture the screen, camera or microphone.
+**A program SLICC can't identify is untrusted.** That is one running as a cone or scoop that carries no mark of the run, person or sprinkle that started it. Its `sudo` waits for a person and is shown as such a program, without the judge, Always or Run now, and starts no sudo timestamp. It can't capture the screen, camera or microphone, and `agent`, `memory` and SLICC's other commands refuse it. A cron job from before this rule keeps sending its cron licks; its cone is told once when anything else is refused, and setting the job up again fixes that.
 
-**A `sudo` from a guest's run says so.** It names the guest and the cone, and waits for a person, without the judge, Always or a sudo timestamp. When the guest's seat ends, it's withdrawn.
+**A `sudo` from a guest's run says so.** It names the guest and the cone, and waits for a person, without the judge, Always or a sudo timestamp. When the guest's seat ends, it's withdrawn. A guest's run can't start a dream, change the cone's model or thaw a conversation.
 
 ### Approval policy
 

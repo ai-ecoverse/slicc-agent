@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
-import { type ConversationId, defineDoc, type Harness } from '@earendil-works/pi-durable';
+import { type ConversationId, defineDoc, type Harness, LiveDoc } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
-import { TAINT_TAG } from '../kernel/sightings.ts';
+import { CLEAN_TAG, TAINT_TAG } from '../kernel/sightings.ts';
 import { canonical, distinctTaints, type InheritedTaint, runTaints } from './guard.ts';
 
 export const TaintTagDoc = defineDoc<{ tags: Record<string, InheritedTaint[]> }>({
@@ -67,6 +67,8 @@ export async function taggedTaints(
   );
 }
 
+export const cleanTag = (): string => `${CLEAN_TAG}${crypto.randomUUID()}`;
+
 export function runTag(
   harness: () => Pick<Harness, 'commit' | 'submission' | 'snapshot'> | undefined
 ) {
@@ -74,6 +76,8 @@ export function runTag(
     const held = harness();
     if (!held) return undefined;
     const taints = await runTaints(held, conversationId as ConversationId, context);
-    return taints.length ? taintTag(held, taints, context) : undefined;
+    if (taints.length) return taintTag(held, taints, context);
+    const live = await held.snapshot(LiveDoc, conversationId as ConversationId, context);
+    return live?.run ? cleanTag() : undefined;
   };
 }

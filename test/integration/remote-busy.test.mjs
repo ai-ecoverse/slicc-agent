@@ -37,7 +37,11 @@ const helpers = () => {
     });
     window.connection = await window.owner.connect();
     window.remote = remoteControl(window.connection);
-    window.sh = (command, options = {}) => window.kernel.run(['bash', '-c', command], options);
+    window.sh = (command, options = {}) =>
+      window.kernel.run(['bash', '-c', command], {
+        ...(options.user ? { tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}),
+        ...options,
+      });
     await when(
       [files(window.kernel, ['/usr/local/bin'])],
       async () => (await window.sh('test -x /usr/local/bin/agent')).status === 0,

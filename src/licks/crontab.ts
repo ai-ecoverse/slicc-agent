@@ -113,6 +113,62 @@ export async function readTable(
   return { error: ran.err.trim() || `crontab -l exited with ${ran.code}` };
 }
 
+export const TABLES = '/var/spool/cron/crontabs';
+export const SYSTEM_TABLE = '/etc/crontab';
+const ASSIGNED = /^[A-Za-z_][A-Za-z0-9_]*\s*=/;
+const FNV = [
+  [0x811c9dc5, 0x01000193],
+  [0x01000193, 0x5bd1e995],
+] as const;
+
+function hashOf(text: string): string {
+  const half = ([seed, by]: readonly [number, number]) => {
+    let value: number = seed;
+    for (let at = 0; at < text.length; at++) value = Math.imul(value ^ text.charCodeAt(at), by);
+    return (value >>> 0).toString(16).padStart(8, '0');
+  };
+  return FNV.map(half).join('');
+}
+
+export function jobsIn(table: string, path: string, user?: string): string[] {
+  const ids: string[] = [];
+  let name: string | undefined;
+  for (const raw of table.split('\n')) {
+    const line = raw.trim();
+    const named = NAMED.exec(line);
+    const pending = name;
+    name = named?.[1];
+    if (named || !line || line.startsWith('#') || ASSIGNED.test(line)) continue;
+    const [, when, rest] = SCHEDULED.exec(line) ?? [];
+    if (!when || !rest) continue;
+    const [, owner = '', command = ''] = user
+      ? (/^(\S+)\s+(.*)$/.exec(rest) ?? [])
+      : ['', '', rest];
+    if (user && owner !== user) continue;
+    const schedule = when.split(/\s+/).join(' ');
+    ids.push(pending ?? hashOf(`${path}\n${owner}\n${schedule}\n${command.trim()}`));
+  }
+  return ids;
+}
+
+export async function tableHas(
+  env: ExecutionEnv,
+  user: string,
+  job: string,
+  context: Context
+): Promise<boolean> {
+  const own = `${TABLES}/${user}`;
+  const read = async (path: string) => {
+    const text = await env.readTextFile(path, context);
+    return text.ok ? text.value : '';
+  };
+  const ids = [
+    ...jobsIn(await read(own), own),
+    ...jobsIn(await read(SYSTEM_TABLE), SYSTEM_TABLE, user),
+  ];
+  return ids.includes(job.replace(/\.\d+$/, '')) || ids.includes(job);
+}
+
 export function withoutJobs(table: string, names: ReadonlySet<string>): string[] {
   const lines = table.split('\n');
   if (lines.at(-1) === '') lines.pop();

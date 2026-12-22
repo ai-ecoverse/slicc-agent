@@ -72,6 +72,7 @@ async function boot(page, { query = '', files = {} } = {}) {
           path: `/usr/bin/${argv[0]}`,
           cwd: '/home/cone',
           tag: tags.cone,
+          tags: [tags.cone, 'slicc-clean:test'],
           expiresAt: Date.now() + 120_000,
           always: true,
           stdin: 'tty',

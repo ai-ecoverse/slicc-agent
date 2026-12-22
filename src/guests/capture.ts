@@ -4,6 +4,8 @@ import type { Harness } from '@earendil-works/pi-durable';
 import {
   attributed,
   identified,
+  recordedTags,
+  type Seen,
   stampOf,
   stampTags,
   UNATTRIBUTED,
@@ -34,7 +36,9 @@ export type CaptureDenial = { answer: 'deny'; message: string };
 
 export type CaptureReply = CaptureAnswer | CaptureDenial;
 
-export type CaptureLineage = (pid: number | null) => Promise<{ recent: string[] } | undefined>;
+export type CaptureLineage = (
+  pid: number | null
+) => Promise<(Seen & { recent: string[] }) | undefined>;
 
 export type CaptureWire = CaptureReply | typeof UNATTRIBUTED;
 
@@ -152,11 +156,9 @@ async function settledOr(host: CaptureHost, id: string, context: Context): Promi
 
 export function captureGate(host: CaptureHost): AgentCapture {
   const now = host.now ?? Date.now;
-  const recentOf = async (request: unknown): Promise<string[] | undefined> => {
-    if (!host.lineage) return undefined;
+  const lineageOf = async (request: unknown) => {
     const { pid } = stampOf(request);
-    const lineage = await host.lineage(typeof pid === 'number' ? pid : null).catch(() => undefined);
-    return lineage?.recent;
+    return host.lineage?.(typeof pid === 'number' ? pid : null).catch(() => undefined);
   };
   const seatOf = async (id: string | null, context: Context) =>
     id === null ? undefined : seatIn((await host.harness.snapshot(GuestsDoc, context))?.seats, id);
@@ -236,10 +238,11 @@ export function captureGate(host: CaptureHost): AgentCapture {
       const detail = captureDetail(request);
       if (!detail) return { answer: 'deny', message: NOT_CAPTURE };
       if (!attributed(request)) return 'deny';
-      if (!identified(request)) return { answer: 'deny', message: CAPTURE_UNIDENTIFIED };
-      const recent = await recentOf(request);
-      if (!recent) return 'deny';
-      const tags = stampTags(request);
+      const lineage = await lineageOf(request);
+      if (!identified(request, lineage)) return { answer: 'deny', message: CAPTURE_UNIDENTIFIED };
+      if (!lineage) return 'deny';
+      const { recent } = lineage;
+      const tags = [...stampTags(request), ...recordedTags(lineage)];
       const own = new Set((await taggedTaints(host.harness, tags, context)).map(keyOf));
       const taints = await taggedTaints(host.harness, [...tags, ...recent], context);
       for (const taint of taints) if (await off(taint, detail, context)) return UNATTRIBUTED;

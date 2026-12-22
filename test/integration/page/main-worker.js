@@ -1248,6 +1248,7 @@ const tracelessKernel = async (port) => {
       : {}),
     spawn: async (argv, options = {}) => {
       if (Array.isArray(options.tag)) throw unsupported('tag lists');
+      if (missing === 'tags' && options.tag !== undefined) throw unsupported('tags');
       return spawn(argv, options);
     },
   });

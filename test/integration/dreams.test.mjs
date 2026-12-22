@@ -37,7 +37,11 @@ const helpers = () => {
     await import('/dist-test/page.js');
     const kernel = await bootKernel({}, { ...(users ? { users } : {}), ...window.folder });
     window.kernel = kernel;
-    window.sh = (command, user) => kernel.run(['bash', '-c', command], user ? { user } : {});
+    window.sh = (command, user) =>
+      kernel.run(
+        ['bash', '-c', command],
+        user ? { user, tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}
+      );
     if (prepare) await window.sh(prepare);
     const params = new URLSearchParams([
       ...steps.map((step) => ['step', JSON.stringify(step)]),

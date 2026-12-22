@@ -220,7 +220,11 @@ const usersBoot = () => {
     const { bootKernel } = await import('/kernel.js');
     await import('/dist-test/page.js');
     const kernel = await bootKernel({}, { users: 'enforce' });
-    window.sh = (command, user) => kernel.run(['bash', '-c', command], user ? { user } : {});
+    window.sh = (command, user) =>
+      kernel.run(
+        ['bash', '-c', command],
+        user ? { user, tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}
+      );
     window.owner = await startTracked({
       worker: () => new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' }),
       kernel: {

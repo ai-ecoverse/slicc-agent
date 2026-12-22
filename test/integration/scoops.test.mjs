@@ -281,7 +281,10 @@ test('with per-user kernel clients, a command run as the cone, as an ntfy subscr
     window.agent = createAgentModel(await window.owner.connect(), { storage: localStorage }).agent;
     await window.agent.ready();
     window.sh = (command, user, env) =>
-      kernel.run(['bash', '-c', command], { ...(user ? { user } : {}), ...(env ? { env } : {}) });
+      kernel.run(['bash', '-c', command], {
+        ...(user ? { user, tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}),
+        ...(env ? { env } : {}),
+      });
   });
   await page.within(
     60000,
