@@ -69,8 +69,8 @@ const helpers = () => {
       window.worker.postMessage({ requests: channel.port2 }, [channel.port2]);
     });
   window.dreams = async () => (await window.sh('memory dreams')).stdout;
-  window.dreamt = (pattern, ms = 30000) => {
-    const until = Date.now() + ms;
+  window.dreamt = (pattern) => {
+    const until = Date.now() + 30000;
     return when(
       [every(200)],
       async () => {
@@ -744,23 +744,27 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
   assert.deepEqual(seen.after, seen.before);
 });
 
-test("dreams: a dream that changes so many files with long names that their paths don't fit in one command still files them all", async (t) => {
+test("dreams: a dream that changes files whose quoted paths don't fit in one command still files them all", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
-  await page.init(folders);
   await page.goto('/');
   const steps = [tool('bash', { command: 'cp -r many more; rm -r many' }), { answer: 'Filed.' }];
   const seen = await staged(
     page,
-    'the many files',
+    'the long paths',
     async (given) => {
-      await window.bootFolder(given);
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
       const made = await window.sh(
-        `mkdir -p ~/kb/many/${given.deep} && cd ~/kb/many/${given.deep} && for i in {1..100}; do echo $i > $i.md; done`,
+        `mkdir -p ~/kb/many/${given.deep} && cd ~/kb/many/${given.deep} && touch {1..6}.md`,
         'cone'
       );
       await window.sh('memory dream', 'cone');
-      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t', 90000);
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
       const listed = await window.dreams();
       const after = (
         await window.sh(
@@ -773,12 +777,14 @@ test("dreams: a dream that changes so many files with long names that their path
     {
       steps,
       prepare: folderSettings([], '/home/cone/kb'),
-      deep: Array(14).fill('x'.repeat(250)).join('/'),
+      deep: Array(14)
+        .fill(`"${"'".repeat(250)}"`)
+        .join('/'),
     }
   );
   assert.equal(seen.made, 0);
   assert.match(seen.listed, /^done\tcone\tkb \/home\/cone\/kb\t\S+\tFiled\.$/m);
-  assert.equal(seen.after, '100\n0\n');
+  assert.equal(seen.after, '6\n0\n');
 });
 
 test("dreams: without users: 'enforce' a cone with a knowledge base is told once why its knowledge-base dreams don't run, and its memory dream still runs", async (t) => {

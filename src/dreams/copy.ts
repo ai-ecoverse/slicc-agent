@@ -50,9 +50,6 @@ export function copyOf(bundle: Bundle, from: From): Copy {
   return { ...from, dir: `${at}/bundle`, base: `${at}/base`, ready: `${at}/ready` };
 }
 
-const asOwner = ({ owner }: Copy, script: string) =>
-  owner ? `sudo -u ${quote(owner)} -- bash -c ${quote(script)} || exit 1` : script;
-
 const lockOf = (copy: Copy) => `${parentOf(copy.dir)}.pid`;
 
 const waited = (copy: Copy) => [
@@ -85,7 +82,7 @@ function fillScript(copy: Copy): string {
   ];
   return [
     `chown -- ${quote(copy.owner)} ${base} && chmod 711 ${at}`,
-    asOwner(copy, script.join('\n')),
+    `sudo -u ${quote(copy.owner)} -- bash -c ${quote(script.join('\n'))}`,
     `chmod 700 ${at} && chown -hR -- root:root ${base}`,
   ].join('\n');
 }
@@ -326,7 +323,7 @@ export function keptNote(live: string, kept: readonly string[]): string | null {
   return `Kept as changed in ${live} during the dream: ${kept.slice(0, NAMED).join(', ')}${more}. The next dream files these turns again.`;
 }
 
-async function rooted(shell: Shell, script: string, failed: string, context: Context) {
+async function rooted(shell: Shell, script: string | string[], failed: string, context: Context) {
   const done = await run(shell, script, context, COPY_SECONDS);
   if (done.code !== 0) throw new Error(`${failed}: ${done.err.trim()}`);
   return done.out;
@@ -375,10 +372,10 @@ export async function writeBack(shell: Shell, copy: Copy, context: Context): Pro
   if (!touched.length) return first.kept;
   const now = await tree(shell, copy.live, context, touched);
   const plan = planOf(base, made, updated(live, touched, now));
-  for (const script of applyScripts(copy, plan)) {
-    const locked = ['set -e', `lock=${quote(lockOf(copy))}`, claimed, asOwner(copy, script)];
-    await rooted(shell, locked.join('\n'), failed, context);
-  }
+  const as = copy.owner ? `sudo -u ${quote(copy.owner)} -- ` : '';
+  const locked = `set -e; lock=${quote(lockOf(copy))}; ${claimed}; ${as}bash -c "$1" || exit`;
+  for (const script of applyScripts(copy, plan))
+    await rooted(shell, ['bash', '-c', locked, 'bash', script], failed, context);
   return plan.kept;
 }
 

@@ -45,7 +45,7 @@ export async function bundleOf(root: string): Promise<Bundle> {
 
 export async function run(
   shell: Shell,
-  script: string,
+  script: string | string[],
   context: Context,
   timeout = 120
 ): Promise<Ran> {
