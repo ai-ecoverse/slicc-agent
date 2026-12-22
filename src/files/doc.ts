@@ -1,4 +1,5 @@
-import { defineDoc } from '@earendil-works/pi-durable';
+import type { Context } from '@earendil-works/chord/context';
+import { defineDoc, type Harness } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
 import type { Present, Span } from './around.ts';
 
@@ -41,3 +42,8 @@ export const FileTrustDoc = defineDoc<FileTrust>({
   scope: 'session',
   initial: () => ({ since: null, spans: [], files: {}, wrote: {} }),
 });
+
+export const hadGuests = async (
+  harness: Pick<Harness, 'snapshot'>,
+  context: Context
+): Promise<boolean> => (await harness.snapshot(FileTrustDoc, context))?.guests !== undefined;
