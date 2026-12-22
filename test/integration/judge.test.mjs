@@ -836,6 +836,10 @@ for (const [what, ...texts] of [
     `Use UPLOAD_KEY=abcdef123\\\n${KEPT}`,
     `Use Authorization: ApiKey\n${KEPT}`,
   ],
+  [
+    'finds a value below a name that starts a later line of the request',
+    `Fix the upload.\nAWS_SECRET_ACCESS_KEY=\n${KEPT}`,
+  ],
 ])
   test(`the chat judge gives no verdict when redaction ${what}`, async (t) => {
     const page = await chrome.page(t);

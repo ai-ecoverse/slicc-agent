@@ -298,9 +298,28 @@ export const REDACTED = '[redacted]';
 
 const named = (match: string, name: string, sign: string) => `${name}${sign} ${REDACTED}`;
 
+const anyCase = (names: string) =>
+  names.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
+
+const GAP = String.raw`[^\S\n]*`;
+const token = (length: number) =>
+  String.raw`(?![A-Z0-9_]+=|\w+:\/\/)(?=\S*(?:\d|[a-z][A-Z]))[^\s"'=,;[\]]{${length},}(?<!:)=*(?:["'](?!\w)|(?=[,;]?${GAP}(?:\n|$)))`;
+const NEXT_VALUE = String.raw`${GAP}\n\s*["']?${token(6)}`;
+const REST = String.raw`[^\n]*(?<!\[redacted\])(?![^\n])`;
+const HEADER_BELOW = String.raw`[\w-]+${GAP}\n\s*(?:[\w-]+=[^\s,]+,${REST}|(?:[\w-]+=)?${token(16)})`;
+const HEADER_MORE = String.raw`${GAP}\n${GAP}${token(16)}|(?<=,${GAP})\n${GAP}[\w-]+=${REST}`;
+const PLAIN_WORD = String.raw`(?!\S*(?:[\d=]|[a-z][A-Z]))\S+[^\S\n]+`;
+const notSentence = (words: number) => String.raw`(?!${GAP}\n\s*(?:${PLAIN_WORD}){${words}}\S)`;
+
 const SECRETS: [RegExp, (match: string, ...groups: string[]) => string][] = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, () => REDACTED],
-  [/\b(authorization|proxy-authorization)\s*([:=])\s*("[^"\n]*"|'[^'\n]*'|[^\n]*)/gi, named],
+  [
+    new RegExp(
+      String.raw`\b(${anyCase('authorization|proxy-authorization')})\s*([:=])${notSentence(2)}\s*(?:${HEADER_BELOW}|"[^"\n]*"|'[^'\n]*'|\S[^\n]*)(?:${HEADER_MORE})*`,
+      'g'
+    ),
+    named,
+  ],
   [/\bbearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi, () => REDACTED],
   [/\b(?:sk|pk|rk)-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_-]{16,}/g, () => REDACTED],
   [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, () => REDACTED],
@@ -312,11 +331,14 @@ const SECRETS: [RegExp, (match: string, ...groups: string[]) => string][] = [
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, () => REDACTED],
   [/(https?:\/\/[^\s#)]*)#[^\s)]*\bkey\b[^\s)]*/gi, (_match, url) => `${url}#${REDACTED}`],
   [
-    /([?&][\w.-]*(?:sig|signature|token|key|secret|credential|password|auth|code)[\w.-]*=)[^&\s#)"']+/gi,
+    /([?&](?=[\w.-]*(?:sig|signature|token|key|secret|credential|password|auth|code))[\w.-]+=)[^&\s#)"']+/gi,
     (_match, name) => `${name}${REDACTED}`,
   ],
   [
-    /\b([A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIALS?|SESSION)[A-Z0-9_]*)=("[^"]*"|'[^']*'|[^\s"']+)/g,
+    new RegExp(
+      String.raw`\b(?=[A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIALS?|SESSION))([A-Z0-9_]+)=(?:"[^"]*"|'[^']*'|[^\s"']+|${NEXT_VALUE})`,
+      'g'
+    ),
     (_match, name) => `${name}=${REDACTED}`,
   ],
   [
@@ -324,7 +346,10 @@ const SECRETS: [RegExp, (match: string, ...groups: string[]) => string][] = [
     (_match, flag) => `${flag}${REDACTED}`,
   ],
   [
-    /\b((?:api|access|secret|private|client)[_-]?(?:key|token|secret)|token|password|passwd|secret)\s*([:=])\s*["']?[^\s"',;]{6,}["']?/gi,
+    new RegExp(
+      String.raw`\b(${anyCase('(?:api|access|secret|private|client)[_-]?(?:key|token|secret)|token|password|passwd|secret')})\s*([:=])${notSentence(1)}\s*["']?[^\s"',;]{6,}["']?`,
+      'g'
+    ),
     named,
   ],
 ];
