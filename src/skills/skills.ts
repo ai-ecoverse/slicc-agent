@@ -80,6 +80,8 @@ function validateDescription(description: unknown): string[] {
   return [];
 }
 
+const HIDE = 'disable-model-invocation';
+
 export function skillFromText(
   text: string,
   filePath: string,
@@ -87,12 +89,19 @@ export function skillFromText(
   sha = ''
 ): Loaded {
   const declared = basename(filePath) === 'SKILL.md';
-  const { fields, problems } = parseFrontmatter(text, [], ['disable-model-invocation']);
+  const { fields, problems, indented } = parseFrontmatter(text, [], [HIDE], [HIDE]);
+  const misplaced = indented?.[HIDE];
+  const hidden = misplaced !== undefined && misplaced !== 'false';
   const diagnostics: Diagnostic[] = [];
   const description = typeof fields.description === 'string' ? fields.description.trim() : '';
   if (!declared && !description) return { skills: [], diagnostics };
   for (const problem of problems.filter((item) => !item.includes('nested values')))
     diagnostics.push({ path: filePath, message: problem });
+  if (hidden)
+    diagnostics.push({
+      path: filePath,
+      message: `"${HIDE}" is indented under another line, so the skill isn't offered to the model; start the line at the left edge`,
+    });
   for (const message of validateDescription(description))
     diagnostics.push({ path: filePath, message });
   const baseDir = dirname(filePath);
@@ -105,7 +114,7 @@ export function skillFromText(
     filePath,
     baseDir,
     source,
-    disableModelInvocation: fields['disable-model-invocation'] === true,
+    disableModelInvocation: hidden || fields[HIDE] === true,
     sha,
   };
   return { skills: [skill], diagnostics };

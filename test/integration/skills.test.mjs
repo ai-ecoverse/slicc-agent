@@ -217,6 +217,81 @@ test('boot salvages a skill with a stray line and preserves another full descrip
   assert.match(JSON.stringify(seen.warnings[0]), /at line 4/);
 });
 
+test("a skill whose disable-model-invocation is indented isn't offered to the model, a message says why, and /skill:name still inserts it", async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'a skill with an indented setting',
+    async (skills) => {
+      await import('/dist-test/page.js');
+      const { bootKernel } = await import('/kernel.js');
+      const kernel = await bootKernel();
+      const { attachKernel } = await import(
+        '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
+      );
+      const terminal = await attachKernel(await kernel.connect());
+      for (const [name, text] of Object.entries(skills)) {
+        await terminal.fs.mkdir(`/home/.pi/agent/skills/${name}`, { recursive: true });
+        await terminal.fs.writeFile(`/home/.pi/agent/skills/${name}/SKILL.md`, text);
+      }
+      let worker;
+      const owner = await startTracked({
+        worker: () => {
+          worker = new Worker(
+            '/dist-test/main-worker.js?answer=Noted.&answer=Done.&answer=Done.&answer=Done.',
+            { type: 'module' }
+          );
+          return worker;
+        },
+        kernel: { connect: () => kernel.connect() },
+      });
+      const connection = await owner.connect();
+      const agent = createAgentModel(connection, { storage: localStorage }).agent;
+      await agent.ready();
+      await when(
+        [connection.commands],
+        () => connection.commands.value.some(({ name }) => name === 'skill:release'),
+        'the skill'
+      );
+      await agent.send(agent.active(), '/skill:release now');
+      const requests = () =>
+        new Promise((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ requests: channel.port2 }, [channel.port2]);
+        });
+      const sent = await when(
+        [every(100)],
+        async () => {
+          const all = (await requests()).join('\n');
+          return all.includes('Only when asked.') && all;
+        },
+        'the inserted skill'
+      );
+      const licks = agent
+        .messages()
+        .filter((message) => message.role === 'lick' && message.severity === 'warn');
+      const commands = connection.commands.value;
+      await owner.release();
+      return { sent, licks: JSON.stringify(licks), commands };
+    },
+    {
+      release:
+        '---\nname: release\ndescription: Releases it: the package\n  disable-model-invocation: true\n---\nOnly when asked.',
+      notes: '---\nname: notes\ndescription: Writes notes\n---\nWrite.',
+    }
+  );
+  assert.equal(
+    seen.commands.find(({ name }) => name === 'skill:release')?.description,
+    'Releases it: the package'
+  );
+  assert.match(seen.sent, /<skill name=\\"notes\\"/);
+  assert.doesNotMatch(seen.sent, /<skill name=\\"release\\" location=\\"[^>]*>Releases it/);
+  assert.match(seen.licks, /disable-model-invocation.{1,4} is indented under another line/);
+  assert.doesNotMatch(seen.licks, /notes/);
+});
+
 const yaml = (reason) => `its frontmatter can't be read: ${reason}`;
 const LIST = "its list of tools can't be read";
 const other = (key) =>
