@@ -359,6 +359,10 @@ const FOLDER_FILES = [
   'echo private > ~/private.md && chmod 600 ~/private.md',
 ].join(' && ');
 
+const LONG = Array(14)
+  .fill(`"${"'".repeat(250)}"`)
+  .join('/');
+
 const folderSettings = (commands, bundle = '/mnt/kb/wiki') =>
   [
     'mkdir -p /etc/slicc/agent /mnt/kb',
@@ -388,6 +392,7 @@ const folders = () => {
     window.folder = {
       requestDirectory: async () => picked,
       onMountPending: (medium) => window.pending.push(medium),
+      ...(given.host ? { hostfs: (await import('/hostfs-memory.js')).memoryFolder() } : {}),
     };
     await window.boot(given.steps, 'enforce', given.prepare, given.extra);
     await when(
@@ -398,10 +403,10 @@ const folders = () => {
     await window.kernel.users.add({ name: 'other' });
     const [uid, gid] = (await window.sh('id -u cone; id -g cone')).stdout.trim().split('\n');
     await window.kernel.mount({
-      type: 'fsa',
-      source: 'none',
+      type: given.host ? 'hostfs' : 'fsa',
+      source: given.host ? 'device/kb' : 'none',
       target: '/mnt/kb',
-      options: { uid, gid, umask: given.umask ?? '077' },
+      options: { uid, gid, ...(given.host ? {} : { umask: given.umask ?? '077' }) },
     });
   };
 };
@@ -569,6 +574,107 @@ test('dreams: a file in a mounted folder saved after the write-back first read i
   assert.equal(
     seen.after,
     'edited.md fine.md gone.md group new.md\nlate\ndreamt\nlate\nlate\nlate\n'
+  );
+});
+
+test('dreams: a folder a linked machine shares gets what the dream added, edited, removed and replaced in its subfolders', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(folders);
+  await page.goto('/');
+  const steps = [
+    tool('bash', {
+      command:
+        'echo more >> sub/old.md; echo new > sub/new.md; mkdir -p sub/a/b; echo deep > sub/a/b/deep.md; rm sub/gone.md; mv sub/Case.md sub/case.md; rm -r sub/dir; echo flat > sub/dir',
+    }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the shared folder',
+    async (given) => {
+      await window.bootFolder(given);
+      await window.sh(
+        'mkdir -p /mnt/kb/wiki/sub/dir && cd /mnt/kb/wiki/sub && for name in old gone Case dir/x; do echo $name > $name.md; done',
+        'cone'
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
+      const listed = await window.dreams();
+      const after = (
+        await window.sh(
+          'shopt -s globstar; cd /mnt/kb/wiki && echo ** && cat sub/*.md sub/a/b/deep.md sub/dir'
+        )
+      ).stdout;
+      await window.owner.release();
+      return { listed, after };
+    },
+    { steps, prepare: folderSettings([]), host: true }
+  );
+  assert.match(seen.listed, /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\.$/m);
+  assert.equal(
+    seen.after,
+    'sub sub/a sub/a/b sub/a/b/deep.md sub/case.md sub/dir sub/new.md sub/old.md\nCase\nnew\nold\nmore\ndeep\nflat\n'
+  );
+});
+
+const SWAPPED = [
+  '#!/bin/bash',
+  'PATH=/usr/bin cp "$@"',
+  'status=$?',
+  'case "$*" in *"-t /mnt/kb/wiki/more/"*)',
+  '  echo $PPID >> /tmp/parts',
+  '  [ -L /mnt/kb/wiki/zone ] || { rm -r /mnt/kb/wiki/zone && ln -s /home/cone/outside /mnt/kb/wiki/zone; } ;;',
+  'esac',
+  'exit $status',
+].join('\n');
+
+test('dreams: a folder in a mounted host folder that becomes a link to one outside between two parts of the write-back is not followed, and the dream fails', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(folders);
+  await page.goto('/');
+  const steps = [
+    tool('bash', { command: 'cp -r many more; echo new > zone/new.md; rm zone/old.md' }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the swapped folder',
+    async (given) => {
+      await window.bootFolder(given);
+      const made = await window.sh(
+        `mkdir ~/outside && echo theirs > ~/outside/old.md && mkdir -p /mnt/kb/wiki/zone /mnt/kb/wiki/many/${given.deep} && cd /mnt/kb/wiki && echo old > zone/old.md && cd many/${given.deep} && touch {1..8}.md`,
+        'cone'
+      );
+      await window.sh(
+        `mkdir -p /usr/local/bin && printf '%s' '${given.swapped}' > /usr/local/bin/cp && chmod 755 /usr/local/bin/cp`
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
+      const listed = await window.dreams();
+      const out = async (command) => (await window.sh(command)).stdout;
+      const outside = await out('cd /home/cone/outside && echo * && cat old.md');
+      const link = await out('readlink /mnt/kb/wiki/zone');
+      const parts = (await out('cat /tmp/parts')).trim().split('\n');
+      await window.owner.release();
+      return { made: made.status + made.stderr, listed, outside, link, parts: new Set(parts).size };
+    },
+    {
+      steps,
+      prepare: folderSettings([]),
+      deep: LONG,
+      swapped: SWAPPED,
+      host: true,
+    }
+  );
+  assert.equal(seen.made, '0');
+  assert.equal(seen.link, '/home/cone/outside\n');
+  assert.ok(seen.parts > 1);
+  assert.equal(seen.outside, 'old.md\ntheirs\n');
+  assert.match(
+    seen.listed,
+    /^failed\tcone\tkb \/mnt\/kb\/wiki\t\S+\twriting the dream's changes to \/mnt\/kb\/wiki stopped halfway, so some may already be there: \/home\/cone\/outside is outside \/mnt\/kb\/wiki\. The next dream files these turns again\.$/m
   );
 });
 
@@ -800,9 +906,7 @@ test("dreams: a dream that changes files whose quoted paths don't fit in one com
     {
       steps,
       prepare: folderSettings([], '/home/cone/kb'),
-      deep: Array(14)
-        .fill(`"${"'".repeat(250)}"`)
-        .join('/'),
+      deep: LONG,
     }
   );
   assert.equal(seen.made, 0);

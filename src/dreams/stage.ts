@@ -109,8 +109,7 @@ export async function stageBundle(
   const env = await kernel.user(bundle, reached.groups);
   let copy: Copy | undefined;
   if (outside || reached.groups.length) {
-    const at = { live: reached.root, source: outside?.source ?? '' };
-    const from = outside ? at : { ...at, owner: reached.owner };
+    const from = { live: reached.root, source: outside?.source ?? '', owner: reached.owner };
     copy = await makeCopy(kernel.root, bundle, from, context).catch(async (error: Error) => {
       await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
       throw error;
