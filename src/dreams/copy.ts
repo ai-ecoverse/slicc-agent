@@ -7,9 +7,11 @@ export const MOUNTED = new Set(['fsa', 'hostfs']);
 export const NAMED = 5;
 export const COPY_SECONDS = 900;
 
-export type From = { live: string; source: string; owner?: string };
+export type From = { live: string; source: string; owner: string };
 
-export type Copy = From & { dir: string; base: string; ready: string };
+type Places = { dir: string; base: string; ready: string };
+
+export type Copy = Omit<From, 'owner'> & { owner?: string } & Places;
 
 export type Tree = { files: Map<string, string>; dirs: Set<string>; others: Set<string> };
 
@@ -45,7 +47,7 @@ export async function mounted(shell: Shell, root: string, context: Context): Pro
 
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/'));
 
-export function copyOf(bundle: Bundle, from: From): Copy {
+export function copyOf(bundle: Bundle, from: From): From & Places {
   const at = `${COPIES}/${bundle.key}`;
   return { ...from, dir: `${at}/bundle`, base: `${at}/base`, ready: `${at}/ready` };
 }
@@ -68,10 +70,8 @@ const claimed = 'echo $$ > "$lock"';
 const dropped = (copy: Copy) =>
   `rm -f -- ${quote(copy.ready)} && rm -rf -- ${quote(parentOf(copy.dir))}`;
 
-function fillScript(copy: Copy): string {
+function fillScript(copy: From & Places): string {
   const [live, base, at] = [copy.live, copy.base, parentOf(copy.base)].map(quote);
-  if (!copy.owner)
-    return `for path in ${live}/*; do [ "\${path##*/}" = .git ] || cp -R -- "$path" ${base}/; done`;
   const script = [
     ...WALK,
     'umask 077',
@@ -87,7 +87,7 @@ function fillScript(copy: Copy): string {
   ].join('\n');
 }
 
-export function copyScript(bundle: Bundle, copy: Copy): string {
+export function copyScript(bundle: Bundle, copy: From & Places): string {
   const [dir, base, at] = [copy.dir, copy.base, parentOf(copy.dir)].map(quote);
   return [
     'set -e',
@@ -100,7 +100,7 @@ export function copyScript(bundle: Bundle, copy: Copy): string {
     `mkdir -- ${at} ${dir} ${base}`,
     fillScript(copy),
     `cp -R -- ${base}/. ${dir}/`,
-    `chmod -R ${copy.owner ? '' : 'u+rwX,'}g+rX,g-w,o-rwx -- ${dir}`,
+    `chmod -R g+rX,g-w,o-rwx -- ${dir}`,
     `chown -hR -- ${quote(`${bundle.user}:${bundle.user}`)} ${dir}`,
     `: > ${quote(copy.ready)}`,
     `chgrp -- ${quote(bundle.user)} ${at}`,
@@ -128,19 +128,6 @@ const WALK = [
   'shopt -s dotglob globstar nullglob',
   'skip() { case "$1" in .git|.git/*) return 0 ;; *) return 1 ;; esac; }',
 ];
-
-export function readableScript(root: string): string {
-  return [
-    ...WALK,
-    `cd -- ${quote(root)}`,
-    '[ -r . ]',
-    'for path in **/*; do',
-    '  if skip "$path" || [ -L "$path" ]; then continue; fi',
-    '  [ -r "$path" ] || exit 1',
-    '  if [ -d "$path" ]; then [ -x "$path" ] || exit 1; fi',
-    'done',
-  ].join('\n');
-}
 
 export function treeScript(root: string, paths = '**/*'): string {
   return [
@@ -285,18 +272,18 @@ export function applyScripts(copy: Copy, plan: Plan): string[] {
   const { swap } = plan;
   const touched = touchedBy(plan);
   const writes = (paths: readonly string[]) => [
-    ...batched(parents(paths), (some) => `mkdir -p -- ${some}`),
+    ...batched(parents(paths), (some) => `made ${some}`),
     ...parents(paths).flatMap((parent) =>
       batched(
         paths
           .filter((path) => parentOf(inside(path)) === parent)
           .map((path) => `${copy.dir}/${path}`),
-        (some) => `cp -P${copy.owner ? 'f' : ''} -t ${quote(parent)} -- ${some}`
+        (some) => `put ${quote(parent)} ${some}`
       )
     ),
   ];
   const removes = (paths: readonly string[]) =>
-    batched(paths.map(inside), (some) => `rm -f -- ${some}`);
+    batched(paths.map(inside), (some) => `gone ${some}`);
   const start = [
     'set -e',
     'umask 022',
@@ -304,6 +291,11 @@ export function applyScripts(copy: Copy, plan: Plan): string[] {
     `[ "$root" = ${quote(copy.live)} ] || { echo "it leads to $root now" >&2; exit 1; }`,
     'safe() { local seen=0; while IFS= read -r -d "" at; do seen=$((seen + 1)); case "$at/" in "$root"/*) ;; *) echo "$at is outside $root" >&2; return 1 ;; esac; done < <(realpath -mz -- "$@"); [ "$seen" = $# ]; }',
     'plain() { for at in "$@"; do [ ! -L "$at" ] || { echo "$at is a link" >&2; return 1; }; done; }',
+    'made() { safe "$@"; mkdir -p -- "$@"; }',
+    'checked() { safe "${@%/*}"; plain "$@"; }',
+    'gone() { checked "$@"; echo begun; rm -f -- "$@"; }',
+    'cleared() { checked "$@"; echo begun; rmdir -- "$@"; }',
+    `put() { local to=$1 from; shift; safe "$to"; for from in "$@"; do plain "$to/\${from##*/}"; done; echo begun; cp -Pf -t "$to" -- "$@"; }`,
   ].join('\n');
   const steps = [
     ...batched(parents(touched), (some) => `safe ${some}`),
@@ -311,7 +303,7 @@ export function applyScripts(copy: Copy, plan: Plan): string[] {
     ...writes(plan.write),
     ...removes(plan.remove),
     ...removes(swap.remove),
-    ...batched(swap.dirs.map(inside), (some) => `rmdir -- ${some}`),
+    ...batched(swap.dirs.map(inside), (some) => `cleared ${some}`),
     ...writes(swap.write),
   ];
   return packed(steps, '\n').map((some) => `${start}\n${some}`);
@@ -323,7 +315,7 @@ export function keptNote(live: string, kept: readonly string[]): string | null {
   return `Kept as changed in ${live} during the dream: ${kept.slice(0, NAMED).join(', ')}${more}. The next dream files these turns again.`;
 }
 
-async function rooted(shell: Shell, script: string | string[], failed: string, context: Context) {
+async function rooted(shell: Shell, script: string, failed: string, context: Context) {
   const done = await run(shell, script, context, COPY_SECONDS);
   if (done.code !== 0) throw new Error(`${failed}: ${done.err.trim()}`);
   return done.out;
@@ -341,10 +333,6 @@ async function tree(
   return treeOf(read.join(''));
 }
 
-export async function readable(shell: Shell, root: string, context: Context): Promise<boolean> {
-  return (await run(shell, readableScript(root), context)).code === 0;
-}
-
 export async function makeCopy(
   shell: Shell,
   bundle: Bundle,
@@ -356,13 +344,16 @@ export async function makeCopy(
   return copy;
 }
 
+const halfway = ({ live }: Copy, why: string) =>
+  `writing the dream's changes to ${live} stopped halfway, so some may already be there: ${why.trim()}. The next dream files these turns again.`;
+
 export async function writeBack(shell: Shell, copy: Copy, context: Context): Promise<string[]> {
   const failed = `the dream's changes weren't written to ${copy.live}`;
   await rooted(shell, sealScript(copy), `${copy.live} may lack the dream's changes`, context);
   const mount = await mounted(shell, copy.live, context);
-  if (copy.owner ? mount : !mount || mount.empty || mount.source !== copy.source)
+  if (copy.source ? !mount || mount.empty || mount.source !== copy.source : mount)
     throw new Error(
-      `${failed}: ${copy.owner ? 'another folder is mounted over it' : "the folder isn't open"}`
+      `${failed}: ${copy.source ? "the folder isn't open" : 'another folder is mounted over it'}`
     );
   const base = await tree(shell, copy.base, context);
   const made = await tree(shell, copy.dir, context);
@@ -374,8 +365,13 @@ export async function writeBack(shell: Shell, copy: Copy, context: Context): Pro
   const plan = planOf(base, made, updated(live, touched, now));
   const as = copy.owner ? `sudo -u ${quote(copy.owner)} -- ` : '';
   const locked = `set -e; lock=${quote(lockOf(copy))}; ${claimed}; ${as}bash -c "$1" || exit`;
-  for (const script of applyScripts(copy, plan))
-    await rooted(shell, ['bash', '-c', locked, 'bash', script], failed, context);
+  let begun = false;
+  for (const script of applyScripts(copy, plan)) {
+    const done = await run(shell, ['bash', '-c', locked, 'bash', script], context, COPY_SECONDS);
+    begun ||= done.out !== '';
+    if (done.code !== 0)
+      throw new Error(begun ? halfway(copy, done.err) : `${failed}: ${done.err.trim()}`);
+  }
   return plan.kept;
 }
 

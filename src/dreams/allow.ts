@@ -13,8 +13,6 @@ export type Allow = { tools: string[]; commands: string[] };
 
 export type Place = { root: string; home: string };
 
-export type Judged = { as: 'cone' | 'dream'; names: string[] } | { refused: string };
-
 export const DREAM_TOOLS = ['read', 'write', 'edit', 'bash'];
 
 export const READS = [
@@ -125,7 +123,7 @@ const FIND_ACTIONS = new Set([
 const DENIED: Record<string, (arg: string) => boolean> = {
   find: (arg) => FIND_ACTIONS.has(arg),
   rg: (arg) =>
-    arg === '--pre' || arg.startsWith('--pre=') || arg === '--search-zip' || /^-[^-]*z/.test(arg),
+    /^--(pre|hostname-bin)(=|$)/.test(arg) || arg === '--search-zip' || /^-[^-]*z/.test(arg),
   wiki: (arg) => arg === '--root' || arg.startsWith('--root='),
 };
 
@@ -266,19 +264,14 @@ function shape(word: Word): Shape {
   return { value: word.value, pattern, tilde };
 }
 
-type Found = { kind: 'read' | 'write' | 'added'; entry: string };
-
-function matched(named: readonly string[], allow: Allow): Found | null {
+function matched(named: readonly string[], allow: Allow): string | null {
   let best: string[] | null = null;
   for (const entry of allow.commands) {
     const wanted = words(entry);
     if (wanted.length > named.length || (best && best.length >= wanted.length)) continue;
     if (wanted.every((word, at) => named[at] === word)) best = wanted;
   }
-  if (!best) return null;
-  const entry = best.join(' ');
-  const kind = READS.includes(entry) ? 'read' : WRITES.includes(entry) ? 'write' : 'added';
-  return { kind, entry };
+  return best?.join(' ') ?? null;
 }
 
 function outside(shaped: Shape, place: Place): boolean {
@@ -308,64 +301,40 @@ function writeArgs(name: string, args: readonly Shape[], place: Place): string |
   return null;
 }
 
-type Checked = { refused: string } | { dream: boolean; name: string };
-
-function redirects(list: readonly Redirection[], place: Place): { refused: string } | boolean {
-  let dream = false;
+function redirects(list: readonly Redirection[], place: Place): string | null {
   for (const redirect of list) {
     if (redirect.descriptor?.type === 'FileDescriptorVariable')
-      return { refused: 'a redirect to a descriptor variable is refused in a dream' };
+      return 'a redirect to a descriptor variable is refused in a dream';
     if (redirect.type !== 'Redirect' || !redirect.target) continue;
     const target = shape(redirect.target);
     if (DUPLICATES.has(redirect.operator) && /^(\d+|-)$/.test(target.value)) continue;
     const path = resolved(target.value, place.root, place.home);
     if (path !== NULL && within(path, '/dev'))
-      return { refused: `a redirect to ${target.value} is refused in a dream` };
+      return `a redirect to ${target.value} is refused in a dream`;
     const output = OUTPUTS.has(redirect.operator) || DUPLICATES.has(redirect.operator);
-    if (!output) dream ||= sourced([target], place);
-    if (!output || path === NULL) continue;
-    if (outside(target, place))
-      return {
-        refused: `a redirect writes only inside ${place.root} in a dream, not ${target.value}`,
-      };
-    dream = true;
+    if (output && path !== NULL && outside(target, place))
+      return `a redirect writes only inside ${place.root} in a dream, not ${target.value}`;
   }
-  return dream;
+  return null;
 }
 
-function sourced(shaped: readonly Shape[], place: Place): boolean {
-  return shaped.some(
-    (arg) =>
-      arg.value === '~' ||
-      arg.value.startsWith('~/') ||
-      within(resolved(arg.value, place.root, place.home), place.home)
-  );
-}
-
-function command(node: Command, allow: Allow, place: Place): Checked {
-  if (!node.name) return { refused: 'a redirect without a command is refused in a dream' };
+function command(node: Command, allow: Allow, place: Place): string | null {
+  if (!node.name) return 'a redirect without a command is refused in a dream';
   const name = shape(node.name);
-  if (name.pattern || name.tilde)
-    return { refused: 'a command name must be written out in a dream' };
-  if (NEVER.has(name.value)) return { refused: `${name.value} never runs in a dream` };
+  if (name.pattern || name.tilde) return 'a command name must be written out in a dream';
+  if (NEVER.has(name.value)) return `${name.value} never runs in a dream`;
   const args = node.args.map((arg) => shape(arg as Word));
   const named = [name.value, ...args.map((arg) => arg.value)];
   const denied = DENIED[name.value];
   const bad = denied ? args.find((arg) => denied(arg.value)) : undefined;
-  if (bad) return { refused: `${name.value} ${bad.value} is refused in a dream` };
+  if (bad) return `${name.value} ${bad.value} is refused in a dream`;
   const found = matched(named, allow);
   if (!found)
-    return {
-      refused: `${named.slice(0, name.value === 'wiki' ? 3 : 1).join(' ')} isn't allowed in a dream`,
-    };
+    return `${named.slice(0, name.value === 'wiki' ? 3 : 1).join(' ')} isn't allowed in a dream`;
   if (NO_PATTERNS.has(name.value) && args.some((arg) => arg.pattern))
-    return { refused: `${name.value} takes no patterns in a dream` };
-  const wrote = found.kind === 'write' ? writeArgs(name.value, args, place) : null;
-  if (wrote) return { refused: wrote };
-  const redirected = redirects(node.redirects, place);
-  if (typeof redirected === 'object') return redirected;
-  const dream = found.kind !== 'read' || redirected || sourced(args, place);
-  return { dream, name: name.value };
+    return `${name.value} takes no patterns in a dream`;
+  const wrote = WRITES.includes(found) ? writeArgs(name.value, args, place) : null;
+  return wrote ?? redirects(node.redirects, place);
 }
 
 function commands(node: SyntaxNode, found: Command[]): void {
@@ -375,23 +344,18 @@ function commands(node: SyntaxNode, found: Command[]): void {
   });
 }
 
-export function judge(source: string, allow: Allow, place: Place): Judged {
+export function refusedIn(source: string, allow: Allow, place: Place): string | null {
   const script = parse(source);
-  if (script.errors?.length)
-    return { refused: `bash can't parse this: ${script.errors[0]?.message}` };
+  if (script.errors?.length) return `bash can't parse this: ${script.errors[0]?.message}`;
   const problem = scan(script);
-  if (problem) return { refused: problem };
+  if (problem) return problem;
   const found: Command[] = [];
   commands(script, found);
-  let dream = false;
-  const names = new Set<string>();
   for (const node of found) {
-    const checked = command(node, allow, place);
-    if ('refused' in checked) return checked;
-    dream ||= checked.dream;
-    names.add(checked.name);
+    const refused = command(node, allow, place);
+    if (refused) return refused;
   }
-  return { as: dream ? 'dream' : 'cone', names: [...names] };
+  return null;
 }
 
 export function allowedText(allow: Allow): string {

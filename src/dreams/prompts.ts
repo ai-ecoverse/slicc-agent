@@ -28,7 +28,6 @@ export type DreamInput = Job & {
   from?: number;
   bundle?: Bundle;
   real?: string;
-  reads?: boolean;
   copy?: Copy;
 };
 
@@ -94,7 +93,7 @@ export function kbPrompt(input: DreamInput): string {
       search: '`wiki okf search --text <words>`',
       backlinks: '`wiki okf backlinks <id>`',
       orphans: '`wiki okf graph`',
-      write: `Read what you need with the read tool or bash, as far as cone ${input.name} can read. Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(input.allow ?? allowOf(undefined))}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.${extra ? ` ${extra}` : ''}`,
+      write: `Bash runs as this dream's own user, so ls, rg, find and the like reach only ${root} and the source files. Read any other file that cone ${input.name} can read with the read tool, by its path; it opens regular files only. Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(input.allow ?? allowOf(undefined))}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.${extra ? ` ${extra}` : ''}`,
       log: 'Log each change with `wiki log <Creation|Update|Deprecation> "<what changed, with links>"`.',
       index:
         'Never run `okf index` or `wiki okf index`: its index.md files may be written by hand.',

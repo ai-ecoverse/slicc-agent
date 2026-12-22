@@ -1,0 +1,114 @@
+import { serveHostfsPort } from '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js';
+
+const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code });
+const namesOf = (path) => path.split('/').filter(Boolean);
+const MODES = { directory: 0o40755, file: 0o100644, symlink: 0o120777 };
+
+export function memoryFolder() {
+  let made = 0;
+  const node = (kind, more = {}) => ({ kind, ino: ++made, mtime: Date.now(), ...more });
+  const root = node('directory', { entries: new Map() });
+  const handles = new Map();
+  const at = (names, path) => {
+    let found = root;
+    for (const name of names) {
+      if (found.kind !== 'directory') throw fail('ENOTDIR', path);
+      found = found.entries.get(name);
+      if (!found) throw fail('ENOENT', path);
+    }
+    return found;
+  };
+  const find = (path) => at(namesOf(path), path);
+  const spot = (path) => {
+    const names = namesOf(path);
+    const name = names.pop();
+    return { name, entries: at(names, path).entries };
+  };
+  const add = (path, entry) => {
+    const { name, entries } = spot(path);
+    if (entries.has(name)) throw fail('EEXIST', path);
+    entries.set(name, entry);
+    return entry;
+  };
+  const attrOf = ({ kind, ino, mtime, mode, bytes, target }) => ({
+    kind,
+    ino,
+    mtime,
+    mode: mode ?? MODES[kind],
+    size: bytes?.length ?? target?.length ?? 0,
+    ...(kind === 'directory' ? { directoryKey: `d${ino}` } : {}),
+  });
+  const ops = {
+    stat: ({ path }) => attrOf(find(path)),
+    list: ({ path }) => ({
+      entries: [...find(path).entries].map(([name, entry]) => ({ name, attr: attrOf(entry) })),
+    }),
+    mkdir: ({ path, parent }) => {
+      if (parent !== undefined && `d${at(namesOf(path).slice(0, -1), path).ino}` !== parent)
+        throw fail('ESTALE', path);
+      add(path, node('directory', { entries: new Map() }));
+    },
+    symlink: ({ target, path }) => void add(path, node('symlink', { target })),
+    readlink({ path }) {
+      const { kind, target } = find(path);
+      if (kind !== 'symlink') throw fail('EINVAL', path);
+      return { target };
+    },
+    unlink({ path }) {
+      const { name, entries } = spot(path);
+      if (!entries.delete(name)) throw fail('ENOENT', path);
+    },
+    rmdir({ path }) {
+      if (find(path).entries.size) throw fail('ENOTEMPTY', path);
+      ops.unlink({ path });
+    },
+    rename({ from, to }) {
+      const moved = find(from);
+      ops.unlink({ path: from });
+      const { name, entries } = spot(to);
+      entries.set(name, moved);
+    },
+    setattr({ path, mode, mtime }) {
+      Object.assign(find(path), mode === undefined ? {} : { mode }, mtime ? { mtime } : {});
+    },
+    open({ path, write, create, truncate, exclusive }) {
+      const { name, entries } = spot(path);
+      const known = entries.get(name);
+      if (known && exclusive) throw fail('EEXIST', path);
+      if (!known && !create) throw fail('ENOENT', path);
+      const file = known ?? add(path, node('file', { bytes: new Uint8Array() }));
+      if (file.kind !== 'file') throw fail('EISDIR', path);
+      if (write && truncate) file.bytes = new Uint8Array();
+      handles.set(++made, file);
+      return { fh: made, attr: attrOf(file), created: !known };
+    },
+    release: ({ fh }) => void handles.delete(fh),
+    statfs: () => ({ bsize: 4096, blocks: 1 << 20, bfree: 1 << 20 }),
+  };
+  return async () => {
+    const { port1, port2 } = new MessageChannel();
+    serveHostfsPort(port2, {
+      capabilities: { checkedMkdir: true },
+      token: 'memory',
+      maxIo: 1 << 20,
+      async call(op, body = {}) {
+        if (!ops[op]) throw fail('ENOSYS', op);
+        return ops[op](body) ?? {};
+      },
+      read: async (fh, offset, size) => handles.get(fh).bytes.slice(offset, offset + size),
+      async write(fh, offset, bytes) {
+        const file = handles.get(fh);
+        const all = new Uint8Array(Math.max(file.bytes.length, offset + bytes.length));
+        all.set(file.bytes);
+        all.set(bytes, offset);
+        Object.assign(file, { bytes: all, mtime: Date.now() });
+      },
+      watch: (signal, _onEvent, onOpen) =>
+        new Promise((resolve) => {
+          signal.addEventListener('abort', resolve, { once: true });
+          onOpen();
+        }),
+    });
+    return { port: port1, token: 'memory', capabilities: { checkedMkdir: true } };
+  };
+}

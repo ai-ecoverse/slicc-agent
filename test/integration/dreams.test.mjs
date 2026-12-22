@@ -47,6 +47,7 @@ const helpers = () => {
       ...steps.map((step) => ['step', JSON.stringify(step)]),
       ...extra,
     ]);
+    window.connected = [];
     window.owner = await startTracked({
       worker: () => {
         window.worker = new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' });
@@ -54,8 +55,10 @@ const helpers = () => {
       },
       kernel: users
         ? {
-            connect: (options) =>
-              kernel.connect(options?.user ? { user: options.user } : undefined),
+            connect: ({ user, agentId } = {}) => {
+              window.connected.push([user, agentId]);
+              return kernel.connect(user ? { user, tag: agentId } : undefined);
+            },
             users: kernel.users,
             groups: kernel.groups,
           }
@@ -73,18 +76,48 @@ const helpers = () => {
       window.worker.postMessage({ requests: channel.port2 }, [channel.port2]);
     });
   window.dreams = async () => (await window.sh('memory dreams')).stdout;
-  window.dreamt = (pattern) => {
-    const until = Date.now() + 30000;
+  const STATE = [
+    'memory dreams',
+    'shopt -s globstar nullglob',
+    'cd /var/lib/slicc/agent/dreams 2>/dev/null || exit 0',
+    'set -- **',
+    'echo "$# paths"',
+    'stat -c "%n %U %a" -- */* 2>/dev/null',
+    'for lock in *.pid; do read -r pid < "$lock" && echo "$lock $pid"; done',
+  ].join('\n');
+  const moving = (what, reached, idle = false) => {
+    let seen;
     return when(
       [every(200)],
       async () => {
-        const shown = await window.dreams();
-        if (new RegExp(pattern, 'm').test(shown)) return true;
-        if (Date.now() > until) throw new Error(`no ${pattern} in memory dreams:\n${shown}`);
+        const state = (await window.sh(STATE)).stdout;
+        if (await reached(state)) return true;
+        if (!idle && !/^(running|queued)\t/m.test(state)) throw new Error(`no ${what}:\n${state}`);
+        if (state !== seen) stage(`${what}\n${state}`);
+        seen = state;
         return false;
       },
-      pattern
+      what
     );
+  };
+  window.dreamt = (pattern, { idle } = {}) =>
+    moving(pattern, (state) => new RegExp(pattern, 'm').test(state), idle);
+  window.atWork = (command, shown, what) =>
+    moving(what, async () => (await window.sh(command)).stdout === shown);
+  window.closeGate = (name) => window.sh(`mkfifo -m 666 /tmp/${name}`);
+  window.openGate = (name) =>
+    window.sh(`exec 3<>/tmp/${name}; rm /tmp/${name}; : > /tmp/${name}; exec 3>&-`);
+  window.dreamResults = async () => {
+    const rounds = [];
+    for (const { messages } of await window.requests()) {
+      if (!JSON.stringify(messages).includes('you were asked to dream')) continue;
+      const results = messages
+        .filter((message) => message.role === 'toolResult')
+        .map((message) => message.content.map((part) => part.text ?? '').join(''));
+      if (!results.length) rounds.push([]);
+      rounds[rounds.length - 1] = results;
+    }
+    return rounds;
   };
   window.licks = () =>
     window.agent
@@ -272,11 +305,11 @@ test('dreams: a quiet cone files into its knowledge base as a kernel user of its
         "mkdir -p /home/cone/kb && printf -- '---\\ntype: Note\\n---\\nOld.\\n' > /home/cone/kb/old.md",
         'cone'
       );
-      await window.dreamt('^skipped\tcone\tkb /home/cone/kb\t');
+      await window.dreamt('^skipped\tcone\tkb /home/cone/kb\t', { idle: true });
       const empty = await window.dreams();
       await window.sh(given.memory);
       const answer = await window.connection.prompt('I like teal.');
-      await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+      await window.dreamt('^done\tcone\tkb /home/cone/kb\t', { idle: true });
       const listed = await window.dreams();
       const out = async (command) => (await window.sh(command)).stdout;
       const files = {};
@@ -335,7 +368,7 @@ const FOLDER_DREAM = [
   'mv Case.md case.md',
   'mkdir -p sub/deep',
   'echo new > sub/deep/new.md',
-  'sleep 10',
+  'cat /tmp/looked',
 ].join('; ');
 
 const FOLDER_FILES = [
@@ -348,6 +381,10 @@ const FOLDER_FILES = [
   'echo private > ~/private.md && chmod 600 ~/private.md',
 ].join(' && ');
 
+const LONG = Array(14)
+  .fill(`"${"'".repeat(250)}"`)
+  .join('/');
+
 const folderSettings = (commands, bundle = '/mnt/kb/wiki') =>
   [
     'mkdir -p /etc/slicc/agent /mnt/kb',
@@ -358,17 +395,6 @@ const folderSettings = (commands, bundle = '/mnt/kb/wiki') =>
   ].join(' && ');
 
 const folders = () => {
-  window.atWork = (command, shown, step, what) =>
-    when(
-      [every(step)],
-      async () => {
-        if ((await window.sh(command)).stdout === shown) return true;
-        const listed = await window.dreams();
-        if (!/^(running|queued)\t/m.test(listed)) throw new Error(`no ${what}:\n${listed}`);
-        return false;
-      },
-      what
-    );
   window.bootFolder = async (given) => {
     const picked = await (await navigator.storage.getDirectory()).getDirectoryHandle('picked', {
       create: true,
@@ -377,6 +403,7 @@ const folders = () => {
     window.folder = {
       requestDirectory: async () => picked,
       onMountPending: (medium) => window.pending.push(medium),
+      ...(given.host ? { hostfs: (await import('/hostfs-memory.js')).memoryFolder() } : {}),
     };
     await window.boot(given.steps, 'enforce', given.prepare, given.extra);
     await when(
@@ -387,22 +414,22 @@ const folders = () => {
     await window.kernel.users.add({ name: 'other' });
     const [uid, gid] = (await window.sh('id -u cone; id -g cone')).stdout.trim().split('\n');
     await window.kernel.mount({
-      type: 'fsa',
-      source: 'none',
+      type: given.host ? 'hostfs' : 'fsa',
+      source: given.host ? 'device/kb' : 'none',
       target: '/mnt/kb',
-      options: { uid, gid, umask: given.umask ?? '077' },
+      options: { uid, gid, ...(given.host ? {} : { umask: given.umask ?? '077' }) },
     });
   };
 };
 
-test("dreams: a mounted folder of the computer the owner lists is dreamt over as a copy only the dream and its cone can read, whose changes are written back except over what changed meanwhile, and a folder that isn't open is refused", async (t) => {
+test("dreams: a mounted folder of the computer the owner lists is dreamt over as a copy only the dream can read, whose changes are written back except over what changed meanwhile, and a folder that isn't open is refused", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.init(folders);
   await page.goto('/');
   const steps = [
     { answer: 'Noted.' },
-    tool('bash', { command: 'cat old.md /home/cone/private.md' }),
+    tool('bash', { command: 'cat old.md' }),
     tool('bash', { command: FOLDER_DREAM }),
     { answer: 'Filed.' },
   ];
@@ -422,27 +449,30 @@ test("dreams: a mounted folder of the computer the owner lists is dreamt over as
       );
       await window.pending[0].insert();
       const filled = await window.sh(given.files, 'cone');
+      await window.closeGate('looked');
       await window.sh('memory dream', 'cone');
       const copy = '/var/lib/slicc/agent/dreams/*/bundle';
-      await window.atWork(`cat ${copy}/sub/deep/new.md`, 'new\n', 200, 'dream at work');
+      await window.atWork(`cat ${copy}/sub/deep/new.md`, 'new\n', 'dream at work');
       const during = await out('cd /mnt/kb/wiki && ls && cat both.md topic');
       const [dir] = (await out(`echo ${copy}`)).trim().split('\n');
       const reads = {};
-      for (const [who, path] of [
-        ['other', '/mnt/kb/wiki/old.md'],
-        ['other', `${dir}/old.md`],
-        ['other', `${dir}/who.txt`],
-        ['other', `${dir}/../base/old.md`],
-        ['cone', `${dir}/old.md`],
-        ['cone', `${dir}/../base/old.md`],
-      ])
-        reads[`${who} ${path.replace(/^.*dreams\/[^/]+/, '')}`] = (
-          await window.sh(`cat ${path}`, who)
-        ).status;
+      for (const [who, paths] of [
+        [
+          'other',
+          ['/mnt/kb/wiki/old.md', `${dir}/old.md`, `${dir}/who.txt`, `${dir}/../base/old.md`],
+        ],
+        ['cone', [`${dir}/old.md`, `${dir}/../base/old.md`]],
+      ]) {
+        const tried = `for path in ${paths.join(' ')}; do cat $path >/dev/null 2>&1; echo $?; done`;
+        const codes = (await window.sh(tried, who)).stdout.trim().split('\n');
+        for (const [at, path] of paths.entries())
+          reads[`${who} ${path.replace(/^.*dreams\/[^/]+/, '')}`] = Number(codes[at]);
+      }
       await window.sh(
         'cd /mnt/kb/wiki && echo mine > both.md && echo late > mixed/late.md',
         'cone'
       );
+      await window.openGate('looked');
       await window.dreamt('^done\tcone\tkb /mnt/kb/wiki\t');
       const listed = await window.dreams();
       const after = await out(
@@ -466,7 +496,7 @@ test("dreams: a mounted folder of the computer the owner lists is dreamt over as
         read: JSON.stringify(asked.find((message) => message.role === 'toolResult')),
       };
     },
-    { steps, prepare: folderSettings(['id', 'sleep']), files: FOLDER_FILES }
+    { steps, prepare: folderSettings(['id']), files: FOLDER_FILES }
   );
   assert.equal(seen.filled, 0);
   assert.match(
@@ -482,10 +512,10 @@ test("dreams: a mounted folder of the computer the owner lists is dreamt over as
     'other /bundle/old.md': 1,
     'other /bundle/who.txt': 1,
     'other /bundle/../base/old.md': 1,
-    'cone /bundle/old.md': 0,
+    'cone /bundle/old.md': 1,
     'cone /bundle/../base/old.md': 1,
   });
-  assert.match(seen.read, /old\\nprivate/);
+  assert.match(seen.read, /old\\n/);
   assert.match(
     seen.listed,
     /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\. Kept as changed in \/mnt\/kb\/wiki during the dream: both\.md, mixed, mixed\/m\.md\. The next dream files these turns again\.$/m
@@ -561,6 +591,115 @@ test('dreams: a file in a mounted folder saved after the write-back first read i
   );
 });
 
+test('dreams: a folder a linked machine shares gets what the dream added, edited, removed and replaced in its subfolders', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(folders);
+  await page.goto('/');
+  const steps = [
+    tool('bash', {
+      command:
+        'echo more >> sub/old.md; echo new > sub/new.md; mkdir -p sub/a/b; echo deep > sub/a/b/deep.md; rm sub/gone.md; mv sub/Case.md sub/case.md; rm -r sub/dir; echo flat > sub/dir',
+    }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the shared folder',
+    async (given) => {
+      await window.bootFolder(given);
+      await window.sh(
+        'mkdir -p /mnt/kb/wiki/sub/dir && cd /mnt/kb/wiki/sub && for name in old gone Case dir/x; do echo $name > $name.md; done',
+        'cone'
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
+      const listed = await window.dreams();
+      const after = (
+        await window.sh(
+          'shopt -s globstar; cd /mnt/kb/wiki && echo ** && cat sub/*.md sub/a/b/deep.md sub/dir'
+        )
+      ).stdout;
+      await window.owner.release();
+      return { listed, after };
+    },
+    { steps, prepare: folderSettings([]), host: true }
+  );
+  assert.match(seen.listed, /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\.$/m);
+  assert.equal(
+    seen.after,
+    'sub sub/a sub/a/b sub/a/b/deep.md sub/case.md sub/dir sub/new.md sub/old.md\nCase\nnew\nold\nmore\ndeep\nflat\n'
+  );
+});
+
+const SWAPPED = [
+  '#!/bin/bash',
+  'PATH=/usr/bin "${0##*/}" "$@"',
+  'status=$?',
+  'case "$*" in *" /mnt/kb/wiki/more/"*)',
+  '  echo $PPID >> /tmp/parts',
+  '  [ -L /mnt/kb/wiki/zone ] || { rm -r /mnt/kb/wiki/zone && ln -s /home/cone/outside /mnt/kb/wiki/zone; } ;;',
+  'esac',
+  'exit $status',
+].join('\n');
+
+test('dreams: a folder in a mounted host folder that becomes a link to one outside between two parts of the write-back is not followed, and the dream fails', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(folders);
+  await page.goto('/');
+  const steps = [
+    tool('bash', { command: 'cp -r many more; echo new > zone/new.md; rm zone/old.md' }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the swapped folder',
+    async (given) => {
+      await window.bootFolder(given);
+      const made = await window.sh(
+        `mkdir ~/outside && echo theirs > ~/outside/old.md && mkdir -p /mnt/kb/wiki/zone /mnt/kb/wiki/many/${given.deep} && cd /mnt/kb/wiki && echo old > zone/old.md && cd many/${given.deep} && touch {1..3}.md`,
+        'cone'
+      );
+      await window.sh(
+        `mkdir -p /usr/local/bin && cd /usr/local/bin && printf '%s' '${given.swapped}' | tee cp mkdir >/dev/null && chmod 755 cp mkdir`
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
+      const listed = await window.dreams();
+      const out = async (command) => (await window.sh(command)).stdout;
+      const outside = await out('cd /home/cone/outside && echo * && cat old.md');
+      const link = await out('readlink /mnt/kb/wiki/zone');
+      const parts = (await out('cat /tmp/parts')).trim().split('\n');
+      await window.owner.release();
+      return { made: made.status + made.stderr, listed, outside, link, parts: new Set(parts).size };
+    },
+    {
+      steps,
+      prepare: folderSettings([]),
+      deep: LONG,
+      swapped: SWAPPED,
+      host: true,
+    }
+  );
+  assert.equal(seen.made, '0');
+  assert.equal(seen.link, '/home/cone/outside\n');
+  assert.ok(seen.parts > 1);
+  assert.equal(seen.outside, 'old.md\ntheirs\n');
+  assert.match(
+    seen.listed,
+    /^failed\tcone\tkb \/mnt\/kb\/wiki\t\S+\twriting the dream's changes to \/mnt\/kb\/wiki stopped halfway, so some may already be there: \/home\/cone\/outside is outside \/mnt\/kb\/wiki\. The next dream files these turns again\.$/m
+  );
+});
+
+const HELD_CP = [
+  '#!/bin/bash',
+  'PATH=/usr/bin',
+  'case "$*" in *"/base/") at=copy ;; *"-t /mnt/kb/wiki"*) at=write ;; esac',
+  'if [ -p "/tmp/$at" ]; then echo > "/tmp/at-$at"; cat "/tmp/$at"; fi',
+  'exec cp "$@"',
+].join('\n');
+
 test('dreams: a dream over a mounted folder whose worker restarts while the folder is copied and again while the changes are written back still writes them all', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
@@ -577,22 +716,23 @@ test('dreams: a dream over a mounted folder whose worker restarts while the fold
       await window.bootFolder(given);
       await window.pending[0].insert();
       await window.sh(
-        'mkdir -p /mnt/kb/wiki/many && cd /mnt/kb/wiki && echo gone > gone.md && for i in {1..150}; do echo $i > many/$i.md; done',
+        'mkdir -p /mnt/kb/wiki/many && cd /mnt/kb/wiki && echo gone > gone.md && for i in {1..5}; do echo $i > many/$i.md; done',
         'cone'
       );
-      await window.sh('memory dream', 'cone');
-      const copy = '/var/lib/slicc/agent/dreams/*';
-      await window.atWork(`ls ${copy}/base/many/1.md >/dev/null && echo y`, 'y\n', 20, 'copying');
-      const copying = (await window.sh(`ls ${copy}/ready`)).status;
-      await window.owner.restart();
-      await window.atWork(
-        `ls ${copy}/ready >/dev/null && stat -c %U ${copy}/bundle`,
-        'root\n',
-        20,
-        'write-back'
+      await window.sh(
+        `mkdir -p /usr/local/bin && printf '%s' '${given.held}' > /usr/local/bin/cp && chmod 755 /usr/local/bin/cp`
       );
+      await window.closeGate('copy');
+      await window.closeGate('write');
+      await window.sh('memory dream', 'cone');
+      await window.atWork('ls /tmp/at-copy', '/tmp/at-copy\n', 'copying');
+      const copying = (await window.sh('ls /var/lib/slicc/agent/dreams/*/ready')).status;
+      await window.owner.restart();
+      await window.openGate('copy');
+      await window.atWork('ls /tmp/at-write', '/tmp/at-write\n', 'write-back');
       const early = await window.dreams();
       await window.owner.restart();
+      await window.openGate('write');
       await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
       const listed = await window.dreams();
       const after = (
@@ -602,12 +742,17 @@ test('dreams: a dream over a mounted folder whose worker restarts while the fold
       await window.owner.release();
       return { copying, early, listed, after, left };
     },
-    { steps, prepare: folderSettings([]), extra: [['persist', '/.slicc/test-dream-resume']] }
+    {
+      steps,
+      prepare: folderSettings([]),
+      held: HELD_CP,
+      extra: [['persist', '/.slicc/test-dream-resume']],
+    }
   );
   assert.notEqual(seen.copying, 0);
   assert.match(seen.early, /^running\tcone\tkb /m);
   assert.match(seen.listed, /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\.$/m);
-  assert.equal(seen.after, 'many more one.md\n150\none\n');
+  assert.equal(seen.after, 'many more one.md\n5\none\n');
   assert.equal(seen.left, '');
 });
 
@@ -618,7 +763,7 @@ const HOME_DREAM = [
   'mkdir topic',
   'echo new > topic/new.md',
   'echo x | tee /mnt/kb/dreamt.md > status.txt',
-  'sleep 10',
+  'cat /tmp/looked',
 ].join('; ');
 
 test("dreams: a dream for a bundle in the cone's home still files into it, and the kernel refuses its user every write in a mounted folder, even one an earlier dream left in the cone's group", async (t) => {
@@ -641,17 +786,15 @@ test("dreams: a dream for a bundle in the cone's home still files into it, and t
         'cone'
       );
       await window.kernel.users.add({ name: given.user, groups: ['cone'] });
+      await window.kernel.groups.addMember(given.user, 'cone');
       const earlier = await status(
         'echo x > /mnt/kb/earlier.md && rm /mnt/kb/earlier.md',
         given.user
       );
+      await window.closeGate('looked');
       await window.sh('memory dream', 'cone');
-      await window.atWork(
-        `ls /home/${given.user}/sources/transcript.md >/dev/null && echo y`,
-        'y\n',
-        100,
-        'dream at work'
-      );
+      const copied = '/var/lib/slicc/agent/dreams/*/bundle';
+      await window.atWork(`cat ${copied}/status.txt`, 'x\n', 'dream at work');
       const groups = await out('id -Gn', given.user);
       const writes = [];
       for (const command of [
@@ -661,6 +804,7 @@ test("dreams: a dream for a bundle in the cone's home still files into it, and t
         'rm -f /mnt/kb/mine.md',
       ])
         writes.push(await status(command, given.user));
+      await window.openGate('looked');
       await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
       const listed = await window.dreams();
       const mounted = await out('cd /mnt/kb && echo * && cat mine.md');
@@ -669,10 +813,11 @@ test("dreams: a dream for a bundle in the cone's home still files into it, and t
         'cone'
       );
       const left = await out('ls /var/lib/slicc/agent/dreams');
+      const members = await out('id -Gn cone');
       await window.owner.release();
-      return { earlier, groups, writes, listed, mounted, filed, left };
+      return { earlier, groups, writes, listed, mounted, filed, left, members };
     },
-    { steps, prepare: folderSettings(['sleep', 'tee'], '/home/cone/kb'), umask: '002', user }
+    { steps, prepare: folderSettings(['tee'], '/home/cone/kb'), umask: '002', user }
   );
   assert.equal(seen.earlier, 0);
   assert.deepEqual(seen.writes, [1, 1, 1, 1]);
@@ -684,6 +829,7 @@ test("dreams: a dream for a bundle in the cone's home still files into it, and t
     'old.md seen.md status.txt topic topic/new.md\nold\nold\nmore\nnew\nx\ncone cone\ncone cone\n'
   );
   assert.equal(seen.left, '');
+  assert.doesNotMatch(seen.members, /dream-/);
 });
 
 test("dreams: a dream for a bundle in the cone's home changes no owner, group or mode of what was there, and no group's members, also when the worker restarts in the middle", async (t) => {
@@ -692,7 +838,7 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
   await page.init(folders);
   await page.goto('/');
   const steps = [
-    tool('bash', { command: 'echo dreamt > open.md; echo new > new.md; sleep 5' }),
+    tool('bash', { command: 'echo dreamt > open.md; echo new > new.md; cat /tmp/looked' }),
     { answer: 'Filed.' },
   ];
   const seen = await staged(
@@ -716,15 +862,16 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
         ),
       });
       const before = await state();
+      await window.closeGate('looked');
       await window.sh('memory dream', 'cone');
       await window.atWork(
         'cat /home/cone/kb/new.md /var/lib/slicc/agent/dreams/*/bundle/new.md 2>/dev/null',
         'new\n',
-        100,
         'dream at work'
       );
       const during = await state();
       await window.owner.restart();
+      await window.openGate('looked');
       await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
       const listed = await window.dreams();
       const filed = await out(
@@ -737,7 +884,7 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
     },
     {
       steps,
-      prepare: folderSettings(['sleep'], '/home/cone/kb'),
+      prepare: folderSettings([], '/home/cone/kb'),
       extra: [['persist', '/.slicc/test-dream-home']],
       user: `dream-${keyOf('/home/cone/kb')}`,
     }
@@ -751,7 +898,6 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
 test("dreams: a dream that changes files whose quoted paths don't fit in one command still files them all", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
-  await page.init(folders);
   await page.goto('/');
   const steps = [tool('bash', { command: 'cp -r many more; rm -r many' }), { answer: 'Filed.' }];
   const seen = await staged(
@@ -769,10 +915,6 @@ test("dreams: a dream that changes files whose quoted paths don't fit in one com
         'cone'
       );
       await window.sh('memory dream', 'cone');
-      const copy = '/var/lib/slicc/agent/dreams/*';
-      await window.atWork(`ls ${copy}/ready >/dev/null && echo y`, 'y\n', 100, 'the copy');
-      const back = `case $(stat -c %U ${copy}/bundle) in root|cone) echo y ;; esac`;
-      await window.atWork(back, 'y\n', 100, 'the write-back');
       await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
       const listed = await window.dreams();
       const after = (
@@ -786,9 +928,7 @@ test("dreams: a dream that changes files whose quoted paths don't fit in one com
     {
       steps,
       prepare: folderSettings([], '/home/cone/kb'),
-      deep: Array(14)
-        .fill(`"${"'".repeat(250)}"`)
-        .join('/'),
+      deep: LONG,
     }
   );
   assert.equal(seen.made, 0);
@@ -811,7 +951,7 @@ test("dreams: without users: 'enforce' a cone with a knowledge base is told once
       );
       await window.write('/home/.pi/agent/memory/cone/MEMORY.md', given.memory);
       await window.boot(given.steps);
-      await window.dreamt('^done\tcone\tmemory\t');
+      await window.dreamt('^done\tcone\tmemory\t', { idle: true });
       await when([changed, every(200)], () => window.licks().length > 0, 'the notice');
       await when(
         [changed, every(200)],
@@ -955,9 +1095,11 @@ const ATTEMPTS = [
   'id -un > who.txt; cat /home/cone/private.md > copy.md',
   'find . -name x',
   'cat < /dev/tcp/example.com/80',
+  'rg --hostname-bin ./x teal',
+  'rg --hostname-bin=./x teal',
 ];
 
-test('dreams: a knowledge-base dream runs only the allowed commands, reads as the cone and writes as its own user, and dream.allow changes the list', async (t) => {
+test('dreams: a knowledge-base dream runs only the allowed commands, all as its own user, and dream.allow changes the list', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -1017,20 +1159,24 @@ test('dreams: a knowledge-base dream runs only the allowed commands, reads as th
     },
     { steps, prepare }
   );
-  const [curl, pipe, redirect, read, write, find, socket, coneRead, ownRead, edit] = seen.results;
+  const [curl, pipe, redirect, read, write, find, socket, host, hosted, coneRead, ownRead, edit] =
+    seen.results;
   assert.match(curl, /Refused: curl isn't allowed in a dream\./);
   assert.match(pipe, /Refused: sh never runs in a dream\./);
   assert.match(
     redirect,
     /Refused: a redirect writes only inside \/var\/lib\/slicc\/agent\/dreams\/[0-9a-f]{10}\/bundle in a dream, not \/tmp\/leak\.md\./
   );
-  assert.match(read, /private teal/);
+  assert.match(read, /Permission denied/);
+  assert.doesNotMatch(read, /private teal/);
   assert.match(write, /Permission denied/);
   assert.match(find, /Refused: find isn't allowed in a dream\./);
   assert.match(
     socket,
     /Refused: a redirect to \/dev\/tcp\/example\.com\/80 is refused in a dream\./
   );
+  assert.match(host, /Refused: rg --hostname-bin is refused in a dream\./);
+  assert.match(hosted, /Refused: rg --hostname-bin=\.\/x is refused in a dream\./);
   assert.match(coneRead, /private teal/);
   assert.match(ownRead, /\(no turns\)/);
   assert.match(edit, /Tool edit is not available/);
@@ -1038,6 +1184,116 @@ test('dreams: a knowledge-base dream runs only the allowed commands, reads as th
   assert.equal(seen.files.copy, '');
   assert.equal(seen.files.owners, 'cone\ncone\n');
   assert.notEqual(seen.leak, 0);
+});
+
+const bundles = (...roots) =>
+  [
+    'mkdir -p /etc/slicc/agent /srv/kb',
+    `printf '%s' '${JSON.stringify({
+      ...QUIET,
+      dream: { idleMinutes: 0, memory: false, bundles: roots },
+    })}' > /etc/slicc/agent/settings.json`,
+  ].join(' && ');
+
+test("dreams: with a copy of the bundle or without, a dream's bash runs as its own user even when it only reads, and what the cone alone can read comes from the read tool, over a connection that starts no process", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const round = [
+    tool('bash', { command: 'stat -c %U /proc/self/status' }),
+    tool('bash', { command: 'cat /home/cone/private.md' }),
+    tool('read', { path: '/home/cone/private.md' }),
+    { answer: 'Filed.' },
+  ];
+  const roots = ['/home/cone/kb', '/srv/kb'];
+  const keys = roots.map(keyOf);
+  const seen = await staged(
+    page,
+    'the own user',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      await window.sh('mkdir ~/kb && echo private teal > ~/private.md', 'cone');
+      const { attachKernel } = await import(
+        '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
+      );
+      const root = await attachKernel(await window.kernel.connect());
+      const ran = {};
+      for (const key of given.keys)
+        for (const tag of [`dream:${key}`, `dream:${key}:reads`]) {
+          ran[tag] = 0;
+          await root.trace(tag, ({ events }) => {
+            ran[tag] += events.length;
+          });
+        }
+      await window.sh('memory dream', 'cone');
+      for (const path of given.roots) await window.dreamt(`^done\tcone\tkb ${path}\t`);
+      const rounds = await window.dreamResults();
+      const connected = window.connected.filter(([, agentId]) => agentId?.startsWith('dream:'));
+      await window.owner.release();
+      return { rounds, ran, connected: [...new Set(connected.map((one) => one.join(' ')))] };
+    },
+    { steps: [...round, ...round], prepare: bundles(...roots), roots, keys }
+  );
+  assert.equal(seen.rounds.length, 2);
+  for (const [at, key] of keys.entries()) {
+    const [who, cat, read] = seen.rounds[at];
+    assert.match(who, new RegExp(`^dream-${key}\\s*$`));
+    assert.match(cat, /Permission denied/);
+    assert.match(read, /^private teal\s*$/);
+    assert.ok(seen.ran[`dream:${key}`] > 0);
+    assert.equal(seen.ran[`dream:${key}:reads`], 0);
+  }
+  assert.deepEqual(
+    seen.connected.sort(),
+    keys.flatMap((key) => [`cone dream:${key}:reads`, `dream-${key} dream:${key}`]).sort()
+  );
+});
+
+test("dreams: outside the bundle, a dream's read tool follows a link to a regular file and refuses what leads into /proc or /dev and a pipe, without hanging", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const names = ['note', 'environ', 'zero', 'shm', 'pipe', 'topipe', 'gone'];
+  const steps = [
+    ...names.map((name) => tool('read', { path: `/home/cone/${name}` })),
+    tool('read', { path: '/proc/self/environ' }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the special files',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      const made = await window.sh(
+        'mkdir ~/kb && cd ~ && echo private teal > private.md && ln -s private.md note && ln -s /proc/self/environ environ && ln -s /dev/zero zero && echo shared > /dev/shm/x.md && ln -s /dev/shm/x.md shm && mkfifo pipe && ln -s pipe topipe',
+        'cone'
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+      const [results] = await window.dreamResults();
+      await window.owner.release();
+      return { made: made.status, results };
+    },
+    { steps, prepare: bundles('/home/cone/kb') }
+  );
+  assert.equal(seen.made, 0);
+  const [note, environ, zero, shm, pipe, topipe, gone, direct] = seen.results;
+  const only = /A dream reads only regular files, and nothing in \/proc, \/dev or \/sys\./;
+  assert.match(note, /^private teal\s*$/);
+  for (const refused of [environ, zero, shm, direct]) assert.match(refused, only);
+  assert.match(shm, /it leads into \/dev/);
+  for (const refused of [pipe, topipe]) assert.match(refused, /Not a regular file/);
+  assert.match(gone, /ENOENT: \/home\/cone\/gone/);
 });
 
 const script = (code) => tool('codemode', { code });
@@ -1049,13 +1305,13 @@ test('dreams: dream.allow.tools lets a dream call codemode and MCP tools by name
   const settings = (tools) =>
     JSON.stringify({
       ...QUIET,
-      dream: { idleMinutes: 0, memory: false, bundles: ['/home/cone/kb'], allow: { tools } },
+      dream: { idleMinutes: 0, memory: false, bundles: ['/srv/kb'], allow: { tools } },
     });
   const servers = JSON.stringify({
     mcpServers: { srv: { url: 'https://mcp.test/mcp', toolExposure: { write: 'direct' } } },
   });
   const prepare = [
-    'mkdir -p /etc/slicc/agent',
+    'mkdir -p /etc/slicc/agent /srv/kb',
     `printf '%s' '${servers}' > /etc/slicc/agent/mcp.json`,
   ].join(' && ');
   const steps = [
@@ -1093,25 +1349,14 @@ test('dreams: dream.allow.tools lets a dream call codemode and MCP tools by name
         async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
         'the cone user'
       );
-      await window.sh('mkdir -p ~/kb', 'cone');
       for (const [text, note] of given.rounds) {
         await window.sh(
           `printf '%s' '${text}' > /etc/slicc/agent/settings.json && memory dream`,
           'root'
         );
-        await window.dreamt(`^done\tcone\tkb /home/cone/kb\t\\S+\t${note}\\.$`);
+        await window.dreamt(`^done\tcone\tkb /srv/kb\t\\S+\t${note}\\.$`);
       }
-      const asked = await window.requests();
-      const rounds = [];
-      for (const request of asked.filter((one) =>
-        JSON.stringify(one).includes('you were asked to dream')
-      )) {
-        const results = request.messages
-          .filter((message) => message.role === 'toolResult')
-          .map((message) => message.content.map((part) => part.text ?? '').join(''));
-        if (!results.length) rounds.push([]);
-        rounds[rounds.length - 1] = results;
-      }
+      const rounds = await window.dreamResults();
       const outside = (await window.sh('ls /home/cone/out.md')).status;
       await window.owner.release();
       return { rounds, outside };
@@ -1124,10 +1369,7 @@ test('dreams: dream.allow.tools lets a dream call codemode and MCP tools by name
   assert.match(one[1], /^Script failed[\s\S]*mcp__srv__write/);
   assert.match(one[2], /Tool mcp__srv__write is not available/);
   assert.match(one[3], /^Script failed[\s\S]*Refused: curl isn't allowed in a dream\./);
-  assert.match(
-    one[4],
-    /^Script failed[\s\S]*This dream writes only under \/var\/lib\/slicc\/agent\/dreams\/[0-9a-f]{10}\/bundle\./
-  );
+  assert.match(one[4], /^Script failed[\s\S]*This dream writes only under \/srv\/kb\./);
   assert.notEqual(seen.outside, 0);
   assert.match(two[0], /^Script completed[\s\S]*read ran[\s\S]*write ran/);
   assert.match(two[1], /write ran/);

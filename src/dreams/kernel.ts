@@ -29,12 +29,9 @@ export interface DreamKernel {
     bundle: Bundle,
     leaves: readonly string[]
   ): Promise<Pick<ExecutionEnv, 'createDir' | 'writeFile'>>;
-  letIn(bundle: Bundle, users: readonly string[]): Promise<void>;
   route(bundle: Bundle): Promise<EnvRoute>;
-  coneRoute(cone: string): Promise<EnvRoute>;
   readerRoute(bundle: Bundle, cone: string): Promise<EnvRoute>;
-  reader(bundle: Bundle, cone: string): Promise<Shell>;
-  drop(bundle: Bundle): Promise<void>;
+  drop(bundle: Bundle, cone: string): Promise<void>;
 }
 
 export async function bundleOf(root: string): Promise<Bundle> {
@@ -194,10 +191,6 @@ export function dreamKernel(options: {
 }): DreamKernel {
   const { pool, people } = options;
   const readerOf = (bundle: Bundle) => `${bundle.agentId}:reads`;
-  const readerRoute = async (bundle: Bundle, cone: string): Promise<EnvRoute> => {
-    if (!pool) throw new Error('this SLICC has no kernel users');
-    return { client: await pool.client(readerOf(bundle), cone), home: `/home/${cone}` };
-  };
   const client = async (bundle: Bundle): Promise<KernelClient> => {
     if (!pool) throw new Error('this SLICC has no kernel users');
     return pool.client(bundle.agentId, bundle.user);
@@ -218,33 +211,17 @@ export function dreamKernel(options: {
       await pool.drop(bundle.agentId);
       return new SliccKernelEnv(await client(bundle), { cwd: bundle.home });
     },
-    async letIn(bundle, users) {
-      if (!pool) throw new Error('this SLICC has no kernel users');
-      await pool.drop(readerOf(bundle));
-      const groups = await pool.groups.list().catch((error: Error & { code?: string }) => {
-        if (error.code === 'ENOSYS') return null;
-        throw error;
-      });
-      if (!groups) return;
-      const group = groups.find(({ name }) => name === bundle.user);
-      for (const member of group?.members ?? [])
-        if (!users.includes(member)) await pool.groups.removeMember(bundle.user, member);
-      for (const user of users) await pool.groups.addMember(bundle.user, user);
-    },
     async route(bundle) {
       return { client: await client(bundle), home: bundle.home, tmp: `${bundle.home}/${TEMP}` };
     },
-    async coneRoute(cone) {
+    async readerRoute(bundle, cone) {
       if (!pool) throw new Error('this SLICC has no kernel users');
-      return { client: await pool.client(`cone:${cone}`, cone), home: `/home/${cone}` };
+      return { client: await pool.client(readerOf(bundle), cone), home: `/home/${cone}` };
     },
-    readerRoute,
-    async reader(bundle, cone) {
-      const { client: as, home } = await readerRoute(bundle, cone);
-      return new SliccKernelEnv(as, { cwd: home });
-    },
-    async drop(bundle) {
+    async drop(bundle, cone) {
       await pool?.drop(bundle.agentId);
+      await pool?.drop(readerOf(bundle));
+      await pool?.groups.removeMember(bundle.user, cone);
     },
   };
 }
