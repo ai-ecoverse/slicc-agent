@@ -1,7 +1,13 @@
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
-import { attributed, stampOf, UNATTRIBUTED } from '../approvals/attributed.ts';
+import {
+  attributed,
+  identified,
+  stampOf,
+  stampTags,
+  UNATTRIBUTED,
+} from '../approvals/attributed.ts';
 import type { Approval, Approvals } from '../approvals/index.ts';
 import {
   type ApprovalAnswer,
@@ -46,6 +52,8 @@ export interface CaptureHost {
 
 export const NOT_CAPTURE = 'capture: not a capture kind';
 export const CAPTURE_JUDGED = 'capture: denied by the approval judge';
+export const CAPTURE_UNIDENTIFIED =
+  "capture: SLICC can't tell who started this program, so it can't capture";
 export const CAPTURE_LEFTOVER = "capture: a guest's job or crontab line is still running";
 
 type Reviewed = CaptureReply | 'ended';
@@ -106,11 +114,6 @@ export function captureDetail(request: unknown): CaptureDetail | null {
     program,
   };
 }
-
-const tagsOf = (request: unknown): string[] => {
-  const { tags } = stampOf(request);
-  return Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : [];
-};
 
 const keyOf = (taint: InheritedTaint) => `${taint.seat}\n${taint.tier}`;
 
@@ -233,10 +236,12 @@ export function captureGate(host: CaptureHost): AgentCapture {
       const detail = captureDetail(request);
       if (!detail) return { answer: 'deny', message: NOT_CAPTURE };
       if (!attributed(request)) return 'deny';
+      if (!identified(request)) return { answer: 'deny', message: CAPTURE_UNIDENTIFIED };
       const recent = await recentOf(request);
       if (!recent) return 'deny';
-      const own = new Set((await taggedTaints(host.harness, tagsOf(request), context)).map(keyOf));
-      const taints = await taggedTaints(host.harness, [...tagsOf(request), ...recent], context);
+      const tags = stampTags(request);
+      const own = new Set((await taggedTaints(host.harness, tags, context)).map(keyOf));
+      const taints = await taggedTaints(host.harness, [...tags, ...recent], context);
       for (const taint of taints) if (await off(taint, detail, context)) return UNATTRIBUTED;
       return taints.length ? decide(taints, own, detail, cleanReason(where), context) : 'once';
     },

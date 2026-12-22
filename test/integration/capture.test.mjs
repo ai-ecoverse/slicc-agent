@@ -110,7 +110,7 @@ async function boot(
         },
         async revoke() {},
       };
-      const r = { kernel, owner, until, pause, seen };
+      const r = { kernel, owner, until, pause, seen, hook };
       r.sh = (command) => kernel.run(['bash', '-c', command]);
       await r.sh(`cat > /tmp/embed <<'EOF'\n${script}\nEOF`);
       for (const [name, request] of Object.entries(requests))
@@ -258,6 +258,57 @@ test('captures from runs no guest started, in a cone, a second cone and a scoop,
   assert.equal(seen.allItems, 0);
   assert.equal(seen.judged, 0);
   assert.equal(seen.released, 'EAGAIN');
+});
+
+test("a program that can't be identified can't capture, while an agent's, a terminal's, a linked device's, a sprinkle's and root's still can", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { judge: [], steps: [] });
+  const seen = await staged(
+    page,
+    'captures from identified and other programs',
+    async (command) => {
+      const { kernel, open, hook, captures, judged } = globalThis.r;
+      await open();
+      await kernel.users.add({ name: 'cone' });
+      const { attachKernel } = await import(
+        '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
+      );
+      const said = async (options) => {
+        const client = await attachKernel(await kernel.connect({ ...options, requests: hook }));
+        const { stdout } = await client.run(['bash', '-c', command]);
+        await client.close();
+        return stdout.trim();
+      };
+      const asCone = (tag) => said({ user: 'cone', ...(tag ? { tag } : {}) });
+      const person = (where) => JSON.stringify({ kind: 'user', where });
+      const out = {
+        nobody: await asCone(),
+        other: await asCone('something-else'),
+        agent: await asCone(JSON.stringify({ kind: 'agent', agentId: 'cone:cone' })),
+        terminal: await asCone(person('terminal:1')),
+        device: await asCone(person('follower:phone-9')),
+        sprinkle: await asCone('sprinkle:clock'),
+        root: await said({}),
+      };
+      return { ...out, items: captures().length, judged: (await judged()).length };
+    },
+    embed('screen')
+  );
+  const denied = `answer: ${JSON.stringify({
+    answer: 'deny',
+    message: "capture: SLICC can't tell who started this program, so it can't capture",
+  })}`;
+  assert.deepEqual(seen, {
+    nobody: denied,
+    other: denied,
+    agent: 'answer: once',
+    terminal: 'answer: once',
+    device: 'answer: once',
+    sprinkle: 'answer: once',
+    root: 'answer: once',
+    items: 0,
+    judged: 0,
+  });
 });
 
 test("a guest's capture waits for a person on a user gate, who answers it in spectrum's approvals list, and is withdrawn there when the program gives up", async (t) => {

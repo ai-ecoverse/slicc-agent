@@ -5,6 +5,7 @@ import type { AgentCapture } from '../guests/capture.ts';
 import type { Licks } from '../licks/licks.ts';
 import { sprinklesOf } from '../sprinkles/cgi.ts';
 import type { State } from '../state.ts';
+import { tagOf } from './attributed.ts';
 import type { Approvals } from './index.ts';
 import { approvalPanel } from './published.ts';
 import { EXPIRED } from './reasons.ts';
@@ -71,16 +72,6 @@ export function sudoRequest(value: unknown): SudoRequest | null {
   if (!argv.length && request.validate !== true) return null;
   if (!text(user) || typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return null;
   return request as SudoRequest;
-}
-
-function tagOf(tag: unknown): { kind?: unknown; agentId?: unknown; where?: unknown } | null {
-  if (!text(tag)) return null;
-  try {
-    const parsed = JSON.parse(tag);
-    return typeof parsed === 'object' && parsed !== null ? parsed : null;
-  } catch {
-    return null;
-  }
 }
 
 const TERMINAL = 'terminal:';
