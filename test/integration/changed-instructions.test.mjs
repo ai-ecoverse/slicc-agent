@@ -820,3 +820,122 @@ test("a watch's message that joins one still waiting, about a file changed while
     told: ['changed first', 'changed second\nchanged third'],
   });
 });
+
+const WIKI = [
+  '#!/bin/bash',
+  '[[ "$(< ~/.config/wiki/config.json)" =~ \\"root\\":\\"([^\\"]+)\\" ]] && echo "${BASH_REMATCH[1]}"',
+].join('\n');
+
+const wikiAt = (root) =>
+  `mkdir -p ~/.config/wiki && printf '%s' '${JSON.stringify({ root })}' > ~/.config/wiki/config.json`;
+
+const dreamSettings = (dream) =>
+  `mkdir -p /etc/slicc/agent && printf '%s' '${JSON.stringify({
+    memory: { extract: false },
+    dream: { idleMinutes: 0, memory: false, ...dream },
+  })}' > /etc/slicc/agent/settings.json`;
+
+test("the message about a knowledge base a dream can't use is told in a run without the owner's rights when a guest's program chose its folder, and as before when the cone did", async (t) => {
+  const page = await chrome.page(t);
+  const told = (name) => [bash(`echo told > ~/${name}`), answer(`Told ${name}.`)];
+  await boot(
+    page,
+    [
+      bash(once('plant', wikiAt('/srv/planted\u200b'))),
+      answer('Guest done.'),
+      ...told('own'),
+      ...told('planted'),
+      ...Array(4).fill(answer('Noted.')),
+    ],
+    wikiAt('/srv/own')
+  );
+  const seen = await staged(
+    page,
+    'the message about a dream',
+    async (given) => {
+      const { guest, said, go, licks, until, cone, local, close, root } = globalThis.r;
+      await root(given.setup);
+      await guest('Start it.');
+      await said('Guest done.');
+      await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
+      const out = {};
+      for (const name of ['own', 'planted']) {
+        if (name === 'planted') await go('plant');
+        await cone('memory dream');
+        await until(() => licks().some(({ title }) => title.includes(`/srv/${name}`)), name);
+        await said(`Told ${name}.`);
+        out[name] = (await root(`test -e /home/cone/${name}`)).status;
+      }
+      out.titles = licks().map(({ title }) => title);
+      await close();
+      return out;
+    },
+    {
+      setup: `${dreamSettings({})} && mkdir -p /usr/local/bin && printf '%s' '${WIKI}' > /usr/local/bin/wiki && chmod 755 /usr/local/bin/wiki`,
+    }
+  );
+  assert.equal(seen.own, 0);
+  assert.equal(seen.planted, 1);
+  assert.deepEqual(seen.titles, [
+    "A knowledge-base dream can't run: /srv/own",
+    "A knowledge-base dream can't run: /srv/planted⟨U+200B⟩",
+  ]);
+});
+
+test("what a command said about a dream's folder stays out of the message to the cone, memory dreams shows it, and the message has the guest's marks when a guest's program changed a folder the owner lists", async (t) => {
+  const page = await chrome.page(t);
+  await boot(
+    page,
+    [
+      bash(once('plant', 'mv ~/kb ~/old; ln -s /srv ~/kb')),
+      answer('Guest done.'),
+      bash('echo told > ~/failed'),
+      answer('Told failed.'),
+      bash('echo told > ~/moved'),
+      answer('Told moved.'),
+      ...Array(4).fill(answer('Noted.')),
+    ],
+    'mkdir ~/kb'
+  );
+  const cp = [
+    '#!/bin/bash',
+    '[[ "$*" != *"/base/. "* ]] || { echo "cp: SAID-BY-CP" >&2; exit 1; }',
+    'PATH=/usr/bin exec cp "$@"',
+  ].join('\n');
+  const seen = await staged(
+    page,
+    'the message about a command',
+    async (given) => {
+      const { guest, said, go, licks, until, cone, local, close, root, model } = globalThis.r;
+      await root(given.setup);
+      await guest('Start it.');
+      await said('Guest done.');
+      await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
+      const out = {};
+      for (const [at, name] of ['failed', 'moved'].entries()) {
+        if (name === 'moved') await go('plant');
+        await cone('memory dream');
+        await until(() => licks().length > at, name);
+        await said(`Told ${name}.`);
+        out[name] = (await root(`test -e /home/cone/${name}`)).status;
+        out[`${name}Listed`] = (await root('memory dreams')).stdout;
+      }
+      out.licks = JSON.stringify(model.agent.messages().filter(({ role }) => role === 'lick'));
+      await close();
+      return out;
+    },
+    {
+      setup: `${dreamSettings({ bundles: ['/home/cone/kb'] })} && mkdir -p /srv /usr/local/bin && printf '%s' '${cp}' > /usr/local/bin/cp && chmod 755 /usr/local/bin/cp`,
+    }
+  );
+  assert.equal(seen.failed, 0);
+  assert.equal(seen.moved, 1);
+  assert.match(seen.failedListed, /\/home\/cone\/kb couldn't be copied: cp: SAID-BY-CP$/m);
+  assert.match(
+    seen.movedListed,
+    /^failed\tcone\tkb \/home\/cone\/kb\t\S+\t\/srv is a home or a top folder/m
+  );
+  assert.match(seen.licks, /\/home\/cone\/kb couldn't be copied"/);
+  assert.match(seen.licks, /`memory dreams` shows what the command said/);
+  assert.doesNotMatch(seen.licks, /SAID-BY-CP/);
+});

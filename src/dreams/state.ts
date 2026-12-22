@@ -2,6 +2,10 @@ import type { Context } from '@earendil-works/chord/context';
 import { defineDoc } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { boundedDeltas } from '../checkpoints.ts';
+import { plain } from '../files/tell.ts';
+import type { Trust } from '../files/trust.ts';
+import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
+import { UNKNOWN } from '../guests/tags.ts';
 import type { EnvTargetLike } from '../kernel/env.ts';
 import type { LickEvent } from '../licks/licks.ts';
 import type { DreamKernel } from './kernel.ts';
@@ -49,7 +53,24 @@ export type DreamEnv = (
   context: Context
 ) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>;
 
-export type DreamAttach = { kernel?: DreamKernel; licks?: DreamLicks; env?: DreamEnv };
+export type DreamAttach = {
+  kernel?: DreamKernel;
+  licks?: DreamLicks;
+  env?: DreamEnv;
+  trust?: Pick<Trust, 'marks'>;
+};
+
+export async function marksAt(
+  { trust }: DreamAttach,
+  paths: readonly string[],
+  context: Context
+): Promise<InheritedTaint[]> {
+  const found = paths.map((path) => trust?.marks(path, context).catch(() => [UNKNOWN]) ?? []);
+  return distinctTaints((await Promise.all(found)).flat());
+}
+
+export const marked = (lick: LickEvent, taints: InheritedTaint[]): LickEvent =>
+  taints.length ? { ...lick, taints, followUp: true } : lick;
 
 export type Queued = { cone: string; name?: string; jobs: Job[]; off: string | null };
 
@@ -75,7 +96,7 @@ export function offLick(
     channel: 'fswatch',
     source: 'dreams:knowledge-bases',
     title: "Knowledge-base dreams don't run",
-    text: `Cone ${name} would file what it learns into ${roots.join(', ')} when it dreams, but ${reason}.`,
+    text: `Cone ${name} would file what it learns into ${roots.map(plain).join(', ')} when it dreams, but ${reason}.`,
     body: `A knowledge-base dream runs bash as a kernel user of its own that may write only the bundle, and only users: 'enforce' makes the kernel hold it to that. Start SLICC's kernel with users: 'enforce' to turn them on. To stop filing instead, set "dream": { "bundles": [] } in ~/.pi/agent/settings.json (or run wiki config unset root). The memory dream runs either way. The rules are in the slicc-agent README, "Dreams".`,
     target: `cone:${cone}`,
     severity: 'warn',
@@ -83,13 +104,15 @@ export function offLick(
   };
 }
 
-export function problemLick(job: Job, problem: string): LickEvent {
+export function problemLick(job: Job, problem: string, more = false): LickEvent {
+  const root = plain(job.root as string);
+  const details = more ? ' `memory dreams` shows what the command said.' : '';
   return {
     channel: 'fswatch',
-    source: `dreams:${job.root}`,
-    title: `A knowledge-base dream can't run: ${job.root}`,
-    text: problem,
-    body: `Cone ${job.name}'s dream into ${job.root} was skipped. The rules are in the slicc-agent README, "Dreams".`,
+    source: `dreams:${root}`,
+    title: `A knowledge-base dream can't run: ${root}`,
+    text: plain(problem),
+    body: `Cone ${job.name}'s dream into ${root} was skipped.${details} The rules are in the slicc-agent README, "Dreams".`,
     target: `cone:${job.cone}`,
     severity: 'warn',
     eventId: `dreams\n${job.cone}\n${job.root}\n${problem}`,

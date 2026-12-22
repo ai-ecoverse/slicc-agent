@@ -80,7 +80,7 @@ export function setupMemory(registry: Registry): MemorySetup {
         (host) => connect({ ...host, dreamOf: dreaming.dreamOf }),
         context
       );
-      dreaming.attach(dreams ?? {});
+      dreaming.attach({ ...dreams, trust: options.trust });
       const host = await ready;
       const stop = watchCones(host, [idle, compaction, dreaming.idle], context);
       void retryOwed(host, schedule, context).catch(() => undefined);

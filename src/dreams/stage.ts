@@ -18,6 +18,7 @@ import {
 import {
   type Bundle,
   bundleOf,
+  CommandFailed,
   coneGrantScripts,
   coneProblem,
   type DreamKernel,
@@ -117,9 +118,7 @@ export async function stageBundle(
   } else {
     const granted = await grant(kernel, shell, { bundle, root: reached.root, job }, context);
     if (granted.code !== 0)
-      return {
-        problem: `the dream's user couldn't be given ${reached.root}: ${granted.err.trim()}`,
-      };
+      throw new CommandFailed(`the dream's user couldn't be given ${reached.root}`, granted.err);
   }
   try {
     return await stageSources(staging, { bundle, env, reached, copy }, context);
