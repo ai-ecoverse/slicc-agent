@@ -76,7 +76,7 @@ export function systemSection(facts: SystemFacts): string {
   const missing = RUNTIMES.filter((name) => !facts.commands.includes(name));
   return [
     `You run in SLICC, with slicc-agent ${facts.version} in /opt/agent. Work in /home and /tmp; /os and /opt are the system, so change them only when asked.`,
-    `Install tools with \`pnpm add -g <package>\` (there is no ipk${man ? '' : NO_MAN}); /etc/slicc/optional.json lists the tested packages and their commands.${man ? MAN : ''}`,
+    `Install tools with \`cd ~ && pnpm add -g <package>\` (there is no ipk${man ? '' : NO_MAN}); /etc/slicc/optional.json lists the tested packages and their commands. Run global installs (\`npm i -g\` too), \`pnpm dlx\`, \`pnpm create\` and \`npm create\` from the home directory, not inside a project folder.${man ? MAN : ''}`,
     ...(facts.commands.includes('upskill') ? [UPSKILL] : []),
     `Network: requests go through ${facts.transport}. localhost and 127.0.0.1 are this sandbox's own loopback, not the user's computer.`,
     ...(facts.browser
