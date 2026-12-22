@@ -34,6 +34,7 @@ import {
   heldKind,
   knownTier,
   MAX_DELAY,
+  ofSeat,
   personOnly,
   prune,
   REASONS,
@@ -691,7 +692,7 @@ export async function attachApprovals(
     async withdrawSeat(seat, using) {
       return (
         await serial(
-          withdrawWhere((item) => item.seat === seat, REASONS.revoked),
+          withdrawWhere((item) => ofSeat(item, seat), REASONS.revoked),
           using
         )
       ).length;

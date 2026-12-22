@@ -25,6 +25,7 @@ export type ApprovalRequester = {
   kind: 'guest' | 'agent' | 'user' | 'program';
   name: string;
   seat?: string;
+  guests?: string[];
   agentId?: string;
   where?: string;
   device?: string;
@@ -239,9 +240,13 @@ export type SudoApprover = 'user' | 'agent';
 export const sudoApprover = (value: unknown): SudoApprover =>
   value === 'agent' ? 'agent' : 'user';
 
+export const ofSeat = (item: Pick<Approval, 'seat' | 'requester'>, seat: string): boolean =>
+  item.seat === seat || item.requester.guests?.includes(seat) === true;
+
 export const personOnly = (item: Pick<ApprovalDraft, 'kind' | 'detail' | 'requester'>): boolean =>
   item.kind === 'extension' ||
   item.requester.kind === 'program' ||
+  item.requester.guests !== undefined ||
   (item.kind === 'sudo' && (item.detail as SudoDetail).validate === true);
 
 export const tierOf = (

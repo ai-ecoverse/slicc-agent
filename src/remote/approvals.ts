@@ -21,12 +21,13 @@ export interface LinkApproval {
 }
 
 function linked(item: Approval, agentName: string | undefined): LinkApproval {
-  const { kind, name, where } = item.requester;
+  const { kind, name, where, guests } = item.requester;
+  const shown = guests ? name : agentName;
   return {
     id: item.id,
     kind: item.kind,
     ...(item.agentId ? { agentId: item.agentId } : {}),
-    ...(agentName ? { agentName } : {}),
+    ...(shown ? { agentName: shown } : {}),
     requester: { kind, name, ...(where ? { where } : {}) },
     detail: structuredClone(item.detail),
     tier: item.tier,

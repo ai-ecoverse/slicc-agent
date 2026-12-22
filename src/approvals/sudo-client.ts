@@ -5,7 +5,7 @@ import { AgentSudoService, SUDO_METHODS } from '../services.ts';
 import { bound, type Remote } from '../serving.ts';
 import type { State } from '../state.ts';
 import type { PortEndpoint } from '../wire.ts';
-import { attributed, started, UNATTRIBUTED } from './attributed.ts';
+import { attributed, guestTagged, started, UNATTRIBUTED } from './attributed.ts';
 import { personal } from './people.ts';
 import { EXPIRED, REASONS } from './reasons.ts';
 import type { Approval } from './record.ts';
@@ -32,6 +32,8 @@ export const JUDGE_DENIED = 'sudo: denied by the approval judge';
 
 export const NO_TIMESTAMP =
   "sudo: SLICC can't tell who started this program, so it can't start a timestamp";
+
+export const GUEST_TIMESTAMP = "sudo: a guest's run can't start a timestamp";
 
 export const STOPPED = 'sudo: denied, and the owner stopped this turn';
 
@@ -197,8 +199,11 @@ export async function askSudo(
   stop?: AbortSignal
 ): Promise<SudoReply> {
   const { signal } = options;
-  const known = started({ stamp: request });
-  if (request.validate === true && !known) return { answer: 'deny', message: NO_TIMESTAMP };
+  const asked = { stamp: request };
+  const guest = guestTagged(asked);
+  const stamps = started(asked) && !guest;
+  if (request.validate === true && !stamps)
+    return { answer: 'deny', message: guest ? GUEST_TIMESTAMP : NO_TIMESTAMP };
   const link = await open(endpoint, stop);
   const ending = new AbortController();
   const end = () => ending.abort();
@@ -222,7 +227,7 @@ export async function askSudo(
       return 'deny';
     }
     if (asked.id === null) throw new Error(asked.error);
-    const signals = { signal, stop, stamps: request.timestamp === true && known };
+    const signals = { signal, stop, stamps: request.timestamp === true && stamps };
     const { answer, aborted } = await settled(link.approvals, asked.id, signals, link.ended);
     if (aborted === EXPIRED) await timedOut(link, asked.id, request.expiresAt);
     else if (aborted)

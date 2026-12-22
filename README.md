@@ -225,6 +225,8 @@ Approvals cover a guest's message, every tool call in a guest's run, the owner's
 
 **A program SLICC can't identify is untrusted.** That is one that doesn't run as root and carries no mark of the agent, person or sprinkle that started it. Its `sudo` waits for a person and is shown as such a program, without the judge, Always or Run now, and starts no sudo timestamp. It can't capture the screen, camera or microphone.
 
+**A `sudo` from a guest's run says so.** It names the guest and the cone, and waits for a person, without the judge, Always or a sudo timestamp. When the guest's seat ends, it's withdrawn.
+
 ### Approval policy
 
 Owner devices set it with `approvalPolicySet`: `sudo.approver` (`user`, or `agent` for the judge), `sudo.runLate.maxAgeMinutes` (1440; `0` turns Run now off), `owner.tools` (`off`, `user` or `agent`), `guests.maxSeatDays` (30) and the gates guests may use.

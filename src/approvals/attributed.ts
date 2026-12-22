@@ -57,5 +57,7 @@ export const asRoot = (request: unknown): boolean => stampOf(request).uid === 0;
 export const started = (request: unknown): boolean =>
   asRoot(request) || starterOf(request) !== undefined;
 
-export const identified = (request: unknown): boolean =>
-  started(request) || stampTags(request).some((tag) => tag.startsWith(TAINT_TAG));
+export const guestTagged = (request: unknown): boolean =>
+  stampTags(request).some((tag) => tag.startsWith(TAINT_TAG));
+
+export const identified = (request: unknown): boolean => started(request) || guestTagged(request);
