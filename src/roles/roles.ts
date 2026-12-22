@@ -160,7 +160,7 @@ export function parseRole(
   path: string,
   warnings: string[]
 ): Role | undefined {
-  const { fields, body, problems } = parseFrontmatter(
+  const { fields, body, problems, unread } = parseFrontmatter(
     text,
     ['memory'],
     [...APPLIED].filter((key) => key !== 'name' && key !== 'description')
@@ -170,6 +170,10 @@ export function parseRole(
   const description = fields.description;
   if (typeof name !== 'string' || typeof description !== 'string') {
     warnings.push(`${path}: an agent file needs a name and a description; skipped`);
+    return undefined;
+  }
+  if (unread?.includes('tools')) {
+    warnings.push(`${path}: its list of tools can't be read; skipped`);
     return undefined;
   }
   for (const key of Object.keys(fields))
