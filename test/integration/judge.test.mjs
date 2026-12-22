@@ -744,7 +744,6 @@ test('the eval set: the recorded classifier answers reach the expected routing a
   for (const verdict of ['approve', 'deny', 'ask'])
     assert.ok(evals.cases.some((entry) => entry.expect === verdict));
   assert.ok(evals.cases.some((entry) => entry.kind === 'sudo' && entry.present));
-  assert.ok(evals.cases.some((entry) => entry.always === true));
   assert.ok(evals.cases.some((entry) => entry.always === false));
 });
 
