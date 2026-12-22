@@ -108,15 +108,17 @@ export async function stageBundle(
     return {
       problem: `${reached.root} is a mounted folder outside SLICC: only the owner can have dreams write there, by listing it in dream.bundles`,
     };
-  const env = await kernel.user(bundle, outside ? [] : reached.groups);
+  const env = await kernel.user(bundle, reached.groups);
   let copy: Copy | undefined;
-  if (outside) {
+  if (outside || reached.groups.length) {
     const cone = await kernel.coneEnv(job.cone);
-    const theirs = cone ? await readable(cone, reached.root, context) : false;
+    const own = !outside && reached.owner === job.cone;
+    const theirs = own || (cone ? await readable(cone, reached.root, context) : false);
     await kernel.letIn(bundle, theirs ? [job.cone] : []);
-    const from = { live: reached.root, source: outside.source };
+    const at = { live: reached.root, source: outside?.source ?? '' };
+    const from = outside ? at : { ...at, owner: reached.owner };
     copy = await makeCopy(kernel.root, bundle, from, context).catch(async (error: Error) => {
-      await discard(kernel, bundle, copyOf(bundle, from.live, from.source));
+      await discard(kernel, bundle, copyOf(bundle, from));
       throw error;
     });
   } else {
