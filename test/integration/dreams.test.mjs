@@ -55,9 +55,10 @@ const helpers = () => {
       },
       kernel: users
         ? {
-            connect: ({ user, agentId } = {}) => {
+            connect: async ({ user, agentId } = {}) => {
               window.connected.push([user, agentId]);
-              return kernel.connect(user ? { user, tag: agentId } : undefined);
+              const port = await kernel.connect(user ? { user, tag: agentId } : undefined);
+              return window.guard?.(port, agentId) ?? port;
             },
             users: kernel.users,
             groups: kernel.groups,
@@ -705,64 +706,64 @@ const HELD = [
   'exec "${0##*/}" "$@"',
 ].join('\n');
 
-test('dreams: a dream over a mounted folder whose worker restarts while the folder is copied and again while the changes are written back waits for what the earlier worker started and still writes them all', async (t) => {
-  const page = await chrome.page(t);
-  await page.init(helpers);
-  await page.init(folders);
-  await page.goto('/');
-  const steps = [
-    tool('bash', { command: 'cp -r many more; echo one > one.md; rm gone.md' }),
-    { answer: 'Filed.' },
-  ];
-  const seen = await staged(
-    page,
-    'the restarted write-back',
-    async (given) => {
-      await window.bootFolder(given);
-      await window.pending[0].insert();
-      await window.sh(
-        'mkdir -p /mnt/kb/wiki/many && cd /mnt/kb/wiki && echo gone > gone.md && for i in {1..5}; do echo $i > many/$i.md; done',
-        'cone'
-      );
-      await window.sh(
-        `mkdir -p /usr/local/bin && cd /usr/local/bin && printf '%s' '${given.held}' | tee cp sleep >/dev/null && chmod 755 cp sleep`
-      );
-      await window.closeGate('copy');
-      await window.sh('memory dream', 'cone');
-      await window.atWork('ls /tmp/at-copy', '/tmp/at-copy\n', 'copying');
-      const copying = (await window.sh('ls /var/lib/slicc/agent/dreams/*/ready')).status;
-      await window.owner.restart();
-      await window.atWork('ls /tmp/waits', '/tmp/waits\n', 'waiting for the copy');
-      await window.closeGate('write');
-      await window.openGate('copy');
-      await window.atWork('ls /tmp/at-write', '/tmp/at-write\n', 'write-back');
-      const early = await window.dreams();
-      await window.sh('rm /tmp/waits');
-      await window.owner.restart();
-      await window.atWork('ls /tmp/waits', '/tmp/waits\n', 'waiting for the write-back');
-      await window.openGate('write');
-      await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
-      const listed = await window.dreams();
-      const after = (
-        await window.sh('cd /mnt/kb/wiki && echo * && cat more/*.md | wc -l && cat one.md')
-      ).stdout;
-      const left = (await window.sh('ls /var/lib/slicc/agent/dreams')).stdout;
-      await window.owner.release();
-      return { copying, early, listed, after, left };
-    },
-    {
-      steps,
-      prepare: folderSettings([]),
-      held: HELD,
-      extra: [['persist', '/.slicc/test-dream-resume']],
-    }
-  );
-  assert.notEqual(seen.copying, 0);
-  assert.match(seen.early, /^running\tcone\tkb /m);
-  assert.match(seen.listed, /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\.$/m);
-  assert.equal(seen.after, 'many more one.md\n5\none\n');
-  assert.equal(seen.left, '');
-});
+for (const [at, what] of [
+  ['copy', 'the folder is copied'],
+  ['write', 'the changes are written back'],
+])
+  test(`dreams: a dream over a mounted folder whose worker restarts while ${what} waits for what the earlier worker started and still writes every change`, async (t) => {
+    const page = await chrome.page(t);
+    await page.init(helpers);
+    await page.init(folders);
+    await page.goto('/');
+    const steps = [
+      tool('bash', { command: 'cp -r many more; echo one > one.md; rm gone.md' }),
+      { answer: 'Filed.' },
+    ];
+    const seen = await staged(
+      page,
+      `the restart while ${what}`,
+      async (given) => {
+        await window.bootFolder(given);
+        await window.pending[0].insert();
+        await window.sh(
+          'mkdir -p /mnt/kb/wiki/many && cd /mnt/kb/wiki && echo gone > gone.md && for i in {1..5}; do echo $i > many/$i.md; done',
+          'cone'
+        );
+        await window.sh(
+          `mkdir -p /usr/local/bin && cd /usr/local/bin && printf '%s' '${given.held}' | tee cp sleep >/dev/null && chmod 755 cp sleep`
+        );
+        await window.closeGate(given.at);
+        await window.sh('memory dream', 'cone');
+        await window.atWork(`ls /tmp/at-${given.at}`, `/tmp/at-${given.at}\n`, 'the held step');
+        const ready = (await window.sh('ls /var/lib/slicc/agent/dreams/*/ready')).status;
+        const early = await window.dreams();
+        await window.sh('rm -f /tmp/waits');
+        await window.owner.restart();
+        await window.atWork('ls /tmp/waits', '/tmp/waits\n', 'the wait for the earlier worker');
+        await window.openGate(given.at);
+        await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
+        const listed = await window.dreams();
+        const after = (
+          await window.sh('cd /mnt/kb/wiki && echo * && cat more/*.md | wc -l && cat one.md')
+        ).stdout;
+        const left = (await window.sh('ls /var/lib/slicc/agent/dreams')).stdout;
+        await window.owner.release();
+        return { copied: ready === 0, early, listed, after, left };
+      },
+      {
+        steps,
+        prepare: folderSettings([]),
+        held: HELD,
+        at,
+        extra: [['persist', `/.slicc/test-dream-resume-${at}`]],
+      }
+    );
+    assert.equal(seen.copied, at === 'write');
+    assert.match(seen.early, /^running\tcone\tkb /m);
+    assert.match(seen.listed, /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\.$/m);
+    assert.equal(seen.after, 'many more one.md\n5\none\n');
+    assert.equal(seen.left, '');
+  });
 
 const HOME_DREAM = [
   'cat old.md > seen.md',
@@ -1368,7 +1369,7 @@ test('dreams: a knowledge-base dream runs only the allowed commands, all as its 
       idleMinutes: 0,
       memory: false,
       bundles: ['/home/cone/kb'],
-      allow: { tools: ['-edit'], commands: ['id', '-find'] },
+      allow: { tools: ['-edit', '-ls', '-grep'], commands: ['id', '-find'] },
     },
   });
   const prepare = [
@@ -1381,6 +1382,8 @@ test('dreams: a knowledge-base dream runs only the allowed commands, all as its 
     tool('read', { path: '/home/cone/private.md' }),
     tool('read', { path: `/home/dream-${key}/sources/transcript.md` }),
     tool('edit', { path: 'a.md', edits: [{ oldText: 'x', newText: 'y' }] }),
+    tool('ls', {}),
+    tool('grep', { pattern: 'teal' }),
     { answer: 'Filed.' },
   ];
   const seen = await staged(
@@ -1418,8 +1421,8 @@ test('dreams: a knowledge-base dream runs only the allowed commands, all as its 
     },
     { steps, prepare }
   );
-  const [curl, pipe, redirect, read, write, find, socket, host, hosted, coneRead, ownRead, edit] =
-    seen.results;
+  const [curl, pipe, redirect, read, write, find, socket, host, hosted, ...more] = seen.results;
+  const [coneRead, ownRead, edit, ls, grep] = more;
   assert.match(curl, /Refused: curl isn't allowed in a dream\./);
   assert.match(pipe, /Refused: sh never runs in a dream\./);
   assert.match(
@@ -1439,6 +1442,8 @@ test('dreams: a knowledge-base dream runs only the allowed commands, all as its 
   assert.match(coneRead, /private teal/);
   assert.match(ownRead, /\(no turns\)/);
   assert.match(edit, /Tool edit is not available/);
+  assert.match(ls, /Tool ls is not available/);
+  assert.match(grep, /Tool grep is not available/);
   assert.match(seen.files.who, /^dream-[0-9a-f]{10}\n$/);
   assert.equal(seen.files.copy, '');
   assert.equal(seen.files.owners, 'cone\ncone\n');
@@ -1553,6 +1558,185 @@ test("dreams: outside the bundle, a dream's read tool follows a link to a regula
   assert.match(shm, /it leads into \/dev/);
   for (const refused of [pipe, topipe]) assert.match(refused, /Not a regular file/);
   assert.match(gone, /ENOENT: \/home\/cone\/gone/);
+});
+
+const toolNames = ({ messages }) =>
+  messages.flatMap(({ toolsAdded }) => (toolsAdded ?? []).map(({ name }) => name));
+
+const looks = () => {
+  window.lookAround = async (given) => {
+    await window.boot(given.steps, 'enforce', given.prepare);
+    await when(
+      [every(200)],
+      async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+      'the cone user'
+    );
+    const made = await window.sh(given.files, 'cone');
+    if (given.others) await window.sh(given.others);
+    if (given.hello) await window.connection.prompt(given.hello);
+    await window.sh('memory dream', 'cone');
+    await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+    const requests = await window.requests();
+    const [results] = await window.dreamResults();
+    const connected = window.connected.filter(([, agentId]) => agentId?.startsWith('dream:'));
+    await window.owner.release();
+    return {
+      made: made.status + made.stderr,
+      results,
+      first: requests[0],
+      last: requests.at(-1),
+      connected: connected.length,
+      listings: window.listings,
+    };
+  };
+};
+
+const inHome = (path) => ({ path: `/home/cone/${path}` });
+
+test("dreams: a dream lists and searches what its cone can read, without leaving a folder through a link or running in circles, and a cone isn't offered these tools", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(looks);
+  await page.goto('/');
+  const files = [
+    'mkdir -p ~/kb ~/notes/deep ~/notes/.git && cd ~/notes',
+    'echo "about tealish things" > ~/kb/old.md',
+    'printf "one\\nI am TEALISH.\\nthree\\n" > a.md && echo tealish > deep/b.txt',
+    'printf "tealish\\0" > bin && echo tealish > .git/x && mkfifo pipe',
+    'ln -s .. loop && ln -s /srv/out out && ln -s /proc/self self',
+  ].join(' && ');
+  const others =
+    'mkdir -p /srv/out /home/cone/shut && echo tealish | tee /srv/out/x.md > /home/cone/shut/x.md && chmod 700 /home/cone/shut';
+  const steps = [
+    { answer: 'Hello.' },
+    tool('ls', inHome('notes')),
+    tool('ls', inHome('notes/out')),
+    tool('ls', inHome('notes/self')),
+    tool('ls', { path: '/dev' }),
+    tool('ls', inHome('none')),
+    tool('ls', {}),
+    tool('grep', { pattern: 'tealish', ...inHome(''), ignoreCase: true, context: 1 }),
+    tool('grep', { pattern: 'tealish', ...inHome('notes'), glob: 'deep/**/*.txt' }),
+    tool('grep', { pattern: 'tealish', ...inHome('notes/deep/b.txt') }),
+    tool('grep', { pattern: 'teal.*', ...inHome('notes') }),
+    tool('grep', { pattern: 'tealish' }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(page, 'the look around', (given) => window.lookAround(given), {
+    steps,
+    prepare: bundles('/home/cone/kb'),
+    files,
+    others,
+    hello: 'Hello?',
+  });
+  assert.equal(seen.made, '0');
+  const [notes, out, self, dev, none, own, all, some, one, plain, inside] = seen.results;
+  assert.equal(notes, '.git/\na.md\nbin\ndeep/\nloop@\nout@\npipe\nself@');
+  assert.equal(out, 'x.md');
+  assert.match(self, /^\/home\/cone\/notes\/self can't be read/);
+  assert.match(dev, /it leads into \/dev/);
+  assert.match(none, /ENOENT: \/home\/cone\/none/);
+  assert.equal(own, 'old.md');
+  assert.deepEqual(all.split('\n'), [
+    'kb/old.md:1: about tealish things',
+    'notes/a.md-1- one',
+    'notes/a.md:2: I am TEALISH.',
+    'notes/a.md-3- three',
+    'notes/deep/b.txt:1: tealish',
+    "[Some files or folders can't be read.]",
+  ]);
+  assert.equal(some, 'deep/b.txt:1: tealish');
+  assert.equal(one, 'b.txt:1: tealish');
+  assert.match(plain, /^Nothing found\. The text is looked for as it is/);
+  assert.equal(inside, 'old.md:1: about tealish things');
+  assert.ok(['ls', 'grep'].every((name) => toolNames(seen.last).includes(name)));
+  assert.ok(!['ls', 'grep'].some((name) => toolNames(seen.first).includes(name)));
+  assert.ok(toolNames(seen.first).includes('read'));
+});
+
+test("dreams: a dream's ls and grep stop at their limits and say so", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(looks);
+  await page.goto('/');
+  const files = [
+    'mkdir -p ~/kb ~/many ~/big && touch ~/many/{1..510}.md',
+    'for i in {1..150}; do echo "row $i"; done > ~/rows.md',
+    `deep=~/deep${'/d'.repeat(22)}; mkdir -p $deep; echo row > $deep/x.md; echo row > ~/deep/d/x.md`,
+    'head -c 1900000 /dev/zero | tr "\\0" a > ~/big/1.txt',
+    'for i in {2..11}; do cp ~/big/1.txt ~/big/$i.txt; done',
+    'head -c 2100000 /dev/zero | tr "\\0" a > ~/large.txt',
+  ].join(' && ');
+  const steps = [
+    tool('ls', inHome('many')),
+    tool('grep', { pattern: 'row', ...inHome('rows.md') }),
+    tool('grep', { pattern: 'row', ...inHome('deep') }),
+    tool('grep', { pattern: 'none', ...inHome('big') }),
+    tool('grep', { pattern: 'aaa', ...inHome('large.txt') }),
+    tool('grep', { pattern: 'aaa', ...inHome('big/1.txt') }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(page, 'the limits', (given) => window.lookAround(given), {
+    steps,
+    prepare: bundles('/home/cone/kb'),
+    files,
+  });
+  assert.equal(seen.made, '0');
+  const [many, rows, deep, big, large, long] = seen.results.map((text) => text.split('\n'));
+  assert.equal(many.length, 501);
+  assert.equal(many.at(-1), '[Only the first 500 of 510 entries are shown.]');
+  assert.deepEqual(rows.slice(99), [
+    'rows.md:100: row 100',
+    '[Stopped after 100 matches, there are more.]',
+  ]);
+  assert.deepEqual(deep, ['d/x.md:1: row', "[Folders more than 20 levels down weren't searched.]"]);
+  assert.equal(big.at(-1), '[Stopped after reading 20 MB, before it was done.]');
+  assert.equal(large.at(-1), "[Files larger than 2 MB weren't searched.]");
+  assert.equal(long[0], `1.txt:1: ${'a'.repeat(500)}…`);
+});
+
+const unlisting = () => {
+  window.listings = 0;
+  window.guard = (kernel, agentId) => {
+    if (!agentId?.endsWith(':reads')) return kernel;
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => {
+      if (data.op !== 'fs' || data.method !== 'readdir') return kernel.postMessage(data);
+      window.listings += 1;
+      return port1.postMessage({ id: data.id, error: 'not allowed', code: 'EPERM' });
+    };
+    kernel.onmessage = ({ data }) => port1.postMessage(data);
+    return port2;
+  };
+};
+
+test("dreams: when the dream's read connection refuses to list folders, ls and grep say so once and ask no other connection, and grep still searches a file it is given", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(looks);
+  await page.init(unlisting);
+  await page.goto('/');
+  const steps = [
+    tool('ls', inHome('notes')),
+    tool('grep', { pattern: 'teal', ...inHome('notes') }),
+    tool('grep', { pattern: 'teal', ...inHome('notes/a.md') }),
+    tool('ls', {}),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(page, 'the refused listing', (given) => window.lookAround(given), {
+    steps,
+    prepare: bundles('/home/cone/kb'),
+    files: 'mkdir -p ~/kb ~/notes/deep && echo old > ~/kb/old.md && echo teal > ~/notes/a.md',
+  });
+  const refused =
+    /^SLICC doesn't let this dream list folders outside its bundle, so give the path of a file\.$/;
+  const [ls, grep, file, own] = seen.results;
+  assert.match(ls, refused);
+  assert.match(grep, refused);
+  assert.equal(file, 'a.md:1: teal');
+  assert.equal(own, 'old.md');
+  assert.equal(seen.listings, 2);
+  assert.equal(seen.connected, 2);
 });
 
 const script = (code) => tool('codemode', { code });

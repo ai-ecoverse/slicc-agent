@@ -69,6 +69,7 @@ export function setupMemory(registry: Registry): MemorySetup {
   registry.install(compaction.extension);
   registry.install(dreaming.extension);
   registry.install(dreaming.envExtension);
+  registry.install(dreaming.files);
   return {
     extension,
     tools: [tool],

@@ -1,7 +1,8 @@
 import { dreamPrompt, okfDreamPrompt } from '@ai-ecoverse/pi-durable-extras/dream';
 import type { ModelRef } from '@earendil-works/pi-durable';
 import type { InheritedTaint } from '../guests/guard.ts';
-import { type Allow, allowedText, allowOf, extraText } from './allow.ts';
+import { listed } from '../ran/shown.ts';
+import { type Allow, allowedText, allowOf, extraText, toolAllowed } from './allow.ts';
 import type { Copy } from './copy.ts';
 import type { Bundle } from './kernel.ts';
 import { SOURCES } from './kernel.ts';
@@ -68,6 +69,22 @@ export function actorOf(input: Pick<DreamInput, 'cone' | 'model'>): string {
     : `slicc/${input.cone}`;
 }
 
+const LOOKS = {
+  ls: 'list a folder with the ls tool',
+  grep: 'search files for a plain text with the grep tool',
+  read: 'read a file with the read tool, by its path',
+};
+
+function lookText(input: DreamInput, root: string): string {
+  const allow = input.allow ?? allowOf(undefined);
+  const ways = Object.entries(LOOKS)
+    .filter(([name]) => toolAllowed(allow, name))
+    .map(([, text]) => text);
+  const own = `Bash runs as this dream's own user, so ls, rg, find and the like in bash reach only ${root} and the source files.`;
+  if (!ways.length) return own;
+  return `${own} Elsewhere, as far as cone ${input.name} can read, you can ${listed(ways)}.`;
+}
+
 export function kbPrompt(input: DreamInput): string {
   const root = input.real ?? input.root ?? '';
   const sources = `${input.bundle?.home}/${SOURCES}`;
@@ -95,7 +112,7 @@ export function kbPrompt(input: DreamInput): string {
       search: '`wiki okf search --text <words>`',
       backlinks: '`wiki okf backlinks <id>`',
       orphans: '`wiki okf graph`',
-      write: `Bash runs as this dream's own user, so ls, rg, find and the like reach only ${root} and the source files. Read any other file that cone ${input.name} can read with the read tool, by its path; it opens regular files only. Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(input.allow ?? allowOf(undefined))}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.${extra ? ` ${extra}` : ''}`,
+      write: `${lookText(input, root)} Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(input.allow ?? allowOf(undefined))}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.${extra ? ` ${extra}` : ''}`,
       log: 'Log each change with `wiki log <Creation|Update|Deprecation> "<what changed, with links>"`.',
       index:
         'Never run `okf index` or `wiki okf index`: its index.md files may be written by hand.',
