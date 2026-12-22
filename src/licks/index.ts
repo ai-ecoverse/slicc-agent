@@ -47,7 +47,7 @@ export interface LicksSetup {
     options: {
       env: ExecutionEnv;
       home: string;
-      trust: Pick<Trust, 'file' | 'writing'>;
+      trust: Pick<Trust, 'file' | 'writing' | 'during'>;
       models?: Pick<Models, 'getModel'>;
       flushEvery?: number;
       activity?: Activity;

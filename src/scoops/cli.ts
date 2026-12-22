@@ -5,7 +5,7 @@ import type { Agents, AgentsState } from '../agents.ts';
 import { guestTagged, identified, recordedTags } from '../approvals/attributed.ts';
 import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
 import { reviewersOf } from '../guests/scoop.ts';
-import { taggedTaints } from '../guests/tags.ts';
+import { taggedTaints, UNKNOWN } from '../guests/tags.ts';
 import { CONE_PREFIX } from '../kernel/accounts.ts';
 import type { Lineage } from '../kernel/lineage.ts';
 import { resolve } from '../kernel/paths.ts';
@@ -302,6 +302,8 @@ async function refusedJob(deps: Deps, request: Request, context: Context): Promi
       severity: 'warn',
       coalesce: false,
       eventId: `unidentified:${request.user ?? ROOT_USER}:${job}:${request.as}`,
+      taints: [UNKNOWN],
+      followUp: true,
     },
     context
   );

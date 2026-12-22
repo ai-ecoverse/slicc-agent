@@ -202,3 +202,66 @@ test('a run a reload interrupts on a discovered model is resumed and answered', 
   assert.equal(seen.sent, true);
   assert.deepEqual(seen.shape, ['user:Wait.', 'tool', ANSWER]);
 });
+
+for (const who of ['owner', 'guest'])
+  test(`the session-reload lick about a background command from ${who === 'guest' ? "a guest's run starts a run with the guest's marks" : "the owner's run starts one without marks"}`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(page, [
+      { version: '6.6.0', calls: [bash('sleep 900 > /dev/null 2>&1 & echo started')] },
+      { version: '6.6.0' },
+    ]);
+    const seen = await staged(
+      page,
+      `a ${who}'s background command`,
+      async (who) => {
+        const { r } = globalThis;
+        if (who === 'owner') await r.prompt('Start it.');
+        else {
+          await r.local.control.guestOpen(
+            {
+              id: 'seat-1',
+              label: 'Anna',
+              agentId: 'cone',
+              expiresAt: null,
+              gates: { messages: 'off', tools: 'user' },
+            },
+            BACKGROUND_CONTEXT
+          );
+          const guest = await connectGuest(
+            await r.owner.port({ guest: { id: 'seat-1', label: 'Anna' } })
+          );
+          await guest.control.send(
+            { text: 'Start it.', whenBusy: 'followUp', requestId: null },
+            BACKGROUND_CONTEXT
+          );
+          const call = await r.until(
+            () => r.local.approvals.value.find(({ state }) => state === 'pending'),
+            'the call to review'
+          );
+          await r.model.approvals.decide(call.id, 'once');
+          await r.until(() => r.shape().at(-1)?.startsWith('said:'), "the guest's answer");
+          await guest.close();
+        }
+        await r.pause(2500);
+        await r.restart(true);
+        const lick = () =>
+          r
+            .entries()
+            .findIndex((entry) => entry.kind === 'pi.user' && r.text(entry).includes('<lick '));
+        const answered = () =>
+          lick() >= 0 &&
+          r
+            .entries()
+            .slice(lick())
+            .some(({ kind }) => kind === 'pi.assistant');
+        await r.until(answered, 'the answer to the reload');
+        const after = r.entries().slice(lick());
+        return {
+          listed: r.text(after[0]).includes('sleep 900'),
+          marked: after.some(({ kind }) => kind === 'slicc.tainted'),
+        };
+      },
+      who
+    );
+    assert.deepEqual(seen, { listed: true, marked: who === 'guest' });
+  });

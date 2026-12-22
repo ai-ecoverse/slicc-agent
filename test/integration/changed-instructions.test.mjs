@@ -679,3 +679,72 @@ test("a skill in a mounted folder changed while a guest's program was running st
   );
   assert.doesNotMatch(seen.told, /skills\/near/);
 });
+
+test("a watch's message about a file a guest's program created starts a run that is reviewed as the guest's, in the home folder and outside it, while one about the owner's own file doesn't", async (t) => {
+  const page = await chrome.page(t);
+  const watch = (name, path) =>
+    `echo '{"path":"${path}","message":"New file.","debounce":100}' > ~/.slicc/watches/${name}.json`;
+  const files =
+    'touch ~/inbox/from-guest; until [ -e /tmp/second ]; do sleep 0.2; done; touch /srv/inbox/from-guest';
+  await boot(
+    page,
+    [
+      bash(once('drop', files)),
+      answer('Guest done.'),
+      bash('touch /tmp/by-home'),
+      answer('Home done.'),
+      bash('touch /tmp/by-srv'),
+      answer('Outside done.'),
+      bash('touch /tmp/by-own'),
+      answer('Own done.'),
+      ...Array(4).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.slicc/watches ~/inbox',
+      watch('home', '~/inbox'),
+      watch('outside', '/srv/inbox'),
+    ].join('; ')
+  );
+  const seen = await staged(page, "a watch's message", async () => {
+    const { guest, said, root, cone, until, pause, local, model, close } = globalThis.r;
+    await root('mkdir -p /srv/inbox && chown cone:cone /srv/inbox');
+    await cone('touch ~/.slicc/watches/outside.json');
+    await pause(1500);
+    await guest('Start it.');
+    await said('Guest done.');
+    await pause(2500);
+    const review = async (what) => {
+      const item = await until(
+        () => local.approvals.value.find(({ state }) => state === 'pending'),
+        what
+      );
+      await model.approvals.decide(item.id, 'deny');
+      return [item.kind, item.requester.name, item.detail.summary];
+    };
+    const made = async (name) => (await root(`test -e /tmp/by-${name}`)).status === 0;
+    const out = { reviews: [] };
+    await root('touch /tmp/drop');
+    out.reviews.push(await review('the review of the first call'));
+    await said('Home done.');
+    await pause(2500);
+    await root('touch /tmp/second');
+    out.reviews.push(await review('the review of the second call'));
+    await said('Outside done.');
+    await root('touch /tmp/drop-end');
+    await pause(6000);
+    await cone('echo mine > ~/inbox/mine');
+    await said('Own done.');
+    out.made = [await made('home'), await made('srv'), await made('own')];
+    out.pending = local.approvals.value.filter(({ state }) => state === 'pending').length;
+    await close();
+    return out;
+  });
+  assert.deepEqual(seen, {
+    reviews: [
+      ['guest-tool', 'Anna', 'touch /tmp/by-home'],
+      ['guest-tool', 'Anna', 'touch /tmp/by-srv'],
+    ],
+    made: [false, false, true],
+    pending: 0,
+  });
+});

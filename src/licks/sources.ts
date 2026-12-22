@@ -32,7 +32,7 @@ export interface LickSourcesOptions {
   cone: () => Conversation;
   env: ExecutionEnv;
   home: string;
-  trust: Pick<Trust, 'file' | 'writing'>;
+  trust: Pick<Trust, 'file' | 'writing' | 'during'>;
   licks: Licks;
   flushEvery?: number;
   activity?: Activity;
@@ -262,7 +262,7 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
       const retarget = (event: LickEvent, context: Context) =>
         deliver({ ...event, target: scopedTarget(event.target, place.cone) }, context);
       const at = place.env ?? env;
-      found = new Watches(at, configFiles(at, trust), retarget, place.home, options.activity);
+      found = new Watches(at, trust, retarget, place.home, options.activity);
       watching.set(place.dir, found);
     }
     return found;

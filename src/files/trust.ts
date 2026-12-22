@@ -1,7 +1,6 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { Agents, AgentsState } from '../agents.ts';
-import type { InheritedTaint } from '../guests/guard.ts';
 import { GuestsDoc } from '../guests/seats.ts';
 import { taintTag, UNKNOWN } from '../guests/tags.ts';
 import type { KernelFs } from '../kernel/client.ts';
@@ -12,6 +11,7 @@ import { endedBetween, SLACK_MS } from './around.ts';
 import { digestOf, type Looked, looker, type Part, shaOf } from './digest.ts';
 import { type FileRecord, type FileTrust, FileTrustDoc, type Mark, type Mounted } from './doc.ts';
 import { judging, lastSeen } from './judge.ts';
+import { type PlaceTrust, placeTrust } from './places.ts';
 import { presenceLog, started } from './presence.ts';
 import { guarded, type SkillTrust, skillTrust } from './skills.ts';
 import { teller } from './tell.ts';
@@ -36,9 +36,8 @@ const watched = (path: string): boolean =>
   (NAMES.includes(path.slice(path.lastIndexOf('/') + 1)) ||
     FOLDERS.some((folder) => path.includes(folder)));
 
-export interface Trust extends SkillTrust {
+export interface Trust extends SkillTrust, PlaceTrust {
   file(path: string, bytes: Uint8Array, context: Context): Promise<Mark | null>;
-  marks(path: string, context: Context): Promise<InheritedTaint[]>;
   writing(
     path: string,
     bytes: Uint8Array,
@@ -259,13 +258,7 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
       }
     },
     ...skillTrust({ look, decide, now, spans, unsure }),
-    async marks(path, using) {
-      if (!guarded(path)) return [];
-      const placed = await look.place(path);
-      const times = (await look.times(path)) ?? { changed: placed.links, modified: placed.links };
-      const { taints, unknown } = byTime(await read(using), times, placed, undefined);
-      return unknown && !taints.length ? [UNKNOWN] : taints;
-    },
+    ...placeTrust({ look, byTime, now, doc: read, spans }),
     async writing(path, bytes, tag, write) {
       const real = await fs.realpath(path).catch(() => path);
       if (!watched(path) && !watched(real)) return write();

@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv, FileChange, FileWatcher } from '@earendil-works/pi-durable/env';
 import type { Trust } from '../files/trust.ts';
 import type { Activity } from '../kernel/activity.ts';
+import { RESCAN_MS } from '../kernel/watch.ts';
 import { type ConfigError, parseWatch, type WatchEntry } from './config.ts';
 import { glob } from './glob.ts';
 import type { LickEvent } from './licks.ts';
@@ -15,6 +16,7 @@ interface Watching {
   watcher?: FileWatcher;
   timer?: ReturnType<typeof setTimeout>;
   paths: Set<string>;
+  since?: number | undefined;
 }
 
 export interface ConfigFiles {
@@ -58,20 +60,22 @@ export class Watches {
   readonly #env: ExecutionEnv;
   readonly #deliver: Deliver;
   readonly #files: ConfigFiles;
+  readonly #trust: Pick<Trust, 'file' | 'during'>;
   readonly #home: string;
   readonly #watching = new Map<string, Watching>();
   readonly #activity: Activity | undefined;
 
   constructor(
     env: ExecutionEnv,
-    files: ConfigFiles,
+    trust: Pick<Trust, 'file' | 'during'>,
     deliver: Deliver,
     home: string,
     activity?: Activity
   ) {
     this.#env = env;
     this.#deliver = deliver;
-    this.#files = files;
+    this.#files = configFiles(env, trust);
+    this.#trust = trust;
     this.#home = home;
     this.#activity = activity;
   }
@@ -82,8 +86,12 @@ export class Watches {
 
   async #fire(watch: Watching, context: Context): Promise<void> {
     const paths = [...watch.paths].sort();
+    const late = watch.watcher?.mode === 'polling' ? RESCAN_MS : 0;
+    const from = (watch.since ?? Date.now()) - late;
     watch.paths.clear();
+    watch.since = undefined;
     if (!paths.length) return;
+    const taints = await this.#trust.during(paths, from, context);
     const items: string[] = [];
     for (const path of paths) {
       const exists = await this.#env.exists(path, context);
@@ -101,6 +109,7 @@ export class Watches {
         items,
         target: entry.target,
         ...(entry.triage ? { triage: entry.triage } : {}),
+        ...(taints.length ? { taints, followUp: true } : {}),
       },
       context
     );
@@ -113,6 +122,7 @@ export class Watches {
         watch.paths.add(path);
     }
     if (!watch.paths.size) return;
+    watch.since ??= Date.now();
     clearTimeout(watch.timer);
     watch.timer = setTimeout(() => {
       void this.#fire(watch, context).catch(() => undefined);
