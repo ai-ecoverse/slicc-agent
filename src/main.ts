@@ -56,7 +56,7 @@ import { type ProcessGroups, processGroups } from './kernel/groups.ts';
 import { backgroundJobs } from './kernel/jobs.ts';
 import { CLEAN_TAG } from './kernel/sightings.ts';
 import { adminOver, type UserClient, type UserClients, userClients } from './kernel/users.ts';
-import { AGENT_DIR, ROOT_HOME, ROOT_USER } from './layout.ts';
+import { AGENT_DIR, type Layout, ROOT_HOME, ROOT_USER } from './layout.ts';
 import {
   attachWorkerLease,
   closeWorkerLease,
@@ -649,8 +649,8 @@ function trusting(client: KernelClient, groups: ProcessGroups, opened: () => Age
   };
 }
 
-function changesOf({ agents }: Agent, env: ExecutionEnv, vault: Vault) {
-  return attachChanges({ agents, env, reloadMs: CHANGES_MS, floor: vault.state });
+function changesOf({ agents }: Agent, env: ExecutionEnv, vault: Vault, users?: Layout) {
+  return attachChanges({ agents, env, users, reloadMs: CHANGES_MS, floor: vault.state });
 }
 
 function monitorOf(kernel: KernelClient, groups: ProcessGroups, users: UserClients | undefined) {
@@ -824,7 +824,7 @@ export async function start(
     sprinkles,
     memory: memoryRuntime,
     freezer,
-    changes: changesOf(agent, home, vault),
+    changes: changesOf(agent, home, vault, people?.layout),
     pages,
     labels: await attachLabels({ ...agent, label: titles.label, vault: vault.state, intents }),
     previews: createPreviews({ fetch: transport }),
