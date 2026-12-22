@@ -199,7 +199,7 @@ A cone quiet for `dream.idleMinutes` dreams: a **memory dream** consolidates its
 
 #### The gelatiere
 
-SLICC's resident advisor is a scoop with the `gelatiere` role. `gelatiere init` starts it with a nightly pass that suggests skills, tips and use cases in the suggestions sprinkle; `list`, `install <id>`, `dismiss <id>` and `status` manage them, and `~/.pi/agent/GELATIERE.md` is its editable procedure.
+SLICC's resident advisor is a scoop with the `gelatiere` role. `gelatiere init` starts it with a nightly pass that suggests skills, tips and use cases in the suggestions sprinkle; `list`, `install <id>`, `dismiss <id>` and `status` manage them, and `~/.pi/agent/GELATIERE.md` is its editable procedure. A suggestion from a guest's run says so, and what the cone does about it is reviewed as the guest's.
 
 ### The browser
 

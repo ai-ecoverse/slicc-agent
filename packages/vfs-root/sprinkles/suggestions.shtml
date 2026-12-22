@@ -213,6 +213,7 @@
         card.appendChild(head);
 
         card.appendChild(el('div', 'gelatiere-why', s.body));
+        if (s.taints) card.appendChild(el('div', 'gelatiere-why', "Suggested in a guest's run."));
         if (s.install) {
           var install = el('div', 'gelatiere-cmd');
           install.appendChild(document.createTextNode('Installs '));

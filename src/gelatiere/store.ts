@@ -1,5 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { distinctTaints, type InheritedTaint, markedTaints } from '../guests/guard.ts';
 import { redactSecrets } from '../memory/format.ts';
 import { SUGGESTIONS_DIR, SUGGESTIONS_STORE } from '../sprinkles/sprinkles.ts';
 
@@ -29,6 +30,7 @@ export interface Suggestion {
   deliveredAt?: number;
   dismissedAt?: number;
   takenAt?: number;
+  taints?: InheritedTaint[];
 }
 
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -127,10 +129,19 @@ export function validate(candidate: unknown): Suggestion | string {
   };
 }
 
+const UNREADABLE: InheritedTaint = { seat: null, tier: '' };
+
+export const marksOf = (item: Suggestion): InheritedTaint[] =>
+  item.taints === undefined ? [] : (markedTaints(item) ?? [UNREADABLE]);
+
+const marked = (item: Suggestion, taints: readonly InheritedTaint[]): Suggestion =>
+  taints.length ? { ...item, taints: distinctTaints(taints) } : item;
+
 export function fold(
   store: readonly Suggestion[],
   candidates: unknown,
-  now: number
+  now: number,
+  taints: readonly InheritedTaint[] = []
 ): { store: Suggestion[]; added: number; updated: number; rejected: string[] } {
   const next = store.map((item) => ({ ...item }));
   const rejected: string[] = [];
@@ -148,12 +159,12 @@ export function fold(
     const old = next[at];
     if (old) {
       if (old.dismissedAt || old.takenAt) continue;
-      next[at] = { ...checked, createdAt: old.createdAt };
+      next[at] = marked({ ...checked, createdAt: old.createdAt }, [...marksOf(old), ...taints]);
       updated++;
     } else if (open(next).length >= MAX_OPEN)
       rejected.push(`${checked.id}: ${MAX_OPEN} suggestions are already open`);
     else {
-      next.push({ ...checked, createdAt: now });
+      next.push(marked({ ...checked, createdAt: now }, taints));
       added++;
     }
   }
