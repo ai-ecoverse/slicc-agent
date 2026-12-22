@@ -704,6 +704,7 @@ export async function start(
   const sources = licks.attach(agent, {
     env: home,
     home: HOME,
+    trust: trusted.trust,
     models,
     activity: parts.activity,
     jobs: parts.jobs,
@@ -725,7 +726,7 @@ export async function start(
   const mcpRuntime = await mcp.attach(
     {
       env: home,
-      ...at,
+      ...trusted,
       ...mcpVault(vault, ready),
       licks: licks.licks,
       fetch: transport,

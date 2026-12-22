@@ -1,10 +1,12 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, Harness, TaskId } from '@earendil-works/pi-durable';
 import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
+import type { Trust } from '../files/trust.ts';
 import type { InheritedTaint } from '../guests/guard.ts';
 import { idRefusal } from '../identities.ts';
 import type { Activity } from '../kernel/activity.ts';
 import type { Jobs } from '../kernel/jobs.ts';
+import { CLEAN_TAG } from '../kernel/sightings.ts';
 import { ROOT_USER } from '../layout.ts';
 import { type Attachment, attachmentPart } from './attachment.ts';
 import { type BootFacts, booting, LicksHostDoc } from './boot.ts';
@@ -30,6 +32,7 @@ export interface LickSourcesOptions {
   cone: () => Conversation;
   env: ExecutionEnv;
   home: string;
+  trust: Pick<Trust, 'file' | 'writing'>;
   licks: Licks;
   flushEvery?: number;
   activity?: Activity;
@@ -233,9 +236,22 @@ async function webhooksIn(
   return { entries: into, errors };
 }
 
+function byUser(
+  cronUser: LickSourcesOptions['cronUser'],
+  place: LickDir,
+  jobs: readonly LegacyJob[]
+): Map<string, LegacyJob[]> {
+  const users = new Map<string, LegacyJob[]>();
+  for (const job of jobs) {
+    const user = cronUser?.(job.target, place) ?? place.cone ?? ROOT_USER;
+    users.set(user, [...(users.get(user) ?? []), job]);
+  }
+  return users;
+}
+
 export function createLickSources(options: LickSourcesOptions): LickSources {
-  const { harness, env, licks, home } = options;
-  const files = configFiles(env);
+  const { harness, env, licks, home, trust } = options;
+  const files = configFiles(env, trust);
   const deliver = (event: LickEvent, context: Context) => licks.deliver(event, context);
   const boots = booting(harness, options.cone, deliver, options.jobs);
   const dirsOf = options.dirs ?? (() => [{ dir: `${home}/${SLICC_DIR}`, home, cone: null }]);
@@ -245,7 +261,8 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
     if (!found) {
       const retarget = (event: LickEvent, context: Context) =>
         deliver({ ...event, target: scopedTarget(event.target, place.cone) }, context);
-      found = new Watches(place.env ?? env, retarget, place.home, options.activity);
+      const at = place.env ?? env;
+      found = new Watches(at, configFiles(at, trust), retarget, place.home, options.activity);
       watching.set(place.dir, found);
     }
     return found;
@@ -292,15 +309,6 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
     await watchControl(places, context);
   }
 
-  function byUser(place: LickDir, jobs: readonly LegacyJob[]): Map<string, LegacyJob[]> {
-    const users = new Map<string, LegacyJob[]>();
-    for (const job of jobs) {
-      const user = options.cronUser?.(job.target, place) ?? place.cone ?? ROOT_USER;
-      users.set(user, [...(users.get(user) ?? []), job]);
-    }
-    return users;
-  }
-
   async function relick(place: LickDir, context: Context): Promise<ConfigError[]> {
     if (relicked.has(place.dir)) return [];
     relicked.add(place.dir);
@@ -308,7 +316,7 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
     const text = await files.read(file, context);
     if (text === undefined) return [];
     const errors: ConfigError[] = [];
-    for (const [user, list] of byUser(place, legacyJobs(text).jobs))
+    for (const [user, list] of byUser(options.cronUser, place, legacyJobs(text).jobs))
       for (const problem of await relickJobs(env, user, list, context))
         errors.push({ file, ...problem });
     return errors;
@@ -321,7 +329,7 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
     const { jobs, problems } = legacyJobs(text);
     if (problems.length) return problems.map((problem) => ({ file, ...problem }));
     const users = new Map<string, CronJob[]>();
-    for (const [user, list] of byUser(place, jobs))
+    for (const [user, list] of byUser(options.cronUser, place, jobs))
       users.set(
         user,
         list.map((job) => ({
@@ -336,7 +344,10 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
       for (const problem of await installJobs(env, user, list, context))
         errors.push({ file, ...problem });
     if (errors.length) return errors;
-    await env.writeFile(`${file}.migrated`, text, context);
+    const moved = `${file}.migrated`;
+    await trust.writing(moved, new TextEncoder().encode(text), CLEAN_TAG, async () => {
+      await env.writeFile(moved, text, context);
+    });
     await env.remove(file, { force: true }, context);
     return [];
   }

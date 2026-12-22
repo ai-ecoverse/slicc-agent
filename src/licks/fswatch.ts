@@ -1,5 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv, FileChange, FileWatcher } from '@earendil-works/pi-durable/env';
+import type { Trust } from '../files/trust.ts';
 import type { Activity } from '../kernel/activity.ts';
 import { type ConfigError, parseWatch, type WatchEntry } from './config.ts';
 import { glob } from './glob.ts';
@@ -29,11 +30,12 @@ export function relativeTo(base: string, path: string): string | undefined {
   return path.startsWith(prefix) ? path.slice(prefix.length) : undefined;
 }
 
-export function configFiles(env: ExecutionEnv): ConfigFiles {
+export function configFiles(env: ExecutionEnv, trust: Pick<Trust, 'file'>): ConfigFiles {
   return {
     async read(path, context) {
-      const result = await env.readTextFile(path, context);
-      return result.ok ? result.value : undefined;
+      const result = await env.readBinaryFile(path, context);
+      if (!result.ok || (await trust.file(path, result.value, context))) return undefined;
+      return new TextDecoder().decode(result.value);
     },
     async list(path, context) {
       const result = await env.listDir(path, context);
@@ -60,10 +62,16 @@ export class Watches {
   readonly #watching = new Map<string, Watching>();
   readonly #activity: Activity | undefined;
 
-  constructor(env: ExecutionEnv, deliver: Deliver, home: string, activity?: Activity) {
+  constructor(
+    env: ExecutionEnv,
+    files: ConfigFiles,
+    deliver: Deliver,
+    home: string,
+    activity?: Activity
+  ) {
     this.#env = env;
     this.#deliver = deliver;
-    this.#files = configFiles(env);
+    this.#files = files;
     this.#home = home;
     this.#activity = activity;
   }

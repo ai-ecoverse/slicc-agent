@@ -3,6 +3,7 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import type { Conversation, ConversationId, Harness, Registry } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { type Agents, live } from '../agents.ts';
+import type { Trust } from '../files/trust.ts';
 import type { Activity } from '../kernel/activity.ts';
 import type { Jobs } from '../kernel/jobs.ts';
 import { licksExtension } from './extension.ts';
@@ -46,6 +47,7 @@ export interface LicksSetup {
     options: {
       env: ExecutionEnv;
       home: string;
+      trust: Pick<Trust, 'file' | 'writing'>;
       models?: Pick<Models, 'getModel'>;
       flushEvery?: number;
       activity?: Activity;

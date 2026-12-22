@@ -32,6 +32,9 @@ export function within(spans: readonly Span[], from: number, to: number, uids: U
   );
 }
 
+export const endedBetween = (spans: readonly Span[], from: number, to: number): boolean =>
+  spans.some((span) => span.to !== null && span.to >= from - SLACK_MS && span.to < to - SLACK_MS);
+
 export const quietSince = (spans: readonly Span[], from: number): boolean =>
   spans.every((span) => span.to !== null && span.to < from - SLACK_MS);
 

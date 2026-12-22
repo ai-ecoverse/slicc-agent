@@ -1,6 +1,6 @@
 import { defineDoc } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
-import type { Span } from './around.ts';
+import type { Present, Span } from './around.ts';
 
 export type Why = 'guest' | 'unknown';
 
@@ -10,7 +10,12 @@ export type Mark = {
   names: string[];
   modified: number;
   problem?: string;
+  mounted?: true;
 };
+
+export type Held = Present & { parts: Record<string, string> };
+
+export type Mounted = { kind: 'file' | 'folder'; seen: number; held?: Held };
 
 export type FileRecord = {
   digest: string;
@@ -18,6 +23,7 @@ export type FileRecord = {
   parts: Record<string, string>;
   text?: string;
   mark?: Mark;
+  mounted?: Mounted;
 };
 
 export type FileTrust = {

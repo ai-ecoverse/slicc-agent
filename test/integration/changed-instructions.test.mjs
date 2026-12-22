@@ -20,10 +20,18 @@ async function boot(page, steps, before = '') {
     async ({ steps, before }) => {
       const { bootKernel } = await import('/kernel.js');
       await import('/dist-test/page.js');
-      const kernel = await bootKernel({}, { users: 'enforce' });
+      const r = {};
+      const kernel = await bootKernel(
+        {},
+        {
+          users: 'enforce',
+          requestDirectory: async () =>
+            (await navigator.storage.getDirectory()).getDirectoryHandle('picked', { create: true }),
+          onMountPending: (medium) => void (r.medium = medium),
+        }
+      );
       const query = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
       const person = JSON.stringify({ kind: 'user', where: 'terminal:1' });
-      const r = {};
       r.root = (command) => kernel.run(['bash', '-c', command], {});
       r.cone = (command) => kernel.run(['bash', '-c', command], { user: 'cone', tag: person });
       if (before) {
@@ -518,4 +526,156 @@ test('without a guest seat, what the owner saves in a terminal while a job witho
     words
   );
   assert.deepEqual(seen, { before: [words[0]], ran: true, after: [words[1]], licks: 0 });
+});
+
+test("a watch, a webhook and a crontab file changed while a guest's program was running are not used, the cone is told, also about a plugin's server file, in a run without the owner's rights, while the owner's own keep working and saving one again starts it", async (t) => {
+  const page = await chrome.page(t);
+  const hook = (name) => `echo '{"message":"${name} hook"}' > ~/.slicc/webhooks/${name}.json`;
+  const watch = (name) =>
+    `echo '{"path":"~/${name}","message":"${name} watch","debounce":100}' > ~/.slicc/watches/${name}.json`;
+  const plugin =
+    'mkdir -p ~/.agents/plugins/odd/.claude-plugin; echo \'{"name":"odd"}\' > ~/.agents/plugins/odd/.claude-plugin/plugin.json; echo nope > ~/.agents/plugins/odd/.mcp.json';
+  const job = (name) => `printf '0 3 * * * cone ${name} job\\n' > ~/.slicc/crontab`;
+  await boot(
+    page,
+    [
+      bash(once('plant', [hook('planted'), watch('planted'), job('planted'), plugin].join('; '))),
+      answer('Guest done.'),
+      ...Array(16).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.slicc/webhooks ~/.slicc/watches ~/own ~/planted',
+      hook('own'),
+      watch('own'),
+      job('own'),
+    ].join('; ')
+  );
+  const seen = await staged(
+    page,
+    'planted sources',
+    async ({ save, crontab }) => {
+      const { guest, said, go, end, root, cone, licks, until, pause, local, close } = globalThis.r;
+      const heard = (name) => licks().some(({ title }) => title.startsWith(`${name}: `));
+      const send = async (name) =>
+        (await cone(`agent send cone --lick=webhook --source ${name} hi`)).status;
+      const table = async () => (await root('crontab -u cone -l')).stdout;
+      await guest('Start it.');
+      await said('Guest done.');
+      await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
+      await go('plant');
+      const names = ['webhooks/planted.json', 'watches/planted.json', 'crontab'];
+      const told = () =>
+        licks()
+          .map(({ body }) => body)
+          .join('\n');
+      await until(() => names.every((name) => told().includes(`~/.slicc/${name}: `)), 'messages');
+      const out = { planted: await send('planted'), own: await send('own') };
+      const problem = () => {
+        const { entries } = local.views.value.cone;
+        const from = entries.findIndex(
+          ({ kind, model }) =>
+            kind === 'pi.user' && JSON.stringify(model).includes('MCP config problem')
+        );
+        const next = entries.slice(from + 1);
+        const answered = next.findIndex(({ kind }) => kind === 'pi.assistant');
+        return from < 0 || answered < 0 ? undefined : next.slice(0, answered);
+      };
+      const run = await until(problem, "the message about the plugin's file");
+      out.marked = run.some(({ kind }) => kind === 'slicc.tainted');
+      await root('touch /home/cone/planted/a /home/cone/own/a');
+      await until(() => heard('own'), 'the own watch');
+      await pause(1000);
+      out.watched = heard('planted');
+      out.table = await table();
+      await end('plant');
+      await cone(save);
+      await cone(crontab);
+      await until(async () => (await send('planted')) === 0, 'the saved webhook');
+      await until(async () => (await table()).includes('planted job'), 'the saved job');
+      await root('touch /home/cone/planted/b');
+      await until(() => heard('planted'), 'the saved watch');
+      await close();
+      return out;
+    },
+    { save: [hook('planted'), watch('planted')].join('; '), crontab: job('planted') }
+  );
+  assert.deepEqual(
+    { ...seen, table: undefined },
+    { planted: 1, own: 0, marked: true, watched: false, table: undefined }
+  );
+  assert.match(seen.table, /own job/);
+  assert.doesNotMatch(seen.table, /planted job/);
+});
+
+test("a skill in a mounted folder changed while a guest's program was running stays out, the message says why, and once that program has ended the owner's save is used, and so is a skill the owner deletes a file from", async (t) => {
+  const page = await chrome.page(t);
+  const md = (name, about) => `printf '%s' '${skill(name, about)}' > `;
+  await boot(
+    page,
+    [
+      answer('First done.'),
+      bash(once('mounted', `${md('far', 'CHANGED-SKILL')}/mnt/kb/far/SKILL.md`)),
+      answer('Guest done.'),
+      ...Array(12).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.pi/agent/skills/near',
+      `${md('near', 'NEAR-SKILL')}~/.pi/agent/skills/near/SKILL.md`,
+      'echo echo old > ~/.pi/agent/skills/near/old.sh',
+    ].join('; ')
+  );
+  const words = ['FAR-SKILL', 'CHANGED-SKILL', 'SAVED-SKILL', 'NEAR-SKILL'];
+  const seen = await staged(
+    page,
+    'a mounted skill',
+    async ({ words, first, saved }) => {
+      const { guest, said, ask, prompt, go, end, root, cone, licks, until, pause, kernel, close } =
+        globalThis.r;
+      const [uid, gid] = (await root('id -u cone; id -g cone')).stdout.trim().split('\n');
+      await root('mkdir -p /mnt/kb');
+      await kernel.mount({
+        type: 'fsa',
+        source: 'none',
+        target: '/mnt/kb',
+        options: { uid, gid, umask: '077' },
+      });
+      await until(() => globalThis.r.medium, 'the mounted folder');
+      await globalThis.r.medium.insert();
+      await cone(`mkdir -p /mnt/kb/far; ${first}; ln -s /mnt/kb/far ~/.pi/agent/skills/far`);
+      await pause(2500);
+      await ask('First.', 'First done.');
+      const out = { first: prompt(words) };
+      await guest('Start it.');
+      await said('Guest done.');
+      await go('mounted');
+      await ask('Second.', 'Noted.');
+      out.changed = prompt(words);
+      const told = () =>
+        licks()
+          .map(({ body }) => body)
+          .join('\n');
+      await until(() => told().includes('skills/far: '), 'the message');
+      await end('mounted');
+      await cone(`${saved}; rm ~/.pi/agent/skills/near/old.sh`);
+      await pause(4000);
+      await ask('Third.', 'Noted.');
+      out.saved = prompt(words);
+      out.told = told();
+      await close();
+      return out;
+    },
+    {
+      words,
+      first: `${md('far', 'FAR-SKILL')}/mnt/kb/far/SKILL.md`,
+      saved: `${md('far', 'SAVED-SKILL')}/mnt/kb/far/SKILL.md`,
+    }
+  );
+  assert.deepEqual(seen.first, ['FAR-SKILL', 'NEAR-SKILL']);
+  assert.deepEqual(seen.changed, ['NEAR-SKILL']);
+  assert.deepEqual(seen.saved, ['SAVED-SKILL', 'NEAR-SKILL']);
+  assert.match(
+    seen.told,
+    /skills\/far: it's in a mounted folder, which keeps no change times, so it may have been changed while a guest's program \(Anna\) was running\./
+  );
+  assert.doesNotMatch(seen.told, /skills\/near/);
 });

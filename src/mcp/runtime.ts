@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Registry } from '@earendil-works/pi-durable';
 import type { ExecutionEnv, FileWatcher, WatchTarget } from '@earendil-works/pi-durable/env';
 import { StreamableHttpTransport } from '@earendil-works/pi-mcp';
+import type { Trust } from '../files/trust.ts';
 import type { LickEvent, Licks } from '../licks/licks.ts';
 import { hash } from '../licks/sources.ts';
 import { loadPlugins, type PluginPlace } from '../plugins/plugins.ts';
@@ -47,6 +48,7 @@ export interface McpAttach {
   env: ExecutionEnv;
   home: string;
   agentDir?: string;
+  trust: Pick<Trust, 'marks'>;
   store: PlainStore;
   vault: McpVault;
   fetch: typeof fetch;
@@ -311,8 +313,16 @@ export async function attachMcp(
     const places = (await options.places?.()) ?? [];
     await watch(places, using);
     const plugged = await loadPluginServers(places, parsed, options.origin, loadPlugins, using);
-    for (const problem of plugged.problems)
-      await report(problemLick(problem, home, options.agentDir, problem.file), using);
+    for (const problem of plugged.problems) {
+      const taints = await options.trust.marks(problem.file, using);
+      await report(
+        {
+          ...problemLick(problem, home, options.agentDir, problem.file),
+          ...(taints.length ? { taints, followUp: true } : {}),
+        },
+        using
+      );
+    }
     turned = await readState(env, statePath, using);
     listed = { ...parsed, servers: [...parsed.servers, ...plugged.servers] };
     const wanted = new Map(

@@ -8,15 +8,17 @@ import type { KernelFs } from '../kernel/client.ts';
 import type { ProcessGroups } from '../kernel/groups.ts';
 import { CLEAN_TAG } from '../kernel/sightings.ts';
 import type { Licks } from '../licks/licks.ts';
+import { endedBetween, SLACK_MS } from './around.ts';
 import { digestOf, type Looked, looker, type Part, shaOf } from './digest.ts';
-import { type FileRecord, type FileTrust, FileTrustDoc, type Mark } from './doc.ts';
-import { judging } from './judge.ts';
+import { type FileRecord, type FileTrust, FileTrustDoc, type Mark, type Mounted } from './doc.ts';
+import { judging, lastSeen } from './judge.ts';
 import { presenceLog, started } from './presence.ts';
 import { guarded, type SkillTrust, skillTrust } from './skills.ts';
 import { teller } from './tell.ts';
 
 export const TEXT_KEPT = 64 * 1024;
 export const WROTE_KEPT = 300;
+export const AGAIN_MS = SLACK_MS + 100;
 export const NAMES = ['AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD'];
 const FOLDERS = [
   '/.pi/agent/skills/',
@@ -24,6 +26,9 @@ const FOLDERS = [
   '/.agents/plugins/',
   '/.pi/agent-memory/',
   '/.pi/agent/GELATIERE.md',
+  '/.slicc/watches/',
+  '/.slicc/webhooks/',
+  '/.slicc/crontab',
 ];
 
 const watched = (path: string): boolean =>
@@ -74,6 +79,38 @@ function queue() {
   };
 }
 
+type State = { digest: string; modified: number };
+
+const stateOf = async ({ parts }: Looked): Promise<State> => ({
+  digest: await digestOf(parts),
+  modified: Math.max(0, ...parts.map((part) => part.modified)),
+});
+
+function accepted(
+  { parts, loose }: Looked,
+  digest: string,
+  text: string | undefined,
+  at: number,
+  mounted: Mounted
+): FileRecord {
+  return {
+    digest,
+    at,
+    parts: Object.fromEntries(parts.map(({ rel, sha }) => [rel, sha])),
+    ...(text !== undefined && text.length <= TEXT_KEPT ? { text } : {}),
+    ...(loose ? { mounted } : {}),
+  };
+}
+
+const lastChange = ({ parts, links }: Looked): number =>
+  Math.max(links, ...parts.map((part) => part.changed ?? part.modified));
+
+function decided(kept: FileRecord | undefined, state: State): Mark | null | undefined {
+  if (!kept?.mark) return kept?.digest === state.digest ? null : undefined;
+  const { mark } = kept;
+  return mark.digest === state.digest && mark.modified === state.modified ? mark : undefined;
+}
+
 export interface TrustOptions {
   harness: Pick<Harness, 'snapshot' | 'commit'>;
   fs: Pick<KernelFs, 'lstat' | 'stat' | 'readFile' | 'readdir' | 'realpath'>;
@@ -94,8 +131,13 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     harness.commit(async (tx) => change(await tx.doc(FileTrustDoc)), BACKGROUND_CONTEXT);
   await started(harness, now());
   const presence = presenceLog({ harness, commit, read, now });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const soon = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void again().catch(() => undefined), AGAIN_MS);
+  };
   const off = groups.around((present, from) => {
-    void serial(() => presence.changed(present, from)).catch(() => undefined);
+    void serial(() => presence.changed(present, from)).then(soon, () => undefined);
   });
   const lookAround = async () => {
     await groups.look();
@@ -120,16 +162,13 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     return found.taints.length ? taintTag(harness, found.taints, BACKGROUND_CONTEXT) : null;
   };
 
-  const seenSince = async (
-    doc: Readonly<FileTrust>,
-    { parts, links }: Looked,
-    cone: string,
-    using: Context
-  ): Promise<boolean> => {
-    const changed = Math.max(links, ...parts.map((part) => part.changed ?? part.modified));
+  const seenSince = async (doc: Readonly<FileTrust>, looked: Looked, cone: string) => {
+    const changed = lastChange(looked);
     if (changed >= (doc.since as number)) return false;
-    const seats = Object.values((await harness.snapshot(GuestsDoc, using))?.seats ?? {});
-    return seats.some((seat) => seat.agentId === cone && seat.createdAt <= changed);
+    const guests = await harness.snapshot(GuestsDoc, BACKGROUND_CONTEXT);
+    return Object.values(guests?.seats ?? {}).some(
+      (seat) => seat.agentId === cone && seat.createdAt <= changed
+    );
   };
 
   const { later, stop } = teller(licks, agents);
@@ -140,42 +179,62 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     text: string | undefined,
     using: Context
   ): Promise<Mark | null> => {
-    const digest = await digestOf(looked.parts);
-    const modified = Math.max(0, ...looked.parts.map((part) => part.modified));
-    const decided = (kept: FileRecord | undefined): Mark | null | undefined => {
-      if (!kept?.mark) return kept?.digest === digest ? null : undefined;
-      return kept.mark.digest === digest && kept.mark.modified === modified ? kept.mark : undefined;
-    };
-    const known = decided((await read(using)).files[path]);
+    const state = await stateOf(looked);
+    const known = decided((await read(using)).files[path], state);
     if (known !== undefined) return known;
     await lookAround();
     return serial(async () => {
       const cone = coneAt(agents.state(), path);
       const doc = await read(using);
       const kept = doc.files[path];
-      const settled = decided(kept);
+      const settled = decided(kept, state);
       if (settled !== undefined) return settled;
+      const { digest, modified } = state;
+      const { kind, loose } = looked;
       const verdict = await judge(doc, looked, kept, using);
+      const mounted = { kind, seen: lastSeen(doc, kept) };
+      if (loose) soon();
       if (!verdict) {
-        if (!kept && (await seenSince(doc, looked, cone, using))) {
+        if (!kept && (await seenSince(doc, looked, cone))) {
           later({ path, mark: null, cone, taints: [UNKNOWN] });
         }
-        const parts = Object.fromEntries(looked.parts.map(({ rel, sha }) => [rel, sha]));
-        const small = text !== undefined && text.length <= TEXT_KEPT;
+        const record = accepted(looked, digest, text, now(), mounted);
         await commit((next) => {
-          next.files[path] = { digest, at: now(), parts, ...(small ? { text } : {}) };
+          next.files[path] = record;
         });
         return null;
       }
-      const names = await namesOf(verdict.taints, using);
-      const mark: Mark = { digest, why: verdict.why, names, modified };
+      const { why, taints, held } = verdict;
+      const names = await namesOf(taints, using);
+      const mark: Mark = { digest, why, names, modified, ...(held ? { mounted: true } : {}) };
       await commit((next) => {
-        const before = next.files[path] ?? { digest: '', at: now(), parts: {} };
-        next.files[path] = { ...before, mark };
+        const { mounted: _, ...before } = next.files[path] ?? { digest: '', at: now(), parts: {} };
+        next.files[path] = { ...before, mark, ...(held ? { mounted: { ...mounted, held } } : {}) };
       });
-      later({ path, mark, cone, taints: verdict.taints });
+      later({ path, mark, cone, taints });
       return mark;
     });
+  };
+
+  const lookAgain = async (path: string, kind: Mounted['kind'], at: number) => {
+    const bytes = kind === 'file' ? await fs.readFile(path) : undefined;
+    const looked = await (bytes ? look.file(path, bytes) : look.folder(path));
+    await decide(path, looked, bytes && new TextDecoder().decode(bytes), BACKGROUND_CONTEXT);
+    const state = await stateOf(looked);
+    await serial(() =>
+      commit((next) => {
+        const record = next.files[path];
+        if (record?.mounted && decided(record, state) !== undefined) record.mounted.seen = at;
+      })
+    );
+  };
+  const again = async () => {
+    const { files, spans } = await read(BACKGROUND_CONTEXT);
+    for (const [path, { mounted }] of Object.entries(files)) {
+      const at = now();
+      if (mounted && endedBetween(spans, mounted.seen, at))
+        await lookAgain(path, mounted.kind, at).catch(() => undefined);
+    }
   };
 
   const spans = async (using: Context) => {
@@ -230,6 +289,7 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     },
     close() {
       off();
+      clearTimeout(timer);
       stop();
     },
   };

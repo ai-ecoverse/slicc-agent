@@ -16,11 +16,14 @@ export interface Part extends Times {
 export interface Placed {
   links: number;
   moved: number[];
+  loose: boolean;
   uids: Uids;
 }
 
 export interface Looked extends Placed {
+  kind: 'file' | 'folder';
   parts: Part[];
+  turned: number;
 }
 
 export const PARTS_READ = 500;
@@ -54,13 +57,15 @@ const SHARED = 0o022;
 function placing() {
   const uids = new Set<number>();
   let anyone = false;
-  const placed = { links: 0, moved: [] as number[] };
+  const placed = { links: 0, moved: [] as number[], loose: false };
   return {
     placed,
     see(stat: KernelStat, inside: boolean) {
       if (stat.uid === undefined) anyone = true;
       else uids.add(stat.uid);
-      const time = timesOf(stat).changed ?? Number(stat.mtime);
+      const { changed, modified } = timesOf(stat);
+      if (changed === undefined) placed.loose = true;
+      const time = changed ?? modified;
       if (stat.isSymbolicLink) placed.links = Math.max(placed.links, time);
       else if (((stat.mode ?? 0) & SHARED) !== 0) anyone = true;
       if (stat.isDirectory && inside) placed.moved.push(time);
@@ -129,13 +134,15 @@ export function looker(fs: Fs) {
       fs.stat(path).then(timesOf, () => undefined),
     async file(path: string, bytes?: Uint8Array): Promise<Looked> {
       const place = await placeAt(path);
-      return { parts: [await partOf(path, '', true, bytes)], ...place.done() };
+      const parts = [await partOf(path, '', true, bytes)];
+      return { kind: 'file', parts, turned: 0, ...place.done() };
     },
     async folder(dir: string): Promise<Looked> {
       const parts: Part[] = [];
       const visited = new Set<string>();
       const place = await placeAt(dir);
       let bytes = 0;
+      let turned = 0;
       const one = async (path: string, rel: string): Promise<void> => {
         const own = await fs.lstat(path).catch(() => undefined);
         if (own) place.see(own, true);
@@ -151,11 +158,12 @@ export function looker(fs: Fs) {
         const real = await fs.realpath(at);
         if (visited.has(real)) return;
         visited.add(real);
+        turned = Math.max(turned, timesOf(await fs.stat(real)).changed ?? 0);
         const names = (await fs.readdir(at)).filter((name) => name !== GIT).sort();
         for (const name of names) await one(`${at}/${name}`, rel + name);
       };
       await walk(dir, '');
-      return { parts, ...place.done() };
+      return { kind: 'folder', parts, turned, ...place.done() };
     },
   };
 }
