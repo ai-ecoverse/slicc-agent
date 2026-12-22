@@ -16,6 +16,8 @@ import type { DreamInput } from './prompts.ts';
 export const DREAM_ENV = 'slicc.dream-env';
 export const WIKI_ROOT = 'WIKI_ROOT';
 export const SPECIAL = ['/proc', '/dev', '/sys'];
+export const LINKED =
+  'A dream can read files in a linked folder only if they are part of its bundle.';
 const ONLY = 'A dream reads only regular files, and nothing in /proc, /dev or /sys.';
 
 export type EnvDeps = {
@@ -34,22 +36,28 @@ export function rooted(env: ExecutionEnv, root: string): ExecutionEnv {
 }
 
 export function regularFiles(env: ExecutionEnv): ExecutionEnv {
-  const opened = async (path: string, context: Context): Promise<Result<string, FileError>> => {
-    const real = await env.canonicalPath(path, context);
+  const told = <T>(path: string, result: Result<T, FileError>): Result<T, FileError> =>
+    !result.ok && result.error.code === 'not_supported'
+      ? err(new FileError('not_supported', LINKED, path))
+      : result;
+  const opened = async <T>(
+    path: string,
+    context: Context,
+    open: (real: string) => Promise<Result<T, FileError>>
+  ): Promise<Result<T, FileError>> => {
+    const real = told(path, await env.canonicalPath(path, context));
+    if (!real.ok && real.error.message === LINKED) return real;
     const special = real.ok && SPECIAL.find((dir) => within(real.value, dir));
-    if (real.ok && !special) return real;
+    if (real.ok && !special) return told(path, await open(real.value));
     const why = real.ok ? `it leads into ${special}` : real.error.message;
     return err(new FileError('invalid', `${path} can't be read (${why}). ${ONLY}`, path));
   };
   return replaced(env, {
-    async openBinaryReader(path, options, context) {
-      const real = await opened(path, context);
-      return real.ok ? env.openBinaryReader(real.value, options, context) : real;
-    },
-    async readBinaryFile(path, context) {
-      const real = await opened(path, context);
-      return real.ok ? env.readBinaryFile(real.value, context) : real;
-    },
+    exists: async (path, context) => told(path, await env.exists(path, context)),
+    openBinaryReader: (path, options, context) =>
+      opened(path, context, (real) => env.openBinaryReader(real, options, context)),
+    readBinaryFile: (path, context) =>
+      opened(path, context, (real) => env.readBinaryFile(real, context)),
   });
 }
 
