@@ -67,8 +67,17 @@ const waited = (copy: Copy) => [
 
 const claimed = 'echo $$ > "$lock"';
 
-const dropped = (copy: Copy) =>
-  `rm -f -- ${quote(copy.ready)} && rm -rf -- ${quote(parentOf(copy.dir))}`;
+const begunOf = (copy: Copy) => quote(`${parentOf(copy.dir)}/begun`);
+
+function dropped(copy: Copy): string {
+  const [ready, at, owner] = [copy.ready, parentOf(copy.dir), copy.owner ?? 'root'].map(quote);
+  return [
+    `if [ -s ${begunOf(copy)} ]; then`,
+    `  kept=${at}-kept-$(date +%s) && chown -hR -- ${owner} ${at} && chmod 700 ${at} && mv -T -- ${at} "$kept" && echo "$kept" || exit 1`,
+    'fi',
+    `rm -f -- ${ready} && rm -rf -- ${at}`,
+  ].join('\n');
+}
 
 function fillScript(copy: From & Places): string {
   const [live, base, at] = [copy.live, copy.base, parentOf(copy.base)].map(quote);
@@ -111,13 +120,14 @@ export function copyScript(bundle: Bundle, copy: From & Places): string {
 export function sealScript(copy: Copy): string {
   const [at, dir] = [parentOf(copy.dir), copy.dir].map(quote);
   const lent = copy.owner
-    ? `chmod -R u+rwX -- ${dir} && chown -hR -- ${quote(copy.owner)} ${dir} && chmod 711 ${at}`
+    ? `chmod -R u+rwX -- ${dir} && chown -hR -- ${quote(copy.owner)} ${dir} ${begunOf(copy)} && chmod 711 ${at}`
     : '';
   return [
     'set -e',
     ...waited(copy),
     `[ -e ${quote(copy.ready)} ] || { echo "its copy is gone" >&2; exit 1; }`,
     `chmod 700 ${at}`,
+    `: >> ${begunOf(copy)}`,
     `chown -hR -- root:root ${at}`,
     lent,
   ].join('\n');
@@ -254,6 +264,16 @@ const touchedBy = ({ write, remove, swap }: Plan) => [
   ...swap.write,
 ];
 
+export function lost(base: Tree, made: Tree, live: Tree): string[] {
+  const landed = (path: string) => live.files.get(path) === made.files.get(path);
+  return [...base.files.keys()].filter((path) => {
+    const [was, now, there] = [base, made, live].map((tree) => tree.files.get(path));
+    if (there === was || now === was) return false;
+    if (now !== undefined) return there !== now;
+    return there === undefined && !inTheWay(path, made, made).files.every(landed);
+  });
+}
+
 export function updated(live: Tree, paths: readonly string[], now: Tree): Tree {
   const gone = new Set(paths);
   const left = (known: Iterable<string>) => [...known].filter((path) => !gone.has(path));
@@ -291,11 +311,12 @@ export function applyScripts(copy: Copy, plan: Plan): string[] {
     `[ "$root" = ${quote(copy.live)} ] || { echo "it leads to $root now" >&2; exit 1; }`,
     'safe() { local seen=0; while IFS= read -r -d "" at; do seen=$((seen + 1)); case "$at/" in "$root"/*) ;; *) echo "$at is outside $root" >&2; return 1 ;; esac; done < <(realpath -mz -- "$@"); [ "$seen" = $# ]; }',
     'plain() { for at in "$@"; do [ ! -L "$at" ] || { echo "$at is a link" >&2; return 1; }; done; }',
+    `begin() { echo begun > ${begunOf(copy)}; }`,
     'made() { safe "$@"; mkdir -p -- "$@"; }',
     'checked() { safe "${@%/*}"; plain "$@"; }',
-    'gone() { checked "$@"; echo begun; rm -f -- "$@"; }',
-    'cleared() { checked "$@"; echo begun; rmdir -- "$@"; }',
-    `put() { local to=$1 from; shift; safe "$to"; for from in "$@"; do plain "$to/\${from##*/}"; done; echo begun; cp -Pf -t "$to" -- "$@"; }`,
+    'gone() { checked "$@"; begin; rm -f -- "$@"; }',
+    'cleared() { checked "$@"; begin; rmdir -- "$@"; }',
+    `put() { local to=$1 from; shift; safe "$to"; for from in "$@"; do plain "$to/\${from##*/}"; done; begin; cp -Pf -t "$to" -- "$@"; }`,
   ].join('\n');
   const steps = [
     ...batched(parents(touched), (some) => `safe ${some}`),
@@ -309,10 +330,14 @@ export function applyScripts(copy: Copy, plan: Plan): string[] {
   return packed(steps, '\n').map((some) => `${start}\n${some}`);
 }
 
+function named(paths: readonly string[]): string {
+  const more = paths.length > NAMED ? ` and ${paths.length - NAMED} more` : '';
+  return `${paths.slice(0, NAMED).join(', ')}${more}`;
+}
+
 export function keptNote(live: string, kept: readonly string[]): string | null {
   if (!kept.length) return null;
-  const more = kept.length > NAMED ? ` and ${kept.length - NAMED} more` : '';
-  return `Kept as changed in ${live} during the dream: ${kept.slice(0, NAMED).join(', ')}${more}. The next dream files these turns again.`;
+  return `Kept as changed in ${live} during the dream: ${named(kept)}. The next dream files these turns again.`;
 }
 
 async function rooted(shell: Shell, script: string, failed: string, context: Context) {
@@ -345,36 +370,79 @@ export async function makeCopy(
 }
 
 const halfway = ({ live }: Copy, why: string) =>
-  `writing the dream's changes to ${live} stopped halfway, so some may already be there: ${why.trim()}. The next dream files these turns again.`;
+  `writing the dream's changes to ${live} stopped halfway, so some may already be there: ${why}. The next dream files these turns again.`;
 
-export async function writeBack(shell: Shell, copy: Copy, context: Context): Promise<string[]> {
-  const failed = `the dream's changes weren't written to ${copy.live}`;
-  await rooted(shell, sealScript(copy), `${copy.live} may lack the dream's changes`, context);
+const begun = async (shell: Shell, copy: Copy, context: Context) =>
+  (await run(shell, `[ -s ${begunOf(copy)} ]`, context)).code === 0;
+
+async function opened(shell: Shell, copy: Copy, context: Context) {
   const mount = await mounted(shell, copy.live, context);
   if (copy.source ? !mount || mount.empty || mount.source !== copy.source : mount)
-    throw new Error(
-      `${failed}: ${copy.source ? "the folder isn't open" : 'another folder is mounted over it'}`
-    );
+    throw new Error(copy.source ? "the folder isn't open" : 'another folder is mounted over it');
   const base = await tree(shell, copy.base, context);
   const made = await tree(shell, copy.dir, context);
-  const live = await tree(shell, copy.live, context);
-  const first = planOf(base, made, live);
-  const touched = touchedBy(first);
-  if (!touched.length) return first.kept;
-  const now = await tree(shell, copy.live, context, touched);
-  const plan = planOf(base, made, updated(live, touched, now));
-  const as = copy.owner ? `sudo -u ${quote(copy.owner)} -- ` : '';
-  const locked = `set -e; lock=${quote(lockOf(copy))}; ${claimed}; ${as}bash -c "$1" || exit`;
-  let begun = false;
-  for (const script of applyScripts(copy, plan)) {
-    const done = await run(shell, ['bash', '-c', locked, 'bash', script], context, COPY_SECONDS);
-    begun ||= done.out !== '';
-    if (done.code !== 0)
-      throw new Error(begun ? halfway(copy, done.err) : `${failed}: ${done.err.trim()}`);
-  }
-  return plan.kept;
+  return { base, made, live: await tree(shell, copy.live, context) };
 }
 
-export async function dropCopy(shell: Shell, copy: Copy, context: Context): Promise<void> {
-  await run(shell, `${dropped(copy)}; rm -f -- ${quote(lockOf(copy))}`, context);
+async function applied(shell: Shell, copy: Copy, plan: Plan, context: Context): Promise<void> {
+  const as = copy.owner ? `sudo -u ${quote(copy.owner)} -- ` : '';
+  const locked = `set -e; lock=${quote(lockOf(copy))}; ${claimed}; ${as}bash -c "$1" || exit`;
+  for (const script of applyScripts(copy, plan)) {
+    const done = await run(shell, ['bash', '-c', locked, 'bash', script], context, COPY_SECONDS);
+    if (done.code !== 0) throw new Error(done.err.trim());
+  }
+}
+
+export async function writeBack(shell: Shell, copy: Copy, context: Context): Promise<string[]> {
+  await rooted(shell, sealScript(copy), `${copy.live} may lack the dream's changes`, context);
+  try {
+    const { base, made, live } = await opened(shell, copy, context);
+    const first = planOf(base, made, live);
+    const touched = touchedBy(first);
+    if (!touched.length) return first.kept;
+    const now = await tree(shell, copy.live, context, touched);
+    const plan = planOf(base, made, updated(live, touched, now));
+    await applied(shell, copy, plan, context);
+    await run(shell, `rm -f -- ${begunOf(copy)}`, context);
+    return plan.kept;
+  } catch (error) {
+    const why = (error as Error).message;
+    throw new Error(
+      (await begun(shell, copy, context))
+        ? halfway(copy, why)
+        : `the dream's changes weren't written to ${copy.live}: ${why}`
+    );
+  }
+}
+
+async function putBack(shell: Shell, copy: Copy, context: Context) {
+  const lend = `chown -hR -- ${quote(copy.owner ?? 'root')} ${quote(copy.base)}`;
+  await rooted(shell, `${sealScript(copy)}\n${lend}`, copy.live, context);
+  const { base, made, live } = await opened(shell, copy, context);
+  const gone = new Set(lost(base, made, live).filter((path) => !live.files.has(path)));
+  const files = new Map([...live.files, ...[...base.files].filter(([path]) => gone.has(path))]);
+  await applied(
+    shell,
+    { ...copy, dir: copy.base },
+    planOf(live, { ...live, files }, live),
+    context
+  );
+  const left = new Set(lost(base, made, await tree(shell, copy.live, context)));
+  return { whole: !left.size, back: [...gone].filter((path) => !left.has(path)) };
+}
+
+export async function dropCopy(shell: Shell, copy: Copy, context: Context): Promise<string> {
+  const none = { whole: false, back: [] };
+  const { whole, back } = (await begun(shell, copy, context))
+    ? await putBack(shell, copy, context).catch(() => none)
+    : none;
+  const settled = whole ? `rm -f -- ${begunOf(copy)}\n` : '';
+  const script = `${settled}${dropped(copy)}; rm -f -- ${quote(lockOf(copy))}`;
+  const place = (await run(shell, script, context)).out.trim();
+  return [
+    ...(back.length ? [`Put back as before the dream: ${named(back)}.`] : []),
+    ...(place
+      ? [`Not every file it replaced could be put back; the old ones are in ${place}/base.`]
+      : []),
+  ].join(' ');
 }

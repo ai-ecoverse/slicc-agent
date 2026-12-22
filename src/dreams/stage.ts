@@ -184,8 +184,10 @@ export async function landCopy(
   if (!copy) return { outcome, kept: false };
   if (!kernel) return { outcome: unwritten(copy, outcome), kept: true };
   const landed = await writtenBack(kernel, copy, outcome);
-  await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
-  return landed;
+  const settled = await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
+  if (!settled) return landed;
+  const note = [landed.outcome.note, settled].filter(Boolean).join(' ');
+  return { outcome: { ...landed.outcome, note }, kept: true };
 }
 
 function unwritten(copy: Copy, outcome: Outcome): Outcome {

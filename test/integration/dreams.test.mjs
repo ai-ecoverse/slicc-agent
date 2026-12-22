@@ -692,15 +692,20 @@ test('dreams: a folder in a mounted host folder that becomes a link to one outsi
   );
 });
 
-const HELD_CP = [
+const HELD = [
   '#!/bin/bash',
   'PATH=/usr/bin',
-  'case "$*" in *"/base/") at=copy ;; *"-t /mnt/kb/wiki"*) at=write ;; esac',
-  'if [ -p "/tmp/$at" ]; then echo > "/tmp/at-$at"; cat "/tmp/$at"; fi',
-  'exec cp "$@"',
+  'case "$0 $*" in',
+  '  */sleep*) by=$(tr "\\0" " " < /proc/$PPID/cmdline); [[ "$by" != *lock=*/agent/dreams/* ]] || at=waits ;;',
+  '  *"/base/") at=copy ;;',
+  '  *"-t /mnt/kb/wiki"*) at=write ;;',
+  'esac',
+  'if [ "$at" = waits ]; then : > /tmp/waits',
+  'elif [ -p "/tmp/$at" ] && [ ! -e "/tmp/at-$at" ]; then : > "/tmp/at-$at"; cat "/tmp/$at"; fi',
+  'exec "${0##*/}" "$@"',
 ].join('\n');
 
-test('dreams: a dream over a mounted folder whose worker restarts while the folder is copied and again while the changes are written back still writes them all', async (t) => {
+test('dreams: a dream over a mounted folder whose worker restarts while the folder is copied and again while the changes are written back waits for what the earlier worker started and still writes them all', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.init(folders);
@@ -720,18 +725,21 @@ test('dreams: a dream over a mounted folder whose worker restarts while the fold
         'cone'
       );
       await window.sh(
-        `mkdir -p /usr/local/bin && printf '%s' '${given.held}' > /usr/local/bin/cp && chmod 755 /usr/local/bin/cp`
+        `mkdir -p /usr/local/bin && cd /usr/local/bin && printf '%s' '${given.held}' | tee cp sleep >/dev/null && chmod 755 cp sleep`
       );
       await window.closeGate('copy');
-      await window.closeGate('write');
       await window.sh('memory dream', 'cone');
       await window.atWork('ls /tmp/at-copy', '/tmp/at-copy\n', 'copying');
       const copying = (await window.sh('ls /var/lib/slicc/agent/dreams/*/ready')).status;
       await window.owner.restart();
+      await window.atWork('ls /tmp/waits', '/tmp/waits\n', 'waiting for the copy');
+      await window.closeGate('write');
       await window.openGate('copy');
       await window.atWork('ls /tmp/at-write', '/tmp/at-write\n', 'write-back');
       const early = await window.dreams();
+      await window.sh('rm /tmp/waits');
       await window.owner.restart();
+      await window.atWork('ls /tmp/waits', '/tmp/waits\n', 'waiting for the write-back');
       await window.openGate('write');
       await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
       const listed = await window.dreams();
@@ -745,7 +753,7 @@ test('dreams: a dream over a mounted folder whose worker restarts while the fold
     {
       steps,
       prepare: folderSettings([]),
-      held: HELD_CP,
+      held: HELD,
       extra: [['persist', '/.slicc/test-dream-resume']],
     }
   );
@@ -893,6 +901,144 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
   assert.equal(seen.filed, 'new\ndreamt\ncone cone 644\n');
   assert.equal(seen.during.stats, seen.before.stats);
   assert.deepEqual(seen.after, seen.before);
+});
+
+const FAILING_CP = [
+  '#!/bin/bash',
+  'case "$*" in *"-t /home/cone/kb/sub "*)',
+  '  read -r mode < /tmp/fail',
+  '  case "$mode" in once|held) echo no > /tmp/fail ;; esac',
+  '  [ "$mode" != held ] || { echo removed > /tmp/removed; PATH=/usr/bin cat /tmp/back; }',
+  '  [ "$mode" = no ] || { echo "no space left" >&2; exit 1; }',
+  'esac',
+  'PATH=/usr/bin exec cp "$@"',
+].join('\n');
+
+const failingCp = () => {
+  window.bootFailing = async (given) => {
+    await window.boot(given.steps, 'enforce', given.prepare, given.extra);
+    await when(
+      [every(200)],
+      async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+      'the cone user'
+    );
+    await window.sh(
+      `mkdir -p /usr/local/bin && printf '%s' '${given.cp}' > /usr/local/bin/cp && chmod 755 /usr/local/bin/cp && echo no > /tmp/fail && chmod 666 /tmp/fail`
+    );
+    await window.sh('mkdir -p ~/kb/sub && echo mine > ~/kb/sub/Case.md', 'cone');
+  };
+  window.dreamFailing = async (mode, pattern) => {
+    await window.sh(`echo ${mode} > /tmp/fail`);
+    await window.sh('memory dream', 'cone');
+    await window.dreamt(pattern);
+    const files = await window.sh('cd /home/cone/kb/sub && echo * && cat *');
+    return { listed: await window.dreams(), files: files.stdout };
+  };
+};
+
+const RENAME = [tool('bash', { command: 'mv sub/Case.md sub/case.md' }), { answer: 'Filed.' }];
+
+test('dreams: a file removed for a renamed one that then is not written is put back, and the note names it', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(failingCp);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the failed rename',
+    async (given) => {
+      await window.bootFailing(given);
+      const once = await window.dreamFailing('once', '^failed\t.*stopped halfway');
+      const clean = (await window.sh('ls /var/lib/slicc/agent/dreams')).stdout;
+      await window.owner.release();
+      return { once, clean };
+    },
+    { steps: RENAME, prepare: folderSettings([], '/home/cone/kb'), cp: FAILING_CP }
+  );
+  assert.equal(seen.once.files, 'Case.md\nmine\n');
+  assert.match(
+    seen.once.listed,
+    /\twriting the dream's changes to \/home\/cone\/kb stopped halfway, so some may already be there: no space left\. The next dream files these turns again\. Put back as before the dream: sub\/Case\.md\.$/m
+  );
+  assert.equal(seen.clean, '');
+});
+
+test('dreams: a removed file that can be neither replaced nor put back is kept where the note says, also after the next dream', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(failingCp);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the lost rename',
+    async (given) => {
+      await window.bootFailing(given);
+      const always = await window.dreamFailing('always', '^failed\t.*-kept-');
+      const next = await window.dreamFailing('no', '^done\t');
+      const [place] = /\/var\/lib\/\S+-kept-\d+\/base/.exec(always.listed);
+      const old = (await window.sh(`cat ${place}/sub/Case.md`, 'cone')).stdout;
+      await window.owner.release();
+      return { always, next, old };
+    },
+    {
+      steps: [
+        ...RENAME,
+        tool('bash', { command: 'mkdir -p sub; echo next > sub/next.md' }),
+        { answer: 'Filed.' },
+      ],
+      prepare: folderSettings([], '/home/cone/kb'),
+      cp: FAILING_CP,
+    }
+  );
+  assert.match(
+    seen.always.listed,
+    /Not every file it replaced could be put back; the old ones are in \S+\/base\.$/m
+  );
+  assert.equal(seen.next.files, 'next.md\nnext\n');
+  assert.equal(seen.old, 'mine\n');
+});
+
+test('dreams: when the worker stops after a file was removed for a renamed one, and the write fails once it is back, the old file is put back', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(failingCp);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the stopped rename',
+    async (given) => {
+      await window.bootFailing(given);
+      await window.sh('echo held > /tmp/fail');
+      await window.closeGate('back');
+      await window.sh('memory dream', 'cone');
+      await window.atWork(
+        'ls /home/cone/kb/sub; cat /tmp/removed',
+        'removed\n',
+        'write after the removal'
+      );
+      await window.sh('echo once > /tmp/fail');
+      await window.owner.restart();
+      await window.openGate('back');
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
+      const listed = await window.dreams();
+      const files = (await window.sh('cd /home/cone/kb/sub && echo * && cat *')).stdout;
+      const left = (await window.sh('ls /var/lib/slicc/agent/dreams')).stdout;
+      await window.owner.release();
+      return { listed, files, left };
+    },
+    {
+      steps: RENAME,
+      prepare: folderSettings([], '/home/cone/kb'),
+      cp: FAILING_CP,
+      extra: [['persist', '/.slicc/test-dream-rename']],
+    }
+  );
+  assert.match(
+    seen.listed,
+    /^failed\tcone\tkb \/home\/cone\/kb\t\S+\twriting .* stopped halfway, so some may already be there: no space left\. .* Put back as before the dream: sub\/Case\.md\.$/m
+  );
+  assert.equal(seen.files, 'Case.md\nmine\n');
+  assert.equal(seen.left, '');
 });
 
 test("dreams: a dream that changes files whose quoted paths don't fit in one command still files them all", async (t) => {
