@@ -692,15 +692,20 @@ test('dreams: a folder in a mounted host folder that becomes a link to one outsi
   );
 });
 
-const HELD_CP = [
+const HELD = [
   '#!/bin/bash',
   'PATH=/usr/bin',
-  'case "$*" in *"/base/") at=copy ;; *"-t /mnt/kb/wiki"*) at=write ;; esac',
-  'if [ -p "/tmp/$at" ]; then echo > "/tmp/at-$at"; cat "/tmp/$at"; fi',
-  'exec cp "$@"',
+  'case "$0 $*" in',
+  '  */sleep*) by=$(tr "\\0" " " < /proc/$PPID/cmdline); [[ "$by" != *lock=*/agent/dreams/* ]] || at=waits ;;',
+  '  *"/base/") at=copy ;;',
+  '  *"-t /mnt/kb/wiki"*) at=write ;;',
+  'esac',
+  'if [ "$at" = waits ]; then : > /tmp/waits',
+  'elif [ -p "/tmp/$at" ] && [ ! -e "/tmp/at-$at" ]; then : > "/tmp/at-$at"; cat "/tmp/$at"; fi',
+  'exec "${0##*/}" "$@"',
 ].join('\n');
 
-test('dreams: a dream over a mounted folder whose worker restarts while the folder is copied and again while the changes are written back still writes them all', async (t) => {
+test('dreams: a dream over a mounted folder whose worker restarts while the folder is copied and again while the changes are written back waits for what the earlier worker started and still writes them all', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.init(folders);
@@ -720,18 +725,21 @@ test('dreams: a dream over a mounted folder whose worker restarts while the fold
         'cone'
       );
       await window.sh(
-        `mkdir -p /usr/local/bin && printf '%s' '${given.held}' > /usr/local/bin/cp && chmod 755 /usr/local/bin/cp`
+        `mkdir -p /usr/local/bin && cd /usr/local/bin && printf '%s' '${given.held}' | tee cp sleep >/dev/null && chmod 755 cp sleep`
       );
       await window.closeGate('copy');
-      await window.closeGate('write');
       await window.sh('memory dream', 'cone');
       await window.atWork('ls /tmp/at-copy', '/tmp/at-copy\n', 'copying');
       const copying = (await window.sh('ls /var/lib/slicc/agent/dreams/*/ready')).status;
       await window.owner.restart();
+      await window.atWork('ls /tmp/waits', '/tmp/waits\n', 'waiting for the copy');
+      await window.closeGate('write');
       await window.openGate('copy');
       await window.atWork('ls /tmp/at-write', '/tmp/at-write\n', 'write-back');
       const early = await window.dreams();
+      await window.sh('rm /tmp/waits');
       await window.owner.restart();
+      await window.atWork('ls /tmp/waits', '/tmp/waits\n', 'waiting for the write-back');
       await window.openGate('write');
       await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
       const listed = await window.dreams();
@@ -745,7 +753,7 @@ test('dreams: a dream over a mounted folder whose worker restarts while the fold
     {
       steps,
       prepare: folderSettings([]),
-      held: HELD_CP,
+      held: HELD,
       extra: [['persist', '/.slicc/test-dream-resume']],
     }
   );
