@@ -2,7 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { EntryRecord, Harness, ModelRef } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { AgentsState } from '../agents.ts';
-import type { MemoryEntry } from '../memory/format.ts';
+import { MAX_BYTES, type MemoryEntry } from '../memory/format.ts';
 import {
   InputOriginDoc,
   type InputOriginState,
@@ -17,9 +17,9 @@ import type { Approval } from './record.ts';
 export const POLICY_DIR = '/etc/slicc';
 export const POLICY_FILE = `${POLICY_DIR}/APPROVALS.md`;
 export const OWNER_MESSAGES = 10;
-export const MESSAGE_LIMIT = 1000;
-export const POLICY_LIMIT = 4000;
-export const MEMORY_LIMIT = 4000;
+export const MESSAGE_LIMIT = 16_000;
+export const POLICY_LIMIT = 16_000;
+export const MEMORY_LIMIT = 2 * MAX_BYTES;
 
 export const DEFAULT_POLICY = `# Approvals
 
@@ -52,16 +52,22 @@ export async function seedPolicy(env: PolicyEnv, context: Context): Promise<bool
 const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit)}…` : text;
 
+export type OwnerWords = { texts: string[]; cut: boolean };
+
 export async function ownerMessages(
   entries: readonly EntryRecord[],
   inputs: Readonly<InputOriginState> | null | undefined,
   placed: Placed,
   context: Context,
   limit = OWNER_MESSAGES
-): Promise<string[]> {
-  return [...(await ownerTexts(entries, inputs, placed, context, limit)).values()]
-    .filter(Boolean)
-    .map((text) => clip(text, MESSAGE_LIMIT));
+): Promise<OwnerWords> {
+  const said = [...(await ownerTexts(entries, inputs, placed, context, limit)).values()].filter(
+    Boolean
+  );
+  return {
+    texts: said.map((text) => clip(text, MESSAGE_LIMIT)),
+    cut: said.some((text) => text.length > MESSAGE_LIMIT),
+  };
 }
 
 export function coneOf(state: Readonly<AgentsState>, agentId: string): string | undefined {
@@ -69,17 +75,20 @@ export function coneOf(state: Readonly<AgentsState>, agentId: string): string | 
   return state.scoops[agentId]?.cone;
 }
 
-export function ownerMemory(memories: readonly MemoryEntry[], cone: string | undefined): string[] {
-  const kept: string[] = [];
+export function ownerMemory(
+  memories: readonly MemoryEntry[],
+  cone: string | undefined
+): OwnerWords {
+  const lines = memories
+    .filter((entry) => entry.origin === 'owner' && (entry.scope === GLOBAL || entry.scope === cone))
+    .map((entry) => `${entry.title}: ${entry.body}`.trim());
+  const texts: string[] = [];
   let left = MEMORY_LIMIT;
-  for (const entry of memories) {
-    if (left <= 0) break;
-    if (entry.origin !== 'owner' || (entry.scope !== GLOBAL && entry.scope !== cone)) continue;
-    const line = clip(`${entry.title}: ${entry.body}`.trim(), left);
-    kept.push(line);
+  for (const line of lines) {
+    if (left > 0) texts.push(clip(line, left));
     left -= line.length;
   }
-  return kept;
+  return { texts, cut: left < 0 };
 }
 
 export interface IntentSources {
@@ -111,15 +120,18 @@ export function ownerIntent(sources: IntentSources) {
     const entries = conversation ? (await conversation.context(context)).entries : [];
     const talking = conversation ?? (await sources.agents.conversation(state.active, context));
     const model = (await talking?.agent?.(context).catch(() => undefined))?.model;
+    const messages = await ownerMessages(
+      entries,
+      await sources.harness.snapshot(InputOriginDoc, context),
+      placedBy(sources.harness),
+      context
+    );
+    const memory = ownerMemory(sources.memories?.() ?? [], cone);
     return {
       policy: clip(read.value, POLICY_LIMIT),
-      messages: await ownerMessages(
-        entries,
-        await sources.harness.snapshot(InputOriginDoc, context),
-        placedBy(sources.harness),
-        context
-      ),
-      memory: ownerMemory(sources.memories?.() ?? [], cone),
+      messages: messages.texts,
+      memory: memory.texts,
+      cut: read.value.length > POLICY_LIMIT || messages.cut || memory.cut,
       ...(model ? { model } : {}),
     };
   };

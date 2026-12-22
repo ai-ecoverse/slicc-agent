@@ -285,6 +285,10 @@ self.addEventListener('message', ({ data }) => {
 const fauxModels = [
   ...params.getAll('model').map((id) => ({ id })),
   ...params.getAll('blind').map((id) => ({ id, input: ['text'] })),
+  ...params.getAll('window').map((spec) => {
+    const [id, contextWindow] = spec.split(':');
+    return { id, contextWindow: Number(contextWindow) };
+  }),
 ];
 const faux = fauxProvider({
   ...(fauxModels.length ? { models: fauxModels } : {}),

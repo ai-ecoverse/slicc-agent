@@ -161,7 +161,7 @@ const escaped = {
   value: 'q7k2\\"zw9',
 };
 
-async function clefJudged(page, extra, texts) {
+async function clefJudged(page, extra, texts, { judgeModel, said } = {}) {
   await page.goto('/');
   const query = [
     'presto',
@@ -174,8 +174,17 @@ async function clefJudged(page, extra, texts) {
   return staged(
     page,
     'Clef requests through the vault',
-    async ({ query, texts }) => {
+    async ({ query, texts, judgeModel, said }) => {
       await import('/dist-test/page.js');
+      if (judgeModel) {
+        let dir = await navigator.storage.getDirectory();
+        for (const part of ['home', '.pi', 'agent'])
+          dir = await dir.getDirectoryHandle(part, { create: true });
+        const file = await dir.getFileHandle('settings.json', { create: true });
+        const writable = await file.createWritable();
+        await writable.write(JSON.stringify({ approvals: { judgeModel } }));
+        await writable.close();
+      }
       const { bootKernel } = await import('/kernel.js');
       const kernel = await bootKernel();
       let worker;
@@ -201,6 +210,16 @@ async function clefJudged(page, extra, texts) {
         () => model.settings.models().some((entry) => entry.id === 'adobe/e2e-1'),
         'the Adobe models'
       );
+      if (said) {
+        model.agent.setModel(model.agent.active(), 'adobe/e2e-1');
+        await until(
+          () =>
+            model.agent.list().find((row) => row.id === model.agent.active())?.model ===
+            'adobe/e2e-1',
+          'the cone on adobe/e2e-1'
+        );
+        for (const text of said) await connection.prompt(text);
+      }
       const judged = async (text) => {
         const asked = await post(
           {
@@ -233,7 +252,7 @@ async function clefJudged(page, extra, texts) {
       await owner.release();
       return { out, runs };
     },
-    { query, texts }
+    { query, texts, judgeModel, said }
   );
 }
 
@@ -261,6 +280,29 @@ test('a vault that re-serializes a Clef request without a hit sends it, so the j
   assert.deepEqual(seen.out, [judgedClean]);
   assert.equal(seen.runs, 1);
 });
+
+for (const [name, judgeModel, expected, runs] of [
+  ['fit Clef’s context window are judged', 'adobe/clef', judgedClean, 1],
+  [
+    'don’t fit Clef Flash’s smaller context window go to a person, and nothing is sent',
+    'adobe/clef-flash',
+    {
+      verdict: null,
+      error: "the request and the owner's words are too long for the judge's model to read whole",
+      cut: false,
+    },
+    0,
+  ],
+])
+  test(`owner words that ${name}`, async (t) => {
+    const seen = await clefJudged(
+      await chrome.page(t),
+      [],
+      ['Fix the typo on the install page, please.'],
+      { judgeModel, said: Array.from({ length: 2 }, () => 'Notes. '.repeat(2000)) }
+    );
+    assert.deepEqual(seen, { out: [expected], runs });
+  });
 
 test('an ordinary turn whose text quotes a reviewed request’s fence is not held to the judge’s rule: the vault scrubs it as any turn and it is answered', async (t) => {
   const page = await chrome.page(t);

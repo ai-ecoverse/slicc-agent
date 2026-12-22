@@ -28,8 +28,12 @@ import {
   reaches,
 } from './aligned.ts';
 import {
+  bytesOf,
   fenceKept,
+  fitsWindow,
   NOT_SHOWN,
+  OWNER_CUT,
+  PAST_WINDOW,
   RENDERING,
   readWhole,
   TOO_LONG,
@@ -45,6 +49,7 @@ import {
   type ApprovalVerdict,
   approvable,
   type CaptureDetail,
+  route,
   vetoed,
 } from './record.ts';
 import { commandOf, shownWordsExact } from './words.ts';
@@ -60,6 +65,8 @@ export {
   JUDGE_EPSILON,
   JUDGE_LOW,
   NOT_SHOWN,
+  OWNER_CUT,
+  PAST_WINDOW,
   RENDERING,
   readWhole,
   TOO_LONG,
@@ -116,6 +123,7 @@ export type OwnerIntent = {
   policy: string;
   messages: string[];
   memory: string[];
+  cut?: boolean;
   model?: ModelRef;
 };
 
@@ -812,6 +820,24 @@ const sum = (...costs: (number | null | undefined)[]) =>
 
 const guestAsk = (item: Approval) => (item.kind === 'capture' ? 'capture' : 'guest');
 
+function unshownOf(
+  state: JsonObject,
+  sent: { state: JsonObject; questions: Record<string, ClassifierQuestion> },
+  model: ClassifierModel<ClassifierApi>
+): string | undefined {
+  const told = toldOf(state);
+  if (told !== undefined && !fenceKept(told, toldOf(sent.state))) return NOT_SHOWN;
+  const sizes = { told: bytesOf(sent.state), asked: bytesOf(sent.questions) };
+  return fitsWindow(model, sizes) ? undefined : PAST_WINDOW;
+}
+
+function finished(item: Approval, judgement: Judgement, cut: boolean, late: boolean): Judgement {
+  if (late && !judgement.verdict) return { ...judgement, error: JUDGE_LATE };
+  return cut && route(judgement.verdict, item.requester, 'judge', true) === 'approve'
+    ? { error: OWNER_CUT, cost: judgement.cost ?? null }
+    : judgement;
+}
+
 export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
   const nonce = options.nonce ?? (() => crypto.randomUUID().replaceAll('-', ''));
   const intents = new Map<string, Promise<Classified>>();
@@ -844,9 +870,8 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
       { keys: true, signal: clock.signal }
     ).catch(() => null);
     if (!checked?.exact) return { error: NOT_SHOWN };
-    const told = toldOf(state);
-    if (told !== undefined && !fenceKept(told, toldOf(checked.value.state)))
-      return { error: NOT_SHOWN };
+    const unshown = unshownOf(state, checked.value, classifier);
+    if (unshown) return { error: unshown };
     const strictly = strictCall();
     const { value: result, passed } = await strictly.run(async () =>
       options.models
@@ -876,6 +901,8 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
   ): Promise<Classified> => {
     const input = await chatInput(state);
     if (input === null) return { error: NOT_SHOWN };
+    const sizes = { told: bytesOf(input), asked: bytesOf(prompt), reply: JUDGE_TOKENS };
+    if (!fitsWindow(chat, sizes)) return { error: PAST_WINDOW };
     const strictly = strictCall();
     const { value: asked, passed } = await strictly.run(async () =>
       completeText(options.models, chat, `${prompt}\n\n${input}`, JUDGE_TOKENS, {
@@ -975,7 +1002,7 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     const clock = deadline(context, options.timeoutMs ?? JUDGE_TIMEOUT);
     const judgement = await judged(item, prepared, clock);
     clock.done();
-    return clock.late() && !judgement.verdict ? { ...judgement, error: JUDGE_LATE } : judgement;
+    return finished(item, judgement, prepared.intent.cut === true, clock.late());
   };
 }
 
