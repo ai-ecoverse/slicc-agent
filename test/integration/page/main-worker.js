@@ -1025,13 +1025,25 @@ const completions = (request) => {
   };
 };
 const GEMINI_HOST = 'generativelanguage.googleapis.com';
+const VERTEX_HOST = 'aiplatform.googleapis.com';
+const refusals = JSON.parse(params.get('google-refuses') ?? '{}');
 const gemini = (request) => {
+  const { host } = new URL(request.url);
   const key = request.headers.find(([name]) => name.toLowerCase() === 'x-goog-api-key')?.[1];
   upstream.push({ url: request.url, key: key ?? null });
+  const refusal = refusals[key];
+  if (refusal)
+    return {
+      status: refusal.error.code,
+      headers: [['content-type', 'text/event-stream']],
+      body: (async function* () {
+        yield new TextEncoder().encode(JSON.stringify(refusal, null, 2));
+      })(),
+    };
   const chunk = {
     candidates: [
       {
-        content: { role: 'model', parts: [{ text: `From ${GEMINI_HOST}.` }] },
+        content: { role: 'model', parts: [{ text: `From ${host}.` }] },
         finishReason: 'STOP',
         index: 0,
       },
@@ -1134,7 +1146,7 @@ const relay = {
       return github(request);
     if (new URL(request.url).host === GROK_HOST) return billing(request);
     if (new URL(request.url).host === 'chatgpt.com') return codexTurn(request);
-    if (registry.length && new URL(request.url).host === GEMINI_HOST) return gemini(request);
+    if (registry.length && (host === GEMINI_HOST || host === VERTEX_HOST)) return gemini(request);
     if (registry.length && new URL(request.url).pathname.endsWith('/chat/completions'))
       return completions(request);
     if (registry.length && new URL(request.url).host === LOCAL_HOST) return localModels(request);
@@ -1669,7 +1681,12 @@ if (!params.has('novault')) {
     ...registry.flatMap((provider) =>
       provider.getModels().map((model) => ({ provider: provider.id, url: model.baseUrl }))
     ),
-    ...(registry.length ? [{ provider: 'github-copilot', url: `https://${COPILOT_API}` }] : []),
+    ...(registry.length
+      ? [
+          { provider: 'github-copilot', url: `https://${COPILOT_API}` },
+          { provider: 'google-vertex', url: `https://${VERTEX_HOST}` },
+        ]
+      : []),
   ];
   const fake = fakeVault(params.has('scrub') ? seeded(vectors).values : [], 1, {
     records,

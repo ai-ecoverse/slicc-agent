@@ -8,6 +8,8 @@ export const BEDROCK_ENDPOINTS = [
   'https://bedrock-runtime-fips.{region}.amazonaws.com',
 ];
 
+export const VERTEX_ENDPOINT = 'https://aiplatform.googleapis.com';
+
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const KERNEL = /^(\d{1,5})\.kernel\.localhost$/;
 const FACADE = 9222;

@@ -496,7 +496,7 @@ test('OpenRouter and OpenCode requests are attributed to SLICC', async (t) => {
     assert.deepEqual(entry.attribution, { 'x-opencode-client': 'SLICC' });
 });
 
-test('Settings offers every provider pi-ai ships except Google Vertex AI, with Adobe and local, and a Gemini key from the vault answers a turn', async (t) => {
+test('Settings offers every provider pi-ai ships, with Adobe and local, and a Gemini key from the vault answers a turn', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -541,9 +541,7 @@ test('Settings offers every provider pi-ai ships except Google Vertex AI, with A
     await owner.release();
     return result;
   }, QUERY);
-  const shipped = builtinProviders()
-    .map((provider) => provider.id)
-    .filter((id) => id !== 'google-vertex');
+  const shipped = builtinProviders().map((provider) => provider.id);
   assert.deepEqual([...seen.ids].sort(), [...shipped, 'adobe', 'local'].sort());
   assert.deepEqual(seen.gemini, {
     name: 'Google',
@@ -555,4 +553,189 @@ test('Settings offers every provider pi-ai ships except Google Vertex AI, with A
   assert.equal(seen.reply, 'From generativelanguage.googleapis.com.');
   assert.ok(seen.sent.length > 0);
   assert.ok(seen.sent.every((key) => key === 'gemini-key-0001'));
+});
+
+const EXPRESS_MODELS = ['gemini-3.1-pro-preview', 'gemini-3-flash-preview'];
+const VERTEX_METHOD = {
+  service: 'aiplatform.googleapis.com',
+  method: 'google.cloud.aiplatform.v1.PredictionService.StreamGenerateContent',
+};
+const VERTEX_REFUSALS = {
+  'AIzaSy-made-up-key-0001': {
+    error: {
+      code: 401,
+      message:
+        'API keys are not supported by this API. Expected OAuth2 access token or other authentication credentials that assert a principal. See https://cloud.google.com/docs/authentication',
+      status: 'UNAUTHENTICATED',
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+          reason: 'CREDENTIALS_MISSING',
+          domain: 'googleapis.com',
+          metadata: VERTEX_METHOD,
+        },
+      ],
+    },
+  },
+  'AQ.made-up-key-0002': {
+    error: {
+      code: 401,
+      message: 'API key not valid. Please pass a valid API key.',
+      status: 'UNAUTHENTICATED',
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+          reason: 'ACCESS_TOKEN_TYPE_UNSUPPORTED',
+          metadata: VERTEX_METHOD,
+        },
+      ],
+    },
+  },
+  'AQ.made-up-key-0003': {
+    error: {
+      code: 403,
+      message: 'A made-up refusal: this key needs a project in the request.',
+      status: 'PERMISSION_DENIED',
+    },
+  },
+  'AQ.made-up-key-0004': {
+    error: {
+      code: 400,
+      message: 'A made-up refusal: name a project in the request.',
+      status: 'INVALID_ARGUMENT',
+    },
+  },
+};
+
+const vertexHelpers = () => {
+  window.openVertex = async (query) => {
+    const opened = await window.openRegistry(query);
+    const { settings, agent, put } = opened;
+    await window.until(() => settings.providers().length > 0);
+    const offered = settings.providers().find((option) => option.id === 'google-vertex');
+    const status = () =>
+      settings.accounts().find((account) => account.id === 'google-vertex')?.status;
+    let keys = 0;
+    const connect = async (value) => {
+      keys += 1;
+      await put({
+        kind: 'model',
+        name: offered.vaultName,
+        provider: 'google-vertex',
+        placeholder: `fnox_proxy_vertex_${keys}`,
+        value,
+      });
+      await settings.connect('google-vertex');
+      await window.until(() => status() === 'connected');
+      return status();
+    };
+    const chosen = () =>
+      settings.models().find((entry) => entry.id.startsWith('google-vertex/') && entry.default)?.id;
+    const refused = async () => {
+      const model = chosen();
+      agent.setModel(agent.active(), model);
+      await window.until(
+        () => agent.list().find((row) => row.id === agent.active())?.model === model
+      );
+      const before = agent.messages().length;
+      await agent.send(agent.active(), 'Hello Vertex.');
+      const error = () =>
+        agent
+          .messages()
+          .slice(before)
+          .flatMap((message) => message.parts ?? [])
+          .find((part) => part.type === 'error');
+      await window.until(error, 1000);
+      return error();
+    };
+    return { ...opened, offered, status, connect, chosen, refused };
+  };
+};
+
+test('Google Vertex AI connects with a Google Cloud API key alone, and a turn sends that key to Google’s global address', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(vertexHelpers);
+  await page.goto('/');
+  const seen = await page.evaluate(async (query) => {
+    const { owner, agent, offered, connect, chosen, log } = await window.openVertex(query);
+    const status = await connect('AQ.made-up-key-0000');
+    const model = chosen();
+    const reply = await window.reply(agent, model, 'Hello Vertex.');
+    const { upstream } = await log();
+    const result = {
+      offered: JSON.parse(JSON.stringify(offered)),
+      status,
+      model,
+      reply,
+      sent: upstream
+        .filter((entry) => new URL(entry.url).host.endsWith('aiplatform.googleapis.com'))
+        .map(({ url, key }) => ({ url, key })),
+    };
+    await owner.release();
+    return result;
+  }, QUERY);
+  assert.deepEqual(seen.offered, {
+    id: 'google-vertex',
+    name: 'Google Vertex AI',
+    description:
+      'Gemini on your Google Cloud bill, with a Google Cloud API key. Google may process requests in any region.',
+    auth: 'api-key',
+    vaultName: 'GOOGLE_CLOUD_API_KEY',
+    keyUrl: 'https://console.cloud.google.com/agent-platform/studio/settings/api-keys',
+  });
+  assert.equal(seen.status, 'connected');
+  const model = seen.model.replace('google-vertex/', '');
+  assert.ok(EXPRESS_MODELS.includes(model), `${model} isn't listed for express keys`);
+  assert.equal(seen.reply, 'From aiplatform.googleapis.com.');
+  assert.ok(seen.sent.length > 0);
+  for (const entry of seen.sent)
+    assert.deepEqual(entry, {
+      url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:streamGenerateContent?alt=sse`,
+      key: 'AQ.made-up-key-0000',
+    });
+});
+
+test('a Google Vertex AI key that Google refuses shows Google’s own reason, and a rejected key marks the account until it is replaced', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(vertexHelpers);
+  await page.goto('/');
+  const query = `${QUERY}&google-refuses=${encodeURIComponent(JSON.stringify(VERTEX_REFUSALS))}`;
+  const seen = await page.evaluate(
+    async (query, keys) => {
+      const { owner, status, connect, refused } = await window.openVertex(query);
+      const turns = [];
+      for (const [key, code] of keys) {
+        const before = await connect(key);
+        const error = await refused();
+        if (code === 401) await window.until(() => status() !== 'connected');
+        turns.push({ before, error: JSON.parse(JSON.stringify(error ?? null)), after: status() });
+      }
+      await owner.release();
+      return turns;
+    },
+    query,
+    Object.entries(VERTEX_REFUSALS).map(([key, { error }]) => [key, error.code])
+  );
+  const [unbound, invalid, project, argument] = Object.values(VERTEX_REFUSALS).map(
+    ({ error }) => error.message
+  );
+  const rejected = (detail) => ({
+    type: 'error',
+    message: 'Google Vertex AI rejected the API key.',
+    detail,
+    action: 'settings',
+    account: 'google-vertex',
+  });
+  assert.deepEqual(seen, [
+    { before: 'connected', error: rejected(unbound), after: 'expired' },
+    { before: 'connected', error: rejected(invalid), after: 'expired' },
+    { before: 'connected', error: rejected(project), after: 'connected' },
+    {
+      before: 'connected',
+      error: { type: 'error', message: argument, action: 'retry' },
+      after: 'connected',
+    },
+  ]);
 });

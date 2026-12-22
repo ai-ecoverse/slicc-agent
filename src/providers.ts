@@ -48,6 +48,7 @@ function azureEndpoint(value: string): Record<string, string> | string {
 }
 
 export const AZURE = 'azure';
+export const VERTEX = 'google-vertex';
 
 export function azureBase(env: Readonly<Record<string, string>>): string | undefined {
   if (env.AZURE_OPENAI_BASE_URL) return env.AZURE_OPENAI_BASE_URL;
@@ -187,7 +188,6 @@ export interface ProviderSpec {
 
 export interface ProviderOverride extends ProviderSpec {
   make?: (upstream: Provider, options: MakeOptions) => Provider;
-  hidden?: true;
 }
 
 export interface ProviderAddition extends ProviderSpec {
@@ -260,7 +260,13 @@ export const OVERRIDES: Readonly<Record<string, ProviderOverride>> = {
     cors: true,
     vaultName: 'GEMINI_API_KEY',
   },
-  'google-vertex': { hidden: true },
+  [VERTEX]: {
+    description:
+      'Gemini on your Google Cloud bill, with a Google Cloud API key. Google may process requests in any region.',
+    keyUrl: 'https://console.cloud.google.com/agent-platform/studio/settings/api-keys',
+    cors: true,
+    vaultName: 'GOOGLE_CLOUD_API_KEY',
+  },
   groq: {
     description: 'Open models on Groq’s fast inference.',
     keyUrl: 'https://console.groq.com/keys',
@@ -469,7 +475,7 @@ export function providerEntries(
   const added = new Set(additions.map((addition) => addition.id));
   const builtin = upstream.flatMap((provider): ProviderEntry[] => {
     const override = Object.hasOwn(overrides, provider.id) ? overrides[provider.id] : {};
-    if (override.hidden || added.has(provider.id)) return [];
+    if (added.has(provider.id)) return [];
     return [
       {
         id: provider.id,
