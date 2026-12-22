@@ -291,7 +291,7 @@ test('the requester comes from the process tag, a person saying no denies sudo, 
   assert.deepEqual(seen.requesters, [
     { kind: 'user', name: 'cone', where: 'a terminal' },
     { kind: 'user', name: 'cone', where: 'on Pat’s phone', device: 'phone-9' },
-    { kind: 'user', name: 'cone' },
+    { kind: 'program', name: "A program SLICC can't identify (as cone)" },
   ]);
   assert.match(seen.results[0].stderr, /another request is pending/);
   for (const result of seen.results.slice(1)) {
@@ -303,6 +303,143 @@ test('the requester comes from the process tag, a person saying no denies sudo, 
     { state: 'rejected', decidedBy: 'owner' },
     { state: 'rejected', decidedBy: 'owner' },
   ]);
+});
+
+test("sudo from a program that can't be identified waits for a person who sees it as one, without the judge, Always or a timestamp, while a cone's and a terminal's are judged", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { query: '?judge-level=1&judge-routine=1&sudo-approver=agent' });
+  const seen = await staged(page, "sudo from a program that can't be identified", async () => {
+    const { kernel, owner, until, newest, pending, sudo, tags, asked, replies, decideAs } =
+      globalThis.t;
+    const local = await owner.connect();
+    const model = createAgentModel(local);
+    const judged = [];
+    for (const tag of [tags.cone, tags.terminal]) {
+      const { status } = await sudo(['ls', '/root'], tag);
+      judged.push([status, newest(local).decidedBy]);
+    }
+    const before = asked.length;
+    const running = kernel.run(['bash', '-c', 'sudo ls /root && sudo ls /root'], { user: 'cone' });
+    await pending(local, 1);
+    const item = newest(local);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const later = newest(local);
+    const shown = await until(
+      () => model.approvals.list().find((approval) => approval.id === item.id),
+      'the dialog'
+    );
+    const byJudge = await decideAs(item.id, 'once', 'judge');
+    const always = await model.approvals.decide(item.id, 'always').then(
+      () => 'decided',
+      (error) => error.message
+    );
+    await model.approvals.decide(item.id, 'once');
+    const again = await until(
+      () => newest(local).id !== item.id && newest(local).state === 'pending' && newest(local),
+      'the second request'
+    );
+    await model.approvals.decide(again.id, 'deny');
+    const ran = await running;
+    const count = asked.length - before;
+    const validated = await sudo(['-v']);
+    const result = {
+      judged,
+      item: {
+        requester: later.requester,
+        tier: later.tier,
+        judging: later.judging ?? false,
+        verdict: later.verdict ?? null,
+        always: later.always,
+      },
+      shown: {
+        requester: shown.requester,
+        always: shown.always,
+        verdict: shown.verdict ?? null,
+        stoppable: shown.stoppable ?? false,
+      },
+      byJudge: byJudge.error,
+      always,
+      reply: replies.find(({ id }) => id === asked[before])?.answer,
+      count,
+      status: ran.status,
+      validated: [validated.status, validated.stderr.trim()],
+      waiting: model.approvals.list().length,
+    };
+    await local.close();
+    await owner.release();
+    return result;
+  });
+  const name = "A program SLICC can't identify (as cone)";
+  assert.deepEqual(seen, {
+    judged: [
+      [0, 'judge'],
+      [0, 'judge'],
+    ],
+    item: {
+      requester: { kind: 'program', name },
+      tier: 'user',
+      judging: false,
+      verdict: null,
+      always: false,
+    },
+    shown: {
+      requester: { kind: 'agent', name },
+      always: false,
+      verdict: null,
+      stoppable: false,
+    },
+    byJudge: "This request isn't yours to answer.",
+    always: "Always isn't offered for this request.",
+    reply: 'once',
+    count: 2,
+    status: 1,
+    validated: [
+      1,
+      "sudo: SLICC can't tell who started this program, so it can't start a timestamp",
+    ],
+    waiting: 0,
+  });
+});
+
+test("sudo from a program that can't be identified, pending when an agent that asks the judge takes over, is withdrawn and never judged", async (t) => {
+  const page = await chrome.page(t);
+  const query = `?directory=/sudo-takeover-${Date.now()}`;
+  await boot(page, { query });
+  const seen = await staged(
+    page,
+    'a takeover with the judge',
+    async (query) => {
+      const { owner, until, newest, pending, sudo, tags, setQuery } = globalThis.t;
+      let local = await owner.connect();
+      const running = sudo(['ls', '/root']);
+      await pending(local, 1);
+      const { id } = newest(local);
+      await local.close();
+      setQuery(query);
+      await owner.restart();
+      const ran = await running;
+      local = await owner.connect();
+      const kept = await until(
+        () => local.approvals.value.find((item) => item.id === id),
+        'the kept record'
+      );
+      const cone = await sudo(['ls', '/root'], tags.cone);
+      const result = {
+        status: ran.status,
+        kept: [kept.state, kept.reason, kept.verdict ?? null],
+        cone: [cone.status, newest(local).decidedBy],
+      };
+      await local.close();
+      await owner.release();
+      return result;
+    },
+    `${query}&judge-level=1&judge-routine=1&sudo-approver=agent`
+  );
+  assert.deepEqual(seen, {
+    status: 1,
+    kept: ['withdrawn', 'restart', null],
+    cone: [0, 'judge'],
+  });
 });
 
 test('a sudo whose requester gives up is withdrawn, and a reload of the agent withdraws the open one and denies it', async (t) => {
@@ -617,6 +754,7 @@ test('only a person approving a kernel that asks for timestamps answers with one
       expiresAt: Date.now() + 60_000,
       always: true,
       timestamp: true,
+      tag: tags.terminal,
       ...extra,
     });
     const offered = (model, id) =>
@@ -727,12 +865,13 @@ test('the judge approving a sudo never answers with a timestamp', async (t) => {
   const page = await chrome.page(t);
   await boot(page, { query: '?sudo-approver=agent' });
   const seen = await staged(page, 'a judge approval', async () => {
-    const { owner, until, newest, decideAs } = globalThis.t;
+    const { owner, until, newest, decideAs, tags } = globalThis.t;
     const local = await owner.connect();
     const asked = owner.approve({
       id: 'sudo-j',
       kind: 'sudo',
       user: 'cone',
+      tag: tags.cone,
       argv: ['ls'],
       expiresAt: Date.now() + 60_000,
       timestamp: true,
@@ -758,13 +897,14 @@ test('sudo -v asks a person even when the judge approves sudo, is not judged, sh
   const page = await chrome.page(t);
   await boot(page, { query: '?judge-level=1&sudo-approver=agent' });
   const seen = await staged(page, 'sudo -v', async () => {
-    const { owner, until, newest, decideAs } = globalThis.t;
+    const { owner, until, newest, decideAs, tags } = globalThis.t;
     const local = await owner.connect();
     const model = createAgentModel(local);
     const asked = owner.approve({
       id: 'sudo-v',
       kind: 'sudo',
       user: 'cone',
+      tag: tags.terminal,
       target: 'root',
       argv: [],
       cwd: '/',
@@ -1138,6 +1278,42 @@ test("Run now replays a cone's timed-out sudo through the kernel, shows it in th
   assert.match(seen.licks[1], /your late sudo run ended: exit 0/);
   assert.equal(seen.cards.length, 2);
   assert.ok(seen.cards.every((approval) => approval === seen.offered.approval.id));
+});
+
+test("a timed-out sudo from a program that can't be identified can't run with Run now, while a cone's can", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { worker: 'main-worker.js', query: '?answer=Noted.&answer=Noted.' });
+  const seen = await staged(page, 'a late sudo nobody can place', async () => {
+    const { owner, until, timeOut } = globalThis.t;
+    const local = await owner.connect();
+    const model = createAgentModel(local);
+    const recordOf = (id) =>
+      until(
+        () =>
+          model.approvals
+            .history()
+            .find((entry) => entry.approval.id === id && entry.runnable !== undefined),
+        'the gate'
+      );
+    const other = await timeOut(local, ['ls', '/'], { tag: undefined });
+    const { runnable } = await recordOf(other.id);
+    const refused = await model.approvals.run(other.id).then(
+      () => 'ran',
+      (error) => error.message
+    );
+    const cone = await timeOut(local, ['ls', '/']);
+    const result = {
+      runnable,
+      refused,
+      run: (await recordOf(other.id)).run ?? null,
+      cone: (await recordOf(cone.id)).runnable,
+    };
+    await local.close();
+    await owner.release();
+    return result;
+  });
+  const reason = "SLICC can't tell which program asked, so it must be asked again.";
+  assert.deepEqual(seen, { runnable: { reason }, refused: reason, run: null, cone: true });
 });
 
 async function refusedRun(t, query, swap) {

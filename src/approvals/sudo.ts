@@ -1,11 +1,12 @@
 import type { Context } from '@earendil-works/chord/context';
 import { awaitWithContext, BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Harness } from '@earendil-works/pi-durable';
 import type { AgentsState } from '../agents.ts';
+import { type GuestsAsking, guestRun, guestsAsking, seatsLive } from '../guests/asking.ts';
 import type { AgentCapture } from '../guests/capture.ts';
 import type { Licks } from '../licks/licks.ts';
-import { sprinklesOf } from '../sprinkles/cgi.ts';
 import type { State } from '../state.ts';
-import { tagOf } from './attributed.ts';
+import { stampTags, started, starterOf } from './attributed.ts';
 import type { Approvals } from './index.ts';
 import { approvalPanel } from './published.ts';
 import { EXPIRED } from './reasons.ts';
@@ -84,35 +85,54 @@ function shownWhere(where: string, given: string | undefined): string {
   return where;
 }
 
+export const unidentifiedName = (user: string): string =>
+  `A program SLICC can't identify (as ${user})`;
+
 export function sudoRequester(
   request: SudoRequest,
   agents: Readonly<AgentsState> | undefined,
-  where?: string | null
+  where?: string | null,
+  guests?: GuestsAsking
 ): { requester: ApprovalRequester; agentId: string } {
-  const tag = tagOf(request.tag);
+  const starter = starterOf({ stamp: request });
   const name = request.user;
-  const sprinkle = sprinklesOf(Array.isArray(request.tags) ? request.tags.filter(text) : [])[0];
-  if (sprinkle)
-    return { requester: { kind: 'user', name, where: `the ${sprinkle} sprinkle` }, agentId: '' };
-  if (tag?.kind === 'agent' && text(tag.agentId)) {
-    const id = tag.agentId.startsWith('cone:') ? tag.agentId.slice('cone:'.length) : tag.agentId;
+  if (guests && starter?.kind !== 'agent')
+    return {
+      requester: { kind: 'program', name: guestRun(name, guests.names), guests: guests.seats },
+      agentId: '',
+    };
+  if (starter?.kind === 'sprinkle')
+    return {
+      requester: { kind: 'user', name, where: `the ${starter.id} sprinkle` },
+      agentId: '',
+    };
+  if (starter?.kind === 'agent') {
+    const { agentId } = starter;
+    const id = agentId.startsWith('cone:') ? agentId.slice('cone:'.length) : agentId;
     const known = agents?.cones[id]?.name ?? agents?.scoops[id]?.name ?? name;
-    return { requester: { kind: 'agent', name: known, agentId: id }, agentId: id };
+    const asks = guests
+      ? { name: guestRun(known, guests.names), guests: guests.seats }
+      : { name: known };
+    return { requester: { kind: 'agent', ...asks, agentId: id }, agentId: id };
   }
-  if (tag?.kind === 'user' && text(tag.where)) {
-    const given = cleanReason(where);
-    const device = tag.where.startsWith(FOLLOWER) ? tag.where.slice(FOLLOWER.length) : '';
+  if (starter?.kind === 'user') {
+    const device = starter.where.startsWith(FOLLOWER) ? starter.where.slice(FOLLOWER.length) : '';
     return {
       requester: {
         kind: 'user',
         name,
-        where: shownWhere(tag.where, given),
+        where: shownWhere(starter.where, cleanReason(where)),
         ...(device ? { device } : {}),
       },
       agentId: '',
     };
   }
-  return { requester: { kind: 'user', name }, agentId: '' };
+  return {
+    requester: started({ stamp: request })
+      ? { kind: 'user', name }
+      : { kind: 'program', name: unidentifiedName(name) },
+    agentId: '',
+  };
 }
 
 const STDIN: readonly unknown[] = ['tty', 'none', 'pipe', 'file'];
@@ -186,7 +206,8 @@ function scoopLick(
   id: string,
   agentId: string,
   detail: LickDetail,
-  agents: Readonly<AgentsState> | undefined
+  agents: Readonly<AgentsState> | undefined,
+  taints: GuestsAsking['taints'] = []
 ) {
   const scoop = agents?.scoops[agentId];
   if (!scoop) return undefined;
@@ -202,10 +223,12 @@ function scoopLick(
     text: `[scoop ${scoop.name} waits for a person to approve sudo]`,
     body: `${scoop.name} asked ${asked}. A person answers it in the approvals dialog; you can't approve it. It ends when someone answers or it times out.`,
     target: `cone:${scoop.cone}` as const,
+    ...(taints.length ? { taints } : {}),
   };
 }
 
 export interface SudoAttach {
+  harness: Pick<Harness, 'snapshot'>;
   approvals: Approvals;
   published?: State<Approval[]>;
   capture: AgentCapture;
@@ -213,15 +236,15 @@ export interface SudoAttach {
   licks?: Pick<Licks, 'deliver'>;
 }
 
-type Waiting = { agentId: string; request: SudoRequest };
+type Waiting = { agentId: string; request: SudoRequest; taints?: GuestsAsking['taints'] };
 
 export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
-  const { approvals } = options;
+  const { approvals, harness } = options;
   const agents = () => options.agents?.();
   const waiting = new Map<string, Waiting>();
-  const send = (id: string, { agentId, request }: Waiting) =>
+  const send = (id: string, { agentId, request, taints }: Waiting) =>
     void (async () => {
-      const lick = scoopLick(id, agentId, await lickDetail(request), agents());
+      const lick = scoopLick(id, agentId, await lickDetail(request), agents(), taints);
       if (lick) await options.licks?.deliver(lick, BACKGROUND_CONTEXT);
     })().catch(() => undefined);
   const watch = (items: readonly Approval[]) => {
@@ -240,7 +263,8 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
     async request(value, where, context) {
       const request = sudoRequest(value);
       if (!request) return { id: null, error: 'This is not a sudo request.' };
-      const { requester, agentId } = sudoRequester(request, agents(), where);
+      const guests = await guestsAsking(harness, stampTags({ stamp: request }), context);
+      const { requester, agentId } = sudoRequester(request, agents(), where, guests);
       const signal = context.abortSignal;
       const { value: shown, exact } = await awaitWithContext(
         shownWordsExact(request, signal ? { signal } : {}),
@@ -266,8 +290,10 @@ export function createSudo(options: SudoAttach): AgentSudo & { close(): void } {
         await approvals.withdraw(item.id, REASONS.withdrawn, BACKGROUND_CONTEXT);
         signal.throwIfAborted();
       }
-      if (agents()?.scoops[agentId]) {
-        waiting.set(item.id, { agentId, request });
+      if (guests && !(await seatsLive(harness, guests.seats, Date.now(), context)))
+        await approvals.withdraw(item.id, REASONS.revoked, BACKGROUND_CONTEXT);
+      else if (agents()?.scoops[agentId]) {
+        waiting.set(item.id, { agentId, request, ...(guests ? { taints: guests.taints } : {}) });
         watch(approvals.state.value as Approval[]);
       }
       return { id: item.id, error: null };

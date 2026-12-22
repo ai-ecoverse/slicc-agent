@@ -293,7 +293,7 @@ const sudo = (secret, tag) => ({
   cwd: '/home',
   expiresAt: Date.now() + 120_000,
   always: false,
-  ...(tag ? { tag } : {}),
+  tag: tag ?? JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
 });
 
 test('keyless scrub: the judge chat fallback gets a sudo command whose value holds a quote as placeholders', async (t) => {

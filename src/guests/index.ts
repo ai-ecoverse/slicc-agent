@@ -5,6 +5,7 @@ import type { Agents } from '../agents.ts';
 import { OMITTED, shownRules } from '../approvals/arguments.ts';
 import type { Approvals } from '../approvals/index.ts';
 import type { ApprovalPolicies } from '../approvals/policy.ts';
+import { ofSeat } from '../approvals/record.ts';
 import { wellFormedId } from '../identities.ts';
 import { UNSCRUBBED } from '../secrets/device-text.ts';
 import { displayCache } from '../secrets/display-cache.ts';
@@ -287,7 +288,7 @@ const pendingIn =
     reviews: { readonly value: ReviewsState | null | undefined }
   ) =>
   (id: string): number =>
-    (approvals?.state.value ?? []).filter((item) => item.seat === id && item.state === 'pending')
+    (approvals?.state.value ?? []).filter((item) => ofSeat(item, id) && item.state === 'pending')
       .length + liveReviews(reviews.value, id).filter((review) => review.state === 'queued').length;
 
 function shownSeats(

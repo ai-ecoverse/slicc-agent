@@ -61,7 +61,7 @@ function callOf(detail: ToolDetail): Pick<GuestToolApproval, 'summary' | 'args' 
 function requesterOf(item: Item): ApprovalRequester {
   const { kind, name, agentId, where } = item.requester;
   return {
-    kind,
+    kind: kind === 'program' ? 'agent' : kind,
     name,
     ...(agentId ? { agentId } : {}),
     ...(where ? { where } : {}),

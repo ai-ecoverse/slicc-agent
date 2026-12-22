@@ -3,7 +3,8 @@ import { type AgentsState, live } from '../agents.ts';
 import { frozenTarget } from '../freezer/index.ts';
 import type { LickTarget } from '../licks/lick.ts';
 import { createState, type State } from '../state.ts';
-import { type Approval, MAX_DELAY, REASONS } from './record.ts';
+import { guestTagged } from './attributed.ts';
+import { type Approval, MAX_DELAY, REASONS, type SudoApproval } from './record.ts';
 
 export type Runnable = true | { reason: string };
 
@@ -22,7 +23,9 @@ export const RUN_REASONS = {
   untimed: 'Only a request that timed out can run now.',
   running: 'This request is already running.',
   ran: 'This request already ran.',
+  unidentified: "SLICC can't tell which program asked, so it must be asked again.",
   terminal: 'Run it again in the terminal.',
+  unnamed: "A guest's run asked for this, so it must be asked again.",
   validate: 'sudo -v has no command to run.',
   stdin: 'Its input is gone, so it must be asked again.',
   old: 'This request is from before Run now, so it must be asked again.',
@@ -46,6 +49,12 @@ const isRecord = (value: unknown): boolean =>
 
 const isUid = (value: unknown): boolean => Number.isSafeInteger(value) && (value as number) >= 0;
 
+function noAgent({ requester, replay }: SudoApproval): string | undefined {
+  if (requester.kind === 'program') return RUN_REASONS.unidentified;
+  if (requester.kind !== 'agent' || !requester.agentId) return RUN_REASONS.terminal;
+  return !requester.guests && guestTagged({ stamp: replay }) ? RUN_REASONS.unnamed : undefined;
+}
+
 export function runnable(item: Approval, now: number, gates: RunGates): Runnable {
   if (item.kind !== 'sudo') return { reason: RUN_REASONS.kind };
   if (item.state === 'pending') return { reason: RUN_REASONS.open };
@@ -58,8 +67,9 @@ export function runnable(item: Approval, now: number, gates: RunGates): Runnable
           ? RUN_REASONS.running
           : RUN_REASONS.ran,
     };
-  const agentId = item.requester.agentId;
-  if (item.requester.kind !== 'agent' || !agentId) return { reason: RUN_REASONS.terminal };
+  const nobody = noAgent(item);
+  if (nobody) return { reason: nobody };
+  const agentId = item.requester.agentId as string;
   if (item.detail.validate || item.replay?.validate === true)
     return { reason: RUN_REASONS.validate };
   const stdin = item.replay?.stdin ?? item.detail.stdin;

@@ -223,6 +223,10 @@ Approvals cover a guest's message, every tool call in a guest's run, the owner's
 
 **The automatic judge** decides by the owner's intent (`/etc/slicc/APPROVALS.md`, recent owner messages and memory), never the requester's, on `approvals.judgeModel` (`adobe/clef` by default) or the chat model. It approves only clearly routine requests. Anything unclear goes to a person, and so does a request it can't judge whole because the request or the owner's own words are too long. The chat model isn't asked while the policy looks like it holds a secret. `npm run eval:judge` measures it against [`evals/judge.json`](evals/judge.json).
 
+**A program SLICC can't identify is untrusted.** That is one that doesn't run as root and carries no mark of the agent, person or sprinkle that started it. Its `sudo` waits for a person and is shown as such a program, without the judge, Always or Run now, and starts no sudo timestamp. It can't capture the screen, camera or microphone.
+
+**A `sudo` from a guest's run says so.** It names the guest and the cone, and waits for a person, without the judge, Always or a sudo timestamp. When the guest's seat ends, it's withdrawn.
+
 ### Approval policy
 
 Owner devices set it with `approvalPolicySet`: `sudo.approver` (`user`, or `agent` for the judge), `sudo.runLate.maxAgeMinutes` (1440; `0` turns Run now off), `owner.tools` (`off`, `user` or `agent`), `guests.maxSeatDays` (30) and the gates guests may use.

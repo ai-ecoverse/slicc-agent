@@ -415,6 +415,7 @@ const sudoOf = (
   published: State<Approval[]>
 ) =>
   createSudo({
+    harness: agent.harness,
     approvals,
     published,
     capture: captureOf(agent, approvals, guests, options),

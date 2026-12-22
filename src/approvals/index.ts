@@ -34,6 +34,7 @@ import {
   heldKind,
   knownTier,
   MAX_DELAY,
+  ofSeat,
   personOnly,
   prune,
   REASONS,
@@ -152,7 +153,7 @@ const offered = (options: ApprovalsAttach, draft: ApprovalDraft): boolean => {
     : false;
 };
 
-const judgedKind = (item: Pick<ApprovalDraft, 'kind' | 'detail'>, tier: string) =>
+const judgedKind = (item: Pick<ApprovalDraft, 'kind' | 'detail' | 'requester'>, tier: string) =>
   !personOnly(item) &&
   (item.kind === 'sudo' || tier === 'agent' || tier === 'user' || scoopTier(tier));
 
@@ -691,7 +692,7 @@ export async function attachApprovals(
     async withdrawSeat(seat, using) {
       return (
         await serial(
-          withdrawWhere((item) => item.seat === seat, REASONS.revoked),
+          withdrawWhere((item) => ofSeat(item, seat), REASONS.revoked),
           using
         )
       ).length;
