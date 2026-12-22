@@ -12,6 +12,7 @@ echo "$root $*" >> /tmp/fake-git.log
 case "$1" in
   rev-parse) echo "$root" ;;
   status) if [ -f "$root/.git/status" ]; then tr '\n' '\000' < "$root/.git/status"; fi ;;
+  config) ;;
   show) cat "$root/.git/index-files/${2#:0:}" 2>/dev/null || exit 128 ;;
   add) drop="${4#:(literal)}" ;;
   restore)

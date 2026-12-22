@@ -215,7 +215,7 @@ The Freezer lists every conversation. **Delete cone** freezes a cone with its sc
 `panel list`, `open`, `close`, `focus` and `move` drive a tab's panels from an agent or a terminal; an agent reaches only tabs showing its own cone.
 
 - **Sprinkles** are `.shtml` panels in a cone's `~/sprinkles`, opened with `panel open sprinkle:<name>`. They talk to their cone with `slicc.lick()` and may run their own `cgi-bin/` scripts as the owner's kernel user. A reply can embed one as a fenced `shtml` block.
-- **Changes** lists unstaged git work (with `cd ~ && pnpm add -g @ai-ecoverse/wasm-git`); Accept stages, Revert discards.
+- **Changes** lists unstaged git work (with `cd ~ && pnpm add -g @ai-ecoverse/wasm-git`); Accept stages, Revert discards. With kernel users, git runs as each folder's owner and starts no command from a git configuration, hooks included. A file that needs a git filter (Git LFS, for example) is listed, but only git itself can stage or restore it.
 - **Monitor** shows tasks, cost and processes by agent, never arguments or credentials.
 
 ### Approvals

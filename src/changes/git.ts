@@ -1,5 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import type { TaggedExecOptions } from '../kernel/exec.ts';
 
 export const MAX_TEXT = 1024 * 1024;
 export const MAX_FILES = 200;
@@ -164,31 +165,39 @@ export function joined(root: string, rel: string): string {
 
 export type Ran = { code: number; out: string; err: string };
 
+export type How = Pick<TaggedExecOptions, 'env' | 'tag'>;
+
 export const quote = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
 
 export async function run(
   env: Pick<ExecutionEnv, 'exec'>,
   command: string | readonly string[],
   cwd: string,
-  context: Context
+  context: Context,
+  how: How = {}
 ): Promise<Ran> {
   let out = '';
   let err = '';
+  const options: TaggedExecOptions = {
+    ...how,
+    cwd,
+    onOutput: (text, _context, info) => {
+      if (info.stream === 'stdout') out += text;
+      else err += text;
+    },
+  };
   const ran = await env.exec(
     typeof command === 'string' ? command : command.map(quote).join(' '),
-    {
-      cwd,
-      onOutput: (text, _context, info) => {
-        if (info.stream === 'stdout') out += text;
-        else err += text;
-      },
-    },
+    options,
     context
   );
   return ran.ok
     ? { code: ran.value.exitCode, out, err }
     : { code: -1, out, err: ran.error.message };
 }
+
+export const needsFilter = (path: string, name: string): string =>
+  `${path} goes through the git filter ${JSON.stringify(name)}, and Changes runs no commands from a git configuration. Stage or restore it with git in a terminal.`;
 
 export function failure(ran: Ran, what: string): Error {
   return new Error(ran.err.trim() || ran.out.trim() || `${what} failed`);
