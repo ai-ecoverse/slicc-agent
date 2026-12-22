@@ -1,6 +1,7 @@
 import { dreamPrompt, okfDreamPrompt } from '@ai-ecoverse/pi-durable-extras/dream';
 import type { ModelRef } from '@earendil-works/pi-durable';
 import { type Allow, allowedText, allowOf, extraText } from './allow.ts';
+import type { Copy } from './copy.ts';
 import type { Bundle } from './kernel.ts';
 import { SOURCES } from './kernel.ts';
 
@@ -23,7 +24,13 @@ export type Job = {
   thinkingLevel?: string;
 };
 
-export type DreamInput = Job & { from?: number; bundle?: Bundle; real?: string; reads?: boolean };
+export type DreamInput = Job & {
+  from?: number;
+  bundle?: Bundle;
+  real?: string;
+  reads?: boolean;
+  copy?: Copy;
+};
 
 export function quiet(minutes: number): string {
   const hours = minutes / 60;
@@ -74,7 +81,7 @@ export function kbPrompt(input: DreamInput): string {
     about: `an OKF bundle that cone ${input.name} files what it learns into`,
     root,
     sources: 'the two source files',
-    detail: `${sources}/MEMORY.md is cone ${input.name}'s memory, each entry with an origin line (owner, agent, guest, mixed or unknown), and ${sources}/transcript.md is its turns ${turns}, redacted, each line starting with User:, Agent:, Guest: or Event:. Both are read-only, and both are deleted after this dream.`,
+    detail: `${input.copy ? `${root} is a copy of ${input.copy.live}, and what you change in it is written back there when you are done. ` : ''}${sources}/MEMORY.md is cone ${input.name}'s memory, each entry with an origin line (owner, agent, guest, mixed or unknown), and ${sources}/transcript.md is its turns ${turns}, redacted, each line starting with User:, Agent:, Guest: or Event:. Both are read-only, and both are deleted after this dream.`,
     cite: `an entry in \`sources\` with \`id\`, \`resource\` and \`title\`: \`{ id: memory-${day}, resource: slicc:cone/${input.cone}/memory, title: "Memory of cone ${input.name}, ${day}" }\` for the memory, and \`{ id: turns-${day}, resource: slicc:cone/${input.cone}/turns/${from + 1}-${input.tail}, title: "Turns of cone ${input.name}, ${day}" }\` for the turns`,
     untrusted:
       'transcript lines labelled Guest or Event and memory entries whose origin is guest or mixed',

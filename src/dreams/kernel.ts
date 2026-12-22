@@ -29,8 +29,11 @@ export interface DreamKernel {
     bundle: Bundle,
     groups: readonly string[]
   ): Promise<Pick<ExecutionEnv, 'createDir' | 'writeFile'>>;
+  letIn(bundle: Bundle, users: readonly string[]): Promise<void>;
   route(bundle: Bundle): Promise<EnvRoute>;
   coneRoute(cone: string): Promise<EnvRoute>;
+  readerRoute(bundle: Bundle, cone: string): Promise<EnvRoute>;
+  reader(bundle: Bundle, cone: string): Promise<Shell>;
   drop(bundle: Bundle): Promise<void>;
 }
 
@@ -107,12 +110,13 @@ export function refused(root: string): string | null {
   return null;
 }
 
-export function reachOf(root: string, text: string): Reach {
+export function reachOf(root: string, text: string, copied = false): Reach {
   const wrong = refused(root);
   if (wrong) return { problem: wrong };
   const found = stats(text);
   const top = found.get(root);
   if (top?.type !== 'directory') return { problem: `${root} is not a directory` };
+  if (copied) return { root, owner: top.owner, groups: [] };
   const groups = new Set<string>();
   for (const dir of ancestors(root)) {
     const stat = found.get(dir);
@@ -129,7 +133,12 @@ export function reachOf(root: string, text: string): Reach {
   return { root, owner: top.owner, groups: [...groups].sort() };
 }
 
-export async function reach(shell: Shell, root: string, context: Context): Promise<Reach> {
+export async function reach(
+  shell: Shell,
+  root: string,
+  context: Context,
+  copied: (canonical: string) => Promise<boolean> = async () => false
+): Promise<Reach> {
   const real = await run(shell, `realpath -e -- ${quote(root)}`, context);
   const canonical = real.out.trim();
   if (real.code !== 0 || !canonical.startsWith('/')) return { problem: `${root} doesn't exist` };
@@ -138,7 +147,7 @@ export async function reach(shell: Shell, root: string, context: Context): Promi
     `stat -c '%n\t%F\t%U\t%G\t%a' -- ${[canonical, ...ancestors(canonical)].map(quote).join(' ')}`,
     context
   );
-  return reachOf(canonical, listed.out);
+  return reachOf(canonical, listed.out, await copied(canonical));
 }
 
 export function grantScript(bundle: Bundle, root: string): string {
@@ -179,6 +188,11 @@ export function dreamKernel(options: {
   people: People | undefined;
 }): DreamKernel {
   const { pool, people } = options;
+  const readerOf = (bundle: Bundle) => `${bundle.agentId}:reads`;
+  const readerRoute = async (bundle: Bundle, cone: string): Promise<EnvRoute> => {
+    if (!pool) throw new Error('this SLICC has no kernel users');
+    return { client: await pool.client(readerOf(bundle), cone), home: `/home/${cone}` };
+  };
   const client = async (bundle: Bundle): Promise<KernelClient> => {
     if (!pool) throw new Error('this SLICC has no kernel users');
     return pool.client(bundle.agentId, bundle.user);
@@ -199,12 +213,30 @@ export function dreamKernel(options: {
       await pool.drop(bundle.agentId);
       return new SliccKernelEnv(await client(bundle), { cwd: bundle.home });
     },
+    async letIn(bundle, users) {
+      if (!pool) throw new Error('this SLICC has no kernel users');
+      await pool.drop(readerOf(bundle));
+      const groups = await pool.groups.list().catch((error: Error & { code?: string }) => {
+        if (error.code === 'ENOSYS') return null;
+        throw error;
+      });
+      if (!groups) return;
+      const group = groups.find(({ name }) => name === bundle.user);
+      for (const member of group?.members ?? [])
+        if (!users.includes(member)) await pool.groups.removeMember(bundle.user, member);
+      for (const user of users) await pool.groups.addMember(bundle.user, user);
+    },
     async route(bundle) {
       return { client: await client(bundle), home: bundle.home, tmp: `${bundle.home}/${TEMP}` };
     },
     async coneRoute(cone) {
       if (!pool) throw new Error('this SLICC has no kernel users');
       return { client: await pool.client(`cone:${cone}`, cone), home: `/home/${cone}` };
+    },
+    readerRoute,
+    async reader(bundle, cone) {
+      const { client: as, home } = await readerRoute(bundle, cone);
+      return new SliccKernelEnv(as, { cwd: home });
     },
     async drop(bundle) {
       await pool?.drop(bundle.agentId);
