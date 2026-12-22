@@ -494,6 +494,65 @@ test("dreams: a mounted folder of the computer the owner lists is dreamt over as
   assert.equal(seen.left, '');
 });
 
+const LATE_EDIT = [
+  '#!/bin/bash',
+  'PATH=/usr/bin sha256sum "$@"',
+  'status=$?',
+  'if [ "$PWD" = /mnt/kb/wiki ] && [ ! -e /tmp/late ]; then',
+  '  : > /tmp/late',
+  '  for path in edited.md gone.md group/x.md new.md; do echo late > "$path"; done',
+  'fi',
+  'exit $status',
+].join('\n');
+
+test('dreams: a file in a mounted folder saved after the write-back first read it and before it writes is kept and named', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(folders);
+  await page.goto('/');
+  const steps = [
+    tool('bash', {
+      command:
+        'echo dreamt > edited.md; echo dreamt > fine.md; echo dreamt > new.md; rm gone.md; rm -r group; echo dreamt > group',
+    }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the late edit',
+    async (given) => {
+      await window.bootFolder(given);
+      await window.pending[0].insert();
+      await window.sh(
+        'mkdir -p /mnt/kb/wiki/group && cd /mnt/kb/wiki && for path in edited.md fine.md gone.md group/x.md; do echo old > $path; done',
+        'cone'
+      );
+      await window.sh(
+        `mkdir -p /usr/local/bin && printf '%s' '${given.late}' > /usr/local/bin/sha256sum && chmod 755 /usr/local/bin/sha256sum`
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
+      const listed = await window.dreams();
+      const after = (
+        await window.sh(
+          'cd /mnt/kb/wiki && echo * && cat edited.md fine.md gone.md group/x.md new.md'
+        )
+      ).stdout;
+      await window.owner.release();
+      return { listed, after };
+    },
+    { steps, prepare: folderSettings([]), late: LATE_EDIT }
+  );
+  assert.match(
+    seen.listed,
+    /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\. Kept as changed in \/mnt\/kb\/wiki during the dream: edited\.md, gone\.md, group, group\/x\.md, new\.md\. The next dream files these turns again\.$/m
+  );
+  assert.equal(
+    seen.after,
+    'edited.md fine.md gone.md group new.md\nlate\ndreamt\nlate\nlate\nlate\n'
+  );
+});
+
 test('dreams: a dream over a mounted folder whose worker restarts while the folder is copied and again while the changes are written back still writes them all', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);

@@ -119,17 +119,17 @@ export function readableScript(root: string): string {
   ].join('\n');
 }
 
-export function treeScript(root: string): string {
+export function treeScript(root: string, only?: readonly string[]): string {
   return [
     ...WALK,
     `cd -- ${quote(root)}`,
     'files=()',
-    'for path in **/*; do',
+    `for path in ${only ? only.map(quote).join(' ') : '**/*'}; do`,
     '  if skip "$path"; then continue; fi',
     '  if [ -L "$path" ]; then printf \'other ./%s\\0\' "$path"',
     '  elif [ -f "$path" ]; then files+=("./$path")',
     '  elif [ -d "$path" ]; then printf \'dir ./%s\\0\' "$path"',
-    '  else printf \'other ./%s\\0\' "$path"; fi',
+    '  elif [ -e "$path" ]; then printf \'other ./%s\\0\' "$path"; fi',
     'done',
     'for ((at = 0; at < ${#files[@]}; at += 500)); do sha256sum -z -- "${files[@]:at:500}"; done',
   ].join('\n');
@@ -231,13 +231,31 @@ function batched(paths: readonly string[], line: (some: string) => string): stri
   return lines;
 }
 
+const touchedBy = ({ write, remove, swap }: Plan) => [
+  ...write,
+  ...remove,
+  ...swap.remove,
+  ...swap.dirs,
+  ...swap.write,
+];
+
+export function updated(live: Tree, paths: readonly string[], now: Tree): Tree {
+  const gone = new Set(paths);
+  const left = (known: Iterable<string>) => [...known].filter((path) => !gone.has(path));
+  return {
+    files: new Map([...[...live.files].filter(([path]) => !gone.has(path)), ...now.files]),
+    dirs: new Set([...left(live.dirs), ...now.dirs]),
+    others: new Set([...left(live.others), ...now.others]),
+  };
+}
+
 export function applyScript(copy: Copy, plan: Plan): string {
   const inside = (path: string) => `${copy.live}/${path}`;
   const parents = (paths: readonly string[]) => [
     ...new Set(paths.map((path) => parentOf(inside(path)))),
   ];
   const { swap } = plan;
-  const touched = [...plan.write, ...plan.remove, ...swap.remove, ...swap.dirs, ...swap.write];
+  const touched = touchedBy(plan);
   const writes = (paths: readonly string[]) => [
     ...batched(parents(paths), (some) => `mkdir -p -- ${some}`),
     ...parents(paths).flatMap((parent) =>
@@ -281,8 +299,13 @@ async function rooted(shell: Shell, script: string, failed: string, context: Con
   return done.out;
 }
 
-const tree = async (shell: Shell, root: string, context: Context): Promise<Tree> =>
-  treeOf(await rooted(shell, treeScript(root), `${root} can't be read`, context));
+const tree = async (
+  shell: Shell,
+  root: string,
+  context: Context,
+  only?: readonly string[]
+): Promise<Tree> =>
+  treeOf(await rooted(shell, treeScript(root, only), `${root} can't be read`, context));
 
 export async function readable(shell: Shell, root: string, context: Context): Promise<boolean> {
   return (await run(shell, readableScript(root), context)).code === 0;
@@ -307,10 +330,13 @@ export async function writeBack(shell: Shell, copy: Copy, context: Context): Pro
     throw new Error(`${failed}: the folder isn't open`);
   const base = await tree(shell, copy.base, context);
   const made = await tree(shell, copy.dir, context);
-  const plan = planOf(base, made, await tree(shell, copy.live, context));
-  const { write, remove, swap } = plan;
-  if (write.length || remove.length || swap.write.length)
-    await rooted(shell, applyScript(copy, plan), failed, context);
+  const live = await tree(shell, copy.live, context);
+  const first = planOf(base, made, live);
+  const touched = touchedBy(first);
+  if (!touched.length) return first.kept;
+  const now = await tree(shell, copy.live, context, touched);
+  const plan = planOf(base, made, updated(live, touched, now));
+  if (touchedBy(plan).length) await rooted(shell, applyScript(copy, plan), failed, context);
   return plan.kept;
 }
 
