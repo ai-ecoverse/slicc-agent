@@ -6,9 +6,9 @@ const chrome = await launch();
 after(() => chrome.close());
 
 const INSTALL =
-  'Install tools with `cd ~ && pnpm add -g <package>` (there is no ipk; `@ai-ecoverse/slicc-man` adds man and apropos); /etc/slicc/optional.json lists the tested packages and their commands. Run global installs, `npm i -g` too, from the home directory, never inside a project folder.';
+  'Install tools with `cd ~ && pnpm add -g <package>` (there is no ipk; `@ai-ecoverse/slicc-man` adds man and apropos); /etc/slicc/optional.json lists the tested packages and their commands. Run global installs (`npm i -g` too), `pnpm dlx`, `pnpm create` and `npm create` from the home directory, not inside a project folder.';
 const INSTALL_MAN =
-  'Install tools with `cd ~ && pnpm add -g <package>` (there is no ipk); /etc/slicc/optional.json lists the tested packages and their commands. Run global installs, `npm i -g` too, from the home directory, never inside a project folder. `apropos <keyword>` finds a command, and `man <command>` documents it.';
+  'Install tools with `cd ~ && pnpm add -g <package>` (there is no ipk); /etc/slicc/optional.json lists the tested packages and their commands. Run global installs (`npm i -g` too), `pnpm dlx`, `pnpm create` and `npm create` from the home directory, not inside a project folder. `apropos <keyword>` finds a command, and `man <command>` documents it.';
 const UPSKILL =
   "Skills and Agent Plugins install with `upskill <owner/repo> --all`, `--skill <name>` or `--plugin <name>` (`--list` first; `upskill search <query>` searches skill registries). A plugin's MCP servers stay off in Settings › MCP servers until the user turns them on.";
 
