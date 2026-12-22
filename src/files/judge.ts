@@ -5,7 +5,7 @@ import { GuestsDoc, seatIn } from '../guests/seats.ts';
 import { taggedTaints, UNKNOWN } from '../guests/tags.ts';
 import { TAINT_TAG } from '../kernel/sightings.ts';
 import { type Present, SLACK_MS, together, within } from './around.ts';
-import type { Looked, Part, Placed, Times } from './digest.ts';
+import { inGit, type Looked, type Part, type Placed, type Times } from './digest.ts';
 import type { FileRecord, FileTrust, Why } from './doc.ts';
 
 type Verdict = { why: Why; taints: InheritedTaint[] } | null;
@@ -70,7 +70,7 @@ export function judging(harness: Pick<Harness, 'snapshot'>, now: () => number) {
       if (one) found.push(one);
     }
     const rels = new Set(parts.map(({ rel }) => rel));
-    if (kept && Object.keys(kept.parts).some((rel) => !rels.has(rel)))
+    if (kept && Object.keys(kept.parts).some((rel) => !rels.has(rel) && !inGit(rel)))
       found.push(within(doc.spans, kept.at, now(), placed.uids));
     const { taints, unknown } = together(found);
     if (taints.length) return { why: 'guest', taints };

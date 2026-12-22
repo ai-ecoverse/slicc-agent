@@ -341,3 +341,18 @@ test("a file changed and a skill moved in while a guest's program was running st
   );
   assert.deepEqual(seen, ['LATE-SKILL']);
 });
+
+test('a skill with more than 500 files in .git, or in a folder that sorts before SKILL.md, is in the prompt on a cone without guests', async (t) => {
+  const page = await chrome.page(t);
+  const made = (name, folder) =>
+    `mkdir -p ~/.pi/agent/skills/${name}/${folder}; for n in $(seq 1 505); do echo $n > ~/.pi/agent/skills/${name}/${folder}/$n; done; printf '%s' '${skill(name, `ABOUT-${name}`)}' > ~/.pi/agent/skills/${name}/SKILL.md`;
+  await boot(page, [answer('Noted.')], [made('cloned', '.git'), made('wide', 'Assets')].join('; '));
+  const listed = await staged(page, 'large skills', async () => {
+    const { ask, prompt, close } = globalThis.r;
+    await ask('First.', 'Noted.');
+    const found = prompt(['ABOUT-cloned', 'ABOUT-wide']);
+    await close();
+    return found;
+  });
+  assert.deepEqual(listed, ['ABOUT-cloned', 'ABOUT-wide']);
+});
