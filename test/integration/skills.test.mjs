@@ -217,60 +217,90 @@ test('boot salvages a skill with a stray line and preserves another full descrip
   assert.match(JSON.stringify(seen.warnings[0]), /at line 4/);
 });
 
-for (const [shape, restriction] of [
-  ['tools list', 'tools:\n  - read\n  - !x grep'],
-  ['explicit key', '? tools: [read, grep]'],
-  ['compact tools', 'tools:[read, grep]\nlicense: MIT'],
-  ['tagged tools', 'tools: [read, mcp__*, !x]'],
-]) {
-  test(`a malformed role ${shape} cannot launch a scoop with default tools`, async (t) => {
-    const page = await chrome.page(t);
-    await page.goto('/');
-    const seen = await staged(
-      page,
-      'malformed role restrictions',
-      async (restriction) => {
-        await import('/dist-test/page.js');
-        const { bootKernel } = await import('/kernel.js');
-        const kernel = await bootKernel();
-        const { attachKernel } = await import(
-          '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
-        );
-        const terminal = await attachKernel(await kernel.connect());
-        await terminal.fs.mkdir('/home/.pi/agent/agents', { recursive: true });
-        await terminal.fs.writeFile(
-          '/home/.pi/agent/agents/reader.md',
-          `---\nname: reader\ndescription: read only\n${restriction}\n---\nYou only read.`
-        );
-        const owner = await startTracked({
-          worker: () =>
-            new Worker('/dist-test/main-worker.js?answer=Unexpected.', { type: 'module' }),
-          kernel: { connect: () => kernel.connect() },
-        });
-        await owner.connect();
-        await when(
-          [files(kernel, ['/usr/local/bin'])],
-          () => terminal.fs.exists('/usr/local/bin/agent'),
-          'the agent command'
-        );
-        const listed = await kernel.run(['bash', '-c', 'agent list --agents']);
-        const spawned = await kernel.run([
-          'bash',
-          '-c',
-          'agent --role reader --prompt "Write a file"',
-        ]);
-        const scoops = await kernel.run(['bash', '-c', 'agent list']);
-        await owner.release();
-        return { listed, spawned, scoops };
-      },
-      restriction
-    );
-    assert.doesNotMatch(seen.listed.stdout, /^reader\t/m);
-    assert.notEqual(seen.spawned.status, 0);
-    assert.match(
-      seen.spawned.stderr + seen.spawned.stdout,
-      /unknown.*role|role.*unknown|not found/i
-    );
-    assert.doesNotMatch(seen.scoops.stdout, /reader/);
+const UNREADABLE = {
+  'tagged-item': 'tools:\n  - read\n  - !x grep',
+  'explicit-key': '? tools: [read, grep]',
+  compact: 'tools:[read, grep]\nlicense: MIT',
+  'tagged-flow': 'tools: [read, mcp__*, !x]',
+  mapping: 'tools:\n  write: false\n  bash: false',
+  indented: '  tools: [read]',
+};
+
+test("a role whose tools can't be read is left out with a warning and starts no scoop, while one beside it runs with exactly the tools it lists", async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const roleOf = (name, tools) =>
+    `---\nname: ${name}\ndescription: read only\n${tools}\n---\nYou only read.`;
+  const roles = Object.entries({ ...UNREADABLE, sound: 'tools: [read]' }).map(([name, tools]) => [
+    name,
+    roleOf(name, tools),
+  ]);
+  const seen = await staged(
+    page,
+    'roles with unreadable tools',
+    async (roles) => {
+      await import('/dist-test/page.js');
+      const { bootKernel } = await import('/kernel.js');
+      const kernel = await bootKernel();
+      const { attachKernel } = await import(
+        '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
+      );
+      const terminal = await attachKernel(await kernel.connect());
+      await terminal.fs.mkdir('/home/.pi/agent/agents', { recursive: true });
+      for (const [name, text] of roles)
+        await terminal.fs.writeFile(`/home/.pi/agent/agents/${name}.md`, text);
+      const params = new URLSearchParams(roles.map(() => ['answer', 'Ran.']));
+      let worker;
+      const owner = await startTracked({
+        worker: () => {
+          worker = new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' });
+          return worker;
+        },
+        kernel: { connect: () => kernel.connect() },
+      });
+      await owner.connect();
+      await when(
+        [files(kernel, ['/usr/local/bin'])],
+        () => terminal.fs.exists('/usr/local/bin/agent'),
+        'the agent command'
+      );
+      const sh = (command) => kernel.run(['bash', '-c', command]);
+      const listed = (await sh('agent list --agents')).stdout;
+      const ran = {};
+      for (const [name] of roles) {
+        stage(name);
+        const done = await sh(`agent --agent ${name} --prompt "Write a file"`);
+        ran[name] = `${done.status} ${done.stdout}${done.stderr}`.trim();
+      }
+      const requests = await new Promise((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = ({ data }) => resolve(data.map((text) => JSON.parse(text)));
+        worker.postMessage({ requests: channel.port2 }, [channel.port2]);
+      });
+      await owner.release();
+      return { listed, ran, requests };
+    },
+    roles
+  );
+  const refused = Object.keys(UNREADABLE);
+  assert.deepEqual(seen.ran, {
+    ...Object.fromEntries(
+      refused.map((name) => [
+        name,
+        `1 agent: there is no agent role ${name}; \`agent list --agents\` shows them`,
+      ])
+    ),
+    sound: '0 Ran.',
   });
-}
+  for (const name of refused) {
+    assert.ok(!seen.listed.includes(`\n${name}\t`), name);
+    assert.ok(seen.listed.includes(`warning: /home/.pi/agent/agents/${name}.md: `), name);
+  }
+  assert.match(seen.listed, /^sound\t/m);
+  assert.equal(seen.requests.length, 1);
+  const offered = seen.requests[0].messages.flatMap(({ toolsAdded }) => toolsAdded ?? []);
+  assert.deepEqual(
+    offered.map(({ name }) => name),
+    ['read']
+  );
+});

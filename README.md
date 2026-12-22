@@ -112,7 +112,7 @@ A **cone** is a top-level agent you talk to; a **scoop** is a helper with its ow
 | `models`, `models use <provider/model>` | lists models, switches the caller's model |
 | `panel`, `freezer`, `memory`, `gelatiere` | see [Panels](#panels), [The freezer](#the-freezer), [Memory](#memory) |
 
-Options include `--agent <role>`, `--model <provider/model>`, `--thinking <level>`, `--tools <a,b>` and `--read-only <paths>`; each command has `--help`. **Roles** are pi agent files (Markdown with `name`, `description`, `tools`, `model`, … frontmatter); `agent list --agents` lists them, built-ins (`scout`, `worker`, `reviewer`, `oracle`, `delegate`) included.
+Options include `--agent <role>`, `--model <provider/model>`, `--thinking <level>`, `--tools <a,b>` and `--read-only <paths>`; each command has `--help`. **Roles** are pi agent files (Markdown with `name`, `description`, `tools`, `model`, … frontmatter); `agent list --agents` lists them, built-ins (`scout`, `worker`, `reviewer`, `oracle`, `delegate`) included. A role whose `tools` SLICC can't read is left out, and the list says so.
 
 ### Licks
 

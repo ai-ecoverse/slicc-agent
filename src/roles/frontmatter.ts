@@ -6,7 +6,10 @@ export interface Frontmatter {
   fields: Record<string, FrontmatterValue>;
   body: string;
   problems: string[];
+  unread?: string[];
 }
+
+const INDENTED_TOOLS = /\n[ \t]+tools[ \t]*:/;
 
 function primitive(value: unknown): value is string | number | boolean {
   return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
@@ -15,7 +18,8 @@ function primitive(value: unknown): value is string | number | boolean {
 function fieldsFrom(
   parsed: unknown,
   mappings: readonly string[],
-  problems: string[]
+  problems: string[],
+  unread: string[]
 ): Record<string, FrontmatterValue> {
   if (parsed === null) return {};
   if (!(parsed instanceof Map)) {
@@ -34,14 +38,24 @@ function fieldsFrom(
       [...value].every(([name, item]) => typeof name === 'string' && primitive(item))
     )
       fields.set(key, `{ ${[...value].map(([name, item]) => `${name}: ${item}`).join(', ')} }`);
-    else if (value instanceof Map)
-      problems.push(`"${key}" has nested values, which SLICC doesn't read`);
-    else problems.push(`"${key}" needs a scalar or a list of strings`);
+    else {
+      unread.push(key);
+      problems.push(
+        value instanceof Map
+          ? `"${key}" has nested values, which SLICC doesn't read`
+          : `"${key}" needs a scalar or a list of strings`
+      );
+    }
   }
   return Object.fromEntries(fields);
 }
 
-function retryValue(raw: string, source: string): string | undefined {
+function retryValue(
+  raw: string,
+  source: string,
+  protectedKeys: readonly string[]
+): string | undefined {
+  if (protectedKeys.includes('tools') && INDENTED_TOOLS.test(source)) return undefined;
   const scalar = parseDocument(source, {
     schema: 'core',
     customTags: [],
@@ -86,7 +100,7 @@ function tolerantSource(source: string, protectedKeys: readonly string[]): strin
       raw += `${blanks ? '\n'.repeat(blanks) : ' '}${continued}`;
       blanks = 0;
     }
-    const quoted = retryValue(raw, [found[2], ...continuation].join('\n'));
+    const quoted = retryValue(raw, [found[2], ...continuation].join('\n'), protectedKeys);
     if (quoted === undefined) continue;
     for (let offset = 1; offset <= continuation.length; offset++) lines[index + offset] = '';
     lines[index] = `${found[1]}: ${quoted}`;
@@ -247,5 +261,7 @@ export function parseFrontmatter(
       problems: [...problems, `${(error as Error).message} at line ${line}`],
     };
   }
-  return { fields: fieldsFrom(parsed, mappings, problems), body, problems };
+  const unread: string[] = [];
+  const fields = fieldsFrom(parsed, mappings, problems, unread);
+  return { fields, body, problems, unread };
 }
