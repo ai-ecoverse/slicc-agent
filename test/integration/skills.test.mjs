@@ -219,6 +219,8 @@ test('boot salvages a skill with a stray line and preserves another full descrip
 
 const yaml = (reason) => `its frontmatter can't be read: ${reason}`;
 const LIST = "its list of tools can't be read";
+const other = (key) =>
+  `SLICC doesn't read "${key}"; write a "tools:" list of what the role may use, such as tools: read, bash`;
 const LEFT_OUT = {
   'tagged-item': ['tools:\n  - read\n  - !x grep', yaml('Unresolved tag: !x at line 6, column 5')],
   'explicit-key': [
@@ -231,10 +233,10 @@ const LEFT_OUT = {
   ],
   'tagged-flow': ['tools: [read, mcp__*, !x]', yaml('Unresolved tag: !x at line 4, column 23')],
   mapping: ['tools:\n  write: false\n  bash: false', LIST],
-  indented: [
-    '  tools: [read]',
-    yaml('Nested mappings are not allowed in compact mappings at line 3, column 14'),
-  ],
+  indented: ['  tools: [read]', 'its "tools:" line is indented under another one'],
+  upper: ['Tools: read', other('Tools')],
+  single: ['tool: read', other('tool')],
+  denied: ['disallowedTools: Write, Bash', other('disallowedTools')],
   scout: ['tools:\n  read: true', LIST],
 };
 

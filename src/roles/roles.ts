@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { RoleMemory } from '../memory/store.ts';
-import { type FrontmatterValue, parseFrontmatter } from './frontmatter.ts';
+import { type Frontmatter, type FrontmatterValue, parseFrontmatter } from './frontmatter.ts';
 
 export type RoleSource = 'builtin' | 'package' | 'user' | 'project';
 export type Thinking = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
@@ -84,6 +84,7 @@ const APPLIED = new Set([
   'defaultReads',
 ]);
 
+const OTHER_LIMITS = ['Tools', 'tool', 'disallowedTools'];
 const HEADER = /^---\r?\n([\s\S]*?)(?:\n---|$)/;
 const NAME = /^name:[ \t]*["']?([^"'#\r\n]+)/m;
 
@@ -166,6 +167,16 @@ function memoryFields(
   };
 }
 
+function limitProblem({ fields, unread = [], indented = {} }: Frontmatter): string | undefined {
+  const other = OTHER_LIMITS.find(
+    (key) => key in fields || unread.includes(key) || key in indented
+  );
+  if (other)
+    return `SLICC doesn't read "${other}"; write a "tools:" list of what the role may use, such as tools: read, bash`;
+  if ('tools' in indented) return 'its "tools:" line is indented under another one';
+  return unread.includes('tools') ? "its list of tools can't be read" : undefined;
+}
+
 function leaving(text: string, source: RoleSource, path: string, warnings: string[]) {
   const said = NAME.exec(HEADER.exec(text)?.[1] ?? '')?.[1]?.trim();
   const file = path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/, '');
@@ -181,11 +192,13 @@ export function parseRole(
   path: string,
   warnings: string[]
 ): Role | LeftOut {
-  const { fields, body, problems, unread } = parseFrontmatter(
+  const front = parseFrontmatter(
     text,
     ['memory'],
-    [...APPLIED].filter((key) => key !== 'name' && key !== 'description')
+    [...APPLIED].filter((key) => key !== 'name' && key !== 'description'),
+    ['tools', ...OTHER_LIMITS]
   );
+  const { fields, body, problems } = front;
   for (const problem of problems) warnings.push(`${path}: ${problem}`);
   const leave = leaving(text, source, path, warnings);
   const description = fields.description;
@@ -197,7 +210,8 @@ export function parseRole(
   }
   const pkg = typeof fields.package === 'string' && fields.package ? `${fields.package}.` : '';
   const name = `${pkg}${fields.name}`;
-  if (unread?.includes('tools')) return leave("its list of tools can't be read", name);
+  const unlimited = limitProblem(front);
+  if (unlimited) return leave(unlimited, name);
   for (const key of Object.keys(fields))
     if (!APPLIED.has(key))
       warnings.push(`${path}: "${key}" isn't supported in SLICC; it's ignored`);
