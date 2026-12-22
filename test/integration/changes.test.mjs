@@ -109,7 +109,10 @@ test('changes from git in the production worker: the empty state, a repo, accept
     },
     fakeGit
   );
-  assert.match(seen.empty, /^Changes needs git, and git isn't installed\./);
+  assert.match(
+    seen.empty,
+    /^Changes needs git, and git isn't installed\. Install it with `cd ~ && pnpm add -g @ai-ecoverse\/wasm-git`, /
+  );
   assert.deepEqual(seen.found, [
     {
       path: '/home/site/a.txt',
