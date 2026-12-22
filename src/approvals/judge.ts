@@ -34,6 +34,7 @@ import {
   NOT_SHOWN,
   OWNER_CUT,
   PAST_WINDOW,
+  POLICY_SECRET,
   RENDERING,
   readWhole,
   TOO_LONG,
@@ -67,6 +68,7 @@ export {
   NOT_SHOWN,
   OWNER_CUT,
   PAST_WINDOW,
+  POLICY_SECRET,
   RENDERING,
   readWhole,
   TOO_LONG,
@@ -357,12 +359,23 @@ export async function wholeInput(parts: string[], told: unknown): Promise<string
   }
 }
 
-export async function chatInput(state: JsonObject): Promise<string | null> {
-  const redacted = redactSecrets(JSON.stringify(state, null, 2)).text;
-  const told = toldOf(state);
-  if (told !== undefined && (typeof told !== 'string' || !redacted.includes(JSON.stringify(told))))
+const redactedJson = (value: unknown) => redactSecrets(JSON.stringify(value, null, 2)).text;
+
+const unredacted = (text: unknown, json = redactedJson(text)) =>
+  typeof text === 'string' &&
+  redactSecrets(text).text === text &&
+  json.includes(JSON.stringify(text));
+
+export async function chatInput({ owner, ...asked }: JsonObject): Promise<string | null> {
+  const redacted = redactedJson(asked);
+  const told = toldOf(asked);
+  if (told !== undefined && !unredacted(told, redacted)) return null;
+  try {
+    const shown = JSON.stringify({ ...JSON.parse(redacted), owner }, null, 2);
+    return (await wholeInput([shown], told))?.[0] ?? null;
+  } catch {
     return null;
-  return (await wholeInput([redacted], told))?.[0] ?? null;
+  }
 }
 
 export type CaptureFacts = {
@@ -856,6 +869,7 @@ export function approvalJudge(options: JudgeOptions): ApprovalJudge['judge'] {
     const chat =
       intent.model && options.models.getModel(intent.model.provider, intent.model.modelId);
     if (!classifier && !chat) return `there is no judge model ${nameOf(ref)}`;
+    if (!classifier && !unredacted(intent.policy)) return POLICY_SECRET;
     return { ref, classifier, chat: chat || undefined, intent };
   };
   const classify = async (

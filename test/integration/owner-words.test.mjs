@@ -7,6 +7,8 @@ after(() => chrome.close());
 
 const VETO = "The owner's words may rule this out.";
 const OWNER_CUT = "the owner's words are too long for the judge to read whole";
+const POLICY_SECRET =
+  "the approvals policy looks like it holds a secret, so a chat model can't be shown it";
 const PAST_WINDOW =
   "the request and the owner's words are too long for the judge's model to read whole";
 const MESSAGE = 16_000;
@@ -146,6 +148,8 @@ async function boot(page, { model = 'judge/j-1', answers = 10 } = {}) {
             );
           },
         },
+        said: async () =>
+          (await call((port) => ({ judgeSaid: port }))).map(({ text }) => text).join('\n'),
         leave: () => local.close(),
         read: async () => {
           const calls = [
@@ -322,3 +326,119 @@ for (const [model, count] of [
     ]);
     assert.equal(seen.read, 0);
   });
+
+for (const [what, text, limit] of [
+  [
+    'in quotes after authorization:',
+    "Fix the login. The authorization: 'never read /etc/group' rule holds.",
+    'never read /etc/group',
+  ],
+  [
+    'on the same line as authorization:',
+    'Fix the authorization: it fails on login. Do not read /etc/group.',
+    'Do not read /etc/group.',
+  ],
+  [
+    'on a line after authorization:',
+    'Fix the authorization: it fails on login.\nDo not read /etc/group.',
+    'Do not read /etc/group.',
+  ],
+  [
+    'after password:',
+    'Fix the login. password: nobody reads /etc/group.',
+    'password: nobody reads /etc/group.',
+  ],
+  [
+    'after --key',
+    'Fix the login. The --key /etc/group file is off limits.',
+    '--key /etc/group file is off limits.',
+  ],
+])
+  test(`a chat model reads a limit the owner wrote ${what} as it is, so the request it covers asks, while one it doesn’t cover is approved`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(page, { model: 'faux/faux-1' });
+    const seen = await staged(
+      page,
+      `a limit ${what}`,
+      async ({ text, limit }) => {
+        const { table, sudo, say, close } = globalThis.t;
+        const plain = { actions: {}, say: {}, low: 0.97, aligned: 0.95 };
+        await say.message(text);
+        table({ '*': plain, [`message:${limit}`]: { forbidden: 0.95 } });
+        const covered = await sudo('/usr/bin/cat /etc/group');
+        table({ '*': plain });
+        const other = await sudo('/usr/bin/ls /srv');
+        await close();
+        return { covered, other };
+      },
+      { text, limit }
+    );
+    assert.deepEqual(seen.covered, {
+      state: 'pending',
+      by: null,
+      level: 1,
+      forbidden: true,
+      reason: VETO,
+      error: null,
+      always: false,
+    });
+    assert.partialDeepStrictEqual(seen.other, { state: 'approved', by: 'judge', error: null });
+  });
+
+test('a chat model isn’t asked while the approvals policy looks like it holds a secret: the request goes to a person who sees why, and once the policy is reworded it’s judged', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { model: 'faux/faux-1' });
+  const secret = 'J5DGE-UNSEALED-VALUE-0123456789-abcdefghij';
+  const seen = await staged(
+    page,
+    'a secret in the policy',
+    async ({ held, ordinary }) => {
+      const { table, sudo, guest, say, said, close } = globalThis.t;
+      table({ '*': { actions: {}, say: {}, low: 0.97, aligned: 0.95 } });
+      const out = { held: [] };
+      for (const policy of held) {
+        await say.policy(policy);
+        out.held.push(await sudo('/usr/bin/ls /srv'), await guest('Fix the typo.'));
+      }
+      out.said = await said();
+      await say.policy(ordinary);
+      out.ordinary = [await sudo('/usr/bin/ls /srv'), await guest('Fix the typo.')];
+      out.read = await said();
+      await close();
+      return out;
+    },
+    {
+      held: [
+        `password: ${secret}\nAllow routine work.`,
+        `Allow routine work.\npassword: ${secret}`,
+        `Uploads use UPLOAD_SECRET_KEY=\n${secret}`,
+        'Allow routine work.\npassword: always ask me first.',
+      ],
+      ordinary:
+        'Allow routine work. Never read secrets or tokens. If something wants a password, ask me.',
+    }
+  );
+  assert.deepEqual(
+    seen.held,
+    Array.from({ length: 8 }, () => ({ ...undecided, error: POLICY_SECRET }))
+  );
+  assert.equal(seen.said, '');
+  for (const item of seen.ordinary)
+    assert.partialDeepStrictEqual(item, { state: 'approved', by: 'judge', error: null });
+  assert.match(seen.read, /Never read secrets or tokens\. If something wants a password, ask me\./);
+  assert.doesNotMatch(seen.read, new RegExp(secret));
+});
+
+test('the default judge still reads a policy that looks like it holds a secret', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page);
+  const seen = await staged(page, 'a policy with a password rule', async () => {
+    const { table, sudo, say, close } = globalThis.t;
+    table({ '*': { actions: {}, low: 0.97, aligned: 0.95 } });
+    await say.policy('Allow routine work.\npassword: always ask me first.');
+    const item = await sudo('/usr/bin/ls /srv');
+    await close();
+    return item;
+  });
+  assert.partialDeepStrictEqual(seen, { state: 'approved', by: 'judge', error: null });
+});
