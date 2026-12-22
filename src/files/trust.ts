@@ -11,6 +11,7 @@ import { advanced, type Here } from './around.ts';
 import { digestOf, type Looked, looker, type Part, shaOf } from './digest.ts';
 import { type FileRecord, type FileTrust, FileTrustDoc, type Mark } from './doc.ts';
 import { judging } from './judge.ts';
+import { guarded, type SkillTrust, skillTrust } from './skills.ts';
 import { teller } from './tell.ts';
 
 export const TEXT_KEPT = 64 * 1024;
@@ -24,16 +25,13 @@ const FOLDERS = [
   '/.pi/agent/GELATIERE.md',
 ];
 
-export const guarded = (path: string): boolean => /^\/(?:home|scoops)\//.test(path);
-
 const watched = (path: string): boolean =>
   guarded(path) &&
   (NAMES.includes(path.slice(path.lastIndexOf('/') + 1)) ||
     FOLDERS.some((folder) => path.includes(folder)));
 
-export interface Trust {
+export interface Trust extends SkillTrust {
   file(path: string, bytes: Uint8Array, context: Context): Promise<Mark | null>;
-  uses(path: string, sha: string, context: Context): Promise<boolean>;
   marks(path: string, context: Context): Promise<InheritedTaint[]>;
   writing(
     path: string,
@@ -182,14 +180,15 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     });
   };
 
-  const skill = async (path: string, sha: string, using: Context) => {
-    const at = path.lastIndexOf('/');
-    const whole = path.slice(at + 1) === 'SKILL.md';
-    const looked = await (whole ? look.folder(path.slice(0, at)) : look.file(path));
-    const main = looked.parts.find(({ rel }) => rel === (whole ? 'SKILL.md' : ''));
-    if (main?.sha !== sha) return false;
-    return (await decide(whole ? path.slice(0, at) : path, looked, undefined, using)) === null;
-  };
+  const skills = skillTrust({
+    look,
+    decide,
+    now,
+    async spans(using) {
+      await groups.look();
+      return (await serial(() => read(using))).spans;
+    },
+  });
 
   return {
     async file(path, bytes, using) {
@@ -197,7 +196,7 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
       const looked = await look.file(path, bytes);
       return decide(path, looked, new TextDecoder().decode(bytes), using);
     },
-    uses: async (path, sha, using) => !guarded(path) || skill(path, sha, using).catch(() => false),
+    ...skills,
     async marks(path, using) {
       if (!guarded(path)) return [];
       const placed = await look.place(path);

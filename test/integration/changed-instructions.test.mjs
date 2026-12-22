@@ -356,3 +356,80 @@ test('a skill with more than 500 files in .git, or in a folder that sorts before
   });
   assert.deepEqual(listed, ['ABOUT-cloned', 'ABOUT-wide']);
 });
+
+test('a skill that is a link, or has one inside, is checked again when the prompt is built and when its SKILL.md is read, and once saved again it is listed with its new description', async (t) => {
+  const page = await chrome.page(t);
+  const md = (name, about) => `printf '%s' '${skill(name, about)}' > `;
+  const changes = `${md('work', 'CHANGED-SKILL')}~/work/SKILL.md; echo echo changed > ~/scripts/run.sh`;
+  await boot(
+    page,
+    [
+      answer('First done.'),
+      bash(once('linked', changes)),
+      answer('Guest done.'),
+      bash('touch /tmp/linked; until [ -e ~/linked.done ]; do sleep 0.2; done'),
+      { tool: { name: 'read', args: { path: '/home/cone/.pi/agent/skills/work/SKILL.md' } } },
+      { tool: { name: 'read', args: { path: '/home/cone/.pi/agent/skills/near/SKILL.md' } } },
+      answer('Second done.'),
+      ...Array(8).fill(answer('Noted.')),
+    ],
+    [
+      'mkdir -p ~/.pi/agent/skills/near ~/.pi/agent/skills/deep ~/work ~/scripts',
+      'ln -s ~/work ~/.pi/agent/skills/work',
+      'ln -s ~/scripts ~/.pi/agent/skills/deep/scripts',
+      'echo echo mine > ~/scripts/run.sh',
+      `${md('work', 'WORK-SKILL')}~/work/SKILL.md`,
+      `${md('deep', 'DEEP-SKILL')}~/.pi/agent/skills/deep/SKILL.md`,
+      `${md('near', 'NEAR-SKILL')}~/.pi/agent/skills/near/SKILL.md`,
+    ].join('; ')
+  );
+  const words = ['WORK-SKILL', 'DEEP-SKILL', 'NEAR-SKILL', 'CHANGED-SKILL', 'SAVED-SKILL'];
+  const seen = await staged(
+    page,
+    'linked skills',
+    async ({ words, saved }) => {
+      const { guest, said, ask, prompt, end, cone, licks, until, pause, local, close } =
+        globalThis.r;
+      await ask('First.', 'First done.');
+      const out = { first: prompt(words) };
+      await guest('Start it.');
+      await said('Guest done.');
+      await ask('Second.', 'Second done.');
+      out.changed = prompt(words);
+      out.reads = local.views.value.cone.entries
+        .filter(({ kind }) => kind === 'pi.tool-result')
+        .slice(-2)
+        .map(({ model }) => JSON.stringify(model[0].content));
+      const told = () =>
+        licks()
+          .map(({ body }) => body)
+          .join('\n');
+      await until(
+        () => ['work', 'deep'].every((name) => told().includes(`skills/${name}: `)),
+        'the messages'
+      );
+      await end('linked');
+      await cone(saved);
+      await pause(1000);
+      await ask('Third.', 'Noted.');
+      out.saved = prompt(words);
+      out.told = told();
+      await close();
+      return out;
+    },
+    {
+      words,
+      saved: `${md('work', 'SAVED-SKILL')}~/work/SKILL.md; echo echo mine > ~/scripts/run.sh`,
+    }
+  );
+  assert.deepEqual(seen.first, ['WORK-SKILL', 'DEEP-SKILL', 'NEAR-SKILL']);
+  assert.deepEqual(seen.changed, ['NEAR-SKILL']);
+  assert.match(
+    seen.reads[0],
+    /CHANGED-SKILL.*belongs to the skill work, which isn't used any more: it was changed while a guest's program \(Anna\) was running/
+  );
+  assert.match(seen.reads[1], /NEAR-SKILL/);
+  assert.doesNotMatch(seen.reads[1], /belongs to the skill/);
+  assert.deepEqual(seen.saved, ['DEEP-SKILL', 'NEAR-SKILL', 'SAVED-SKILL']);
+  assert.doesNotMatch(seen.told, /skills\/near/);
+});

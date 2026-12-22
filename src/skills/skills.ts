@@ -313,7 +313,7 @@ export async function expandSkillCommand(
   const read = await files.readBinaryFile(skill.filePath, context);
   if (!read.ok) return text;
   const sha = await shaOf(read.value);
-  if (sha !== skill.sha && !(await allow({ ...skill, sha }))) return text;
+  if (!(await allow({ ...skill, sha }))) return text;
   const body = parseFrontmatter(new TextDecoder().decode(read.value)).body.trim();
   const block = `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
   return args ? `${block}\n\n${args}` : block;
