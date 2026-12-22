@@ -206,10 +206,11 @@ export function dreamRunner(deps: RunnerDeps) {
     },
     abort: async (task, runtime, context) => {
       const checkpoint = task.state.checkpoint;
+      let outcome: Outcome = { state: 'aborted', note: null };
       if (checkpoint.phase !== 'prepare') {
         const kernel = (await deps.attached()).kernel;
         await restoreBundle(kernel, checkpoint.input, checkpoint.owner);
-        await landCopy(kernel, checkpoint.input, { state: 'aborted', note: null });
+        outcome = (await landCopy(kernel, checkpoint.input, outcome)).outcome;
       }
       return runtime.commit(async (tx) => {
         const doc = await tx.doc(DreamsDoc);
@@ -217,8 +218,7 @@ export function dreamRunner(deps: RunnerDeps) {
         doc.last[targetOf(task.input)] = {
           id: task.input.id,
           at: runtime.now(),
-          state: 'aborted',
-          note: null,
+          ...outcome,
         };
         await next(tx, doc);
         return { status: 'terminal', outcome: { status: 'aborted' } };
