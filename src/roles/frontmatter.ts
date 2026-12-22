@@ -7,9 +7,38 @@ export interface Frontmatter {
   body: string;
   problems: string[];
   unread?: string[];
+  indented?: Record<string, string>;
 }
 
-const INDENTED_TOOLS = /\n[ \t]+tools[ \t]*:/;
+function foldable(value: string): boolean {
+  return (
+    Boolean(value) &&
+    !value.startsWith('#') &&
+    !/^["']/.test(value) &&
+    !/^[|>](?:[1-9][+-]?|[+-][1-9]?)?$/.test(value)
+  );
+}
+
+function valueOf(text: string): string {
+  return text.replace(/[ \t]+#.*$/, '').trim();
+}
+
+function liftIndented(source: string, keys: readonly string[]) {
+  const indented: Record<string, string> = {};
+  let folding = false;
+  const lines = source.split('\n').map((line) => {
+    if (/^[^ \t#]/.test(line)) {
+      const field = /^["']?[A-Za-z][\w-]*["']?:[ \t]+(.*)$/.exec(line);
+      folding = field !== null && foldable(valueOf(field[1] as string));
+      return line;
+    }
+    const found = folding ? /^[ \t]+([\w-]+)[ \t]*:(.*)$/.exec(line) : null;
+    if (!found || !keys.includes(found[1] as string)) return line;
+    indented[found[1] as string] = valueOf(found[2] as string);
+    return '';
+  });
+  return { source: lines.join('\n'), indented };
+}
 
 function primitive(value: unknown): value is string | number | boolean {
   return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
@@ -50,12 +79,7 @@ function fieldsFrom(
   return Object.fromEntries(fields);
 }
 
-function retryValue(
-  raw: string,
-  source: string,
-  protectedKeys: readonly string[]
-): string | undefined {
-  if (protectedKeys.includes('tools') && INDENTED_TOOLS.test(source)) return undefined;
+function retryValue(raw: string, source: string): string | undefined {
   const scalar = parseDocument(source, {
     schema: 'core',
     customTags: [],
@@ -72,14 +96,8 @@ function tolerantSource(source: string, protectedKeys: readonly string[]): strin
   for (let index = 0; index < lines.length; index++) {
     const found = /^([A-Za-z][\w-]*):[ \t]+(.*)$/.exec(lines[index] as string);
     if (!found || protectedKeys.includes(found[1] as string)) continue;
-    const value = (found[2] as string).replace(/[ \t]+#.*$/, '').trim();
-    if (
-      !value ||
-      value.startsWith('#') ||
-      /^["']/.test(value) ||
-      /^[|>](?:[1-9][+-]?|[+-][1-9]?)?$/.test(value)
-    )
-      continue;
+    const value = valueOf(found[2] as string);
+    if (!foldable(value)) continue;
     let raw = value;
     let blanks = 0;
     const continuation: string[] = [];
@@ -96,11 +114,10 @@ function tolerantSource(source: string, protectedKeys: readonly string[]): strin
       }
       if (!/^[ \t]/.test(line)) break;
       continuation.push(line);
-      const continued = line.replace(/[ \t]+#.*$/, '').trim();
-      raw += `${blanks ? '\n'.repeat(blanks) : ' '}${continued}`;
+      raw += `${blanks ? '\n'.repeat(blanks) : ' '}${valueOf(line)}`;
       blanks = 0;
     }
-    const quoted = retryValue(raw, [found[2], ...continuation].join('\n'), protectedKeys);
+    const quoted = retryValue(raw, [found[2], ...continuation].join('\n'));
     if (quoted === undefined) continue;
     for (let offset = 1; offset <= continuation.length; offset++) lines[index + offset] = '';
     lines[index] = `${found[1]}: ${quoted}`;
@@ -181,7 +198,8 @@ function salvageSource(
 export function parseFrontmatter(
   text: string,
   mappings: readonly string[] = [],
-  protectedKeys: readonly string[] = []
+  protectedKeys: readonly string[] = [],
+  limits: readonly string[] = []
 ): Frontmatter {
   const normalized = text.replace(/\r\n/g, '\n');
   const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(normalized);
@@ -196,7 +214,7 @@ export function parseFrontmatter(
     stringKeys: true,
     uniqueKeys: false,
   };
-  const source = `---\n${match[1]}\n`;
+  const { source, indented } = liftIndented(`---\n${match[1]}\n`, limits);
   let document = parseDocument(source, { ...options, lineCounter });
   let retried = source;
   if (document.errors.length || document.warnings.length) {
@@ -230,7 +248,9 @@ export function parseFrontmatter(
   let issues = [...document.errors, ...document.warnings];
   const problems: string[] = [];
   if (issues.length) {
-    const salvaged = salvageSource(source, retried, protectedKeys, issues, lineCounter);
+    const salvaged = limits.some((key) => source.includes(`\n${key}:`))
+      ? undefined
+      : salvageSource(source, retried, protectedKeys, issues, lineCounter);
     if (!salvaged) return { fields: {}, body, problems: issues.map((issue) => issue.message) };
     problems.push(...salvaged.problems);
     lineCounter = new LineCounter();
@@ -263,5 +283,5 @@ export function parseFrontmatter(
   }
   const unread: string[] = [];
   const fields = fieldsFrom(parsed, mappings, problems, unread);
-  return { fields, body, problems, unread };
+  return { fields, body, problems, unread, indented };
 }

@@ -7,7 +7,7 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { compile, type JsonSchema } from '@earendil-works/pi-schema';
 import type { Agents } from '../agents.ts';
 import type { Layout } from '../layout.ts';
-import { findRole, type Role, type Roles } from '../roles/roles.ts';
+import { findRole, missingRole, type Role, type Roles } from '../roles/roles.ts';
 import type { ReportResult } from '../scoops/extension.ts';
 import { modelOf, type Scoops } from '../scoops/service.ts';
 import { MAX_SCHEMA } from './script.ts';
@@ -86,9 +86,9 @@ function checked(call: unknown): AgentCall {
 
 export function plan(given: unknown, roles: Roles): Planned {
   const call = checked(given);
-  const role = call.agentType === undefined ? undefined : findRole(roles.roles, call.agentType);
+  const role = call.agentType === undefined ? undefined : findRole(roles, call.agentType);
   if (call.agentType !== undefined && !role)
-    throw new StepError(`agent(): there is no agent role ${call.agentType}`);
+    throw new StepError(`agent(): ${missingRole(roles, call.agentType)}`);
   const model = call.model === undefined ? undefined : modelOf(String(call.model));
   if (call.model !== undefined && !model)
     throw new StepError(`agent(): model must be provider/model, not ${call.model}`);

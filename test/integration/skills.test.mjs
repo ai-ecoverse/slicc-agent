@@ -217,21 +217,110 @@ test('boot salvages a skill with a stray line and preserves another full descrip
   assert.match(JSON.stringify(seen.warnings[0]), /at line 4/);
 });
 
-const UNREADABLE = {
-  'tagged-item': 'tools:\n  - read\n  - !x grep',
-  'explicit-key': '? tools: [read, grep]',
-  compact: 'tools:[read, grep]\nlicense: MIT',
-  'tagged-flow': 'tools: [read, mcp__*, !x]',
-  mapping: 'tools:\n  write: false\n  bash: false',
-  indented: '  tools: [read]',
+test("a skill whose disable-model-invocation is indented isn't offered to the model, a message says why, and /skill:name still inserts it", async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'a skill with an indented setting',
+    async (skills) => {
+      await import('/dist-test/page.js');
+      const { bootKernel } = await import('/kernel.js');
+      const kernel = await bootKernel();
+      const { attachKernel } = await import(
+        '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
+      );
+      const terminal = await attachKernel(await kernel.connect());
+      for (const [name, text] of Object.entries(skills)) {
+        await terminal.fs.mkdir(`/home/.pi/agent/skills/${name}`, { recursive: true });
+        await terminal.fs.writeFile(`/home/.pi/agent/skills/${name}/SKILL.md`, text);
+      }
+      let worker;
+      const owner = await startTracked({
+        worker: () => {
+          worker = new Worker(
+            '/dist-test/main-worker.js?answer=Noted.&answer=Done.&answer=Done.&answer=Done.',
+            { type: 'module' }
+          );
+          return worker;
+        },
+        kernel: { connect: () => kernel.connect() },
+      });
+      const connection = await owner.connect();
+      const agent = createAgentModel(connection, { storage: localStorage }).agent;
+      await agent.ready();
+      await when(
+        [connection.commands],
+        () => connection.commands.value.some(({ name }) => name === 'skill:release'),
+        'the skill'
+      );
+      await agent.send(agent.active(), '/skill:release now');
+      const requests = () =>
+        new Promise((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ requests: channel.port2 }, [channel.port2]);
+        });
+      const sent = await when(
+        [every(100)],
+        async () => {
+          const all = (await requests()).join('\n');
+          return all.includes('Only when asked.') && all;
+        },
+        'the inserted skill'
+      );
+      const licks = agent
+        .messages()
+        .filter((message) => message.role === 'lick' && message.severity === 'warn');
+      const commands = connection.commands.value;
+      await owner.release();
+      return { sent, licks: JSON.stringify(licks), commands };
+    },
+    {
+      release:
+        '---\nname: release\ndescription: Releases it: the package\n  disable-model-invocation: true\n---\nOnly when asked.',
+      notes: '---\nname: notes\ndescription: Writes notes\n---\nWrite.',
+    }
+  );
+  assert.equal(
+    seen.commands.find(({ name }) => name === 'skill:release')?.description,
+    'Releases it: the package'
+  );
+  assert.match(seen.sent, /<skill name=\\"notes\\"/);
+  assert.doesNotMatch(seen.sent, /<skill name=\\"release\\" location=\\"[^>]*>Releases it/);
+  assert.match(seen.licks, /disable-model-invocation.{1,4} is indented under another line/);
+  assert.doesNotMatch(seen.licks, /notes/);
+});
+
+const yaml = (reason) => `its frontmatter can't be read: ${reason}`;
+const LIST = "its list of tools can't be read";
+const other = (key) =>
+  `SLICC doesn't read "${key}"; write a "tools:" list of what the role may use, such as tools: read, bash`;
+const LEFT_OUT = {
+  'tagged-item': ['tools:\n  - read\n  - !x grep', yaml('Unresolved tag: !x at line 6, column 5')],
+  'explicit-key': [
+    '? tools: [read, grep]',
+    yaml('With stringKeys, all keys must be strings at line 4, column 8'),
+  ],
+  compact: [
+    'tools:[read, grep]\nlicense: MIT',
+    yaml('Implicit keys need to be on a single line at line 4, column 1'),
+  ],
+  'tagged-flow': ['tools: [read, mcp__*, !x]', yaml('Unresolved tag: !x at line 4, column 23')],
+  mapping: ['tools:\n  write: false\n  bash: false', LIST],
+  indented: ['  tools: [read]', 'its "tools:" line is indented under another one'],
+  upper: ['Tools: read', other('Tools')],
+  single: ['tool: read', other('tool')],
+  denied: ['disallowedTools: Write, Bash', other('disallowedTools')],
+  scout: ['tools:\n  read: true', LIST],
 };
 
-test("a role whose tools can't be read is left out with a warning and starts no scoop, while one beside it runs with exactly the tools it lists", async (t) => {
+test("a role whose tools can't be read is left out, starting it says why and starts no scoop, while one beside it runs with exactly the tools it lists", async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const roleOf = (name, tools) =>
     `---\nname: ${name}\ndescription: read only\n${tools}\n---\nYou only read.`;
-  const roles = Object.entries({ ...UNREADABLE, sound: 'tools: [read]' }).map(([name, tools]) => [
+  const roles = Object.entries({ ...LEFT_OUT, sound: ['tools: [read]'] }).map(([name, [tools]]) => [
     name,
     roleOf(name, tools),
   ]);
@@ -282,18 +371,18 @@ test("a role whose tools can't be read is left out with a warning and starts no 
     },
     roles
   );
-  const refused = Object.keys(UNREADABLE);
+  const refused = Object.entries(LEFT_OUT);
   assert.deepEqual(seen.ran, {
     ...Object.fromEntries(
-      refused.map((name) => [
+      refused.map(([name, [, reason]]) => [
         name,
-        `1 agent: there is no agent role ${name}; \`agent list --agents\` shows them`,
+        `1 agent: the agent role ${name} is left out: ${reason} (/home/.pi/agent/agents/${name}.md)`,
       ])
     ),
     sound: '0 Ran.',
   });
-  for (const name of refused) {
-    assert.ok(!seen.listed.includes(`\n${name}\t`), name);
+  for (const [name] of refused) {
+    assert.ok(!`\n${seen.listed}`.includes(`\n${name}\t`), name);
     assert.ok(seen.listed.includes(`warning: /home/.pi/agent/agents/${name}.md: `), name);
   }
   assert.match(seen.listed, /^sound\t/m);
