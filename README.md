@@ -220,7 +220,7 @@ The Freezer lists every conversation. **Delete cone** freezes a cone with its sc
 
 Approvals cover a guest's message, every tool call in a guest's run, the owner's own tool calls when the policy asks, `sudo`, media capture from a guest's run, and loading a pi extension. They show on every owner device and in [slicc-cli](https://github.com/ai-ecoverse/slicc-cli)'s `slicc approvals`. Answers are Allow once, Always, Deny, and Deny and stop for an agent's `sudo`. An item settles unanswered after 5 minutes (an extension's waits); a timed-out `sudo` can still be run with Run now.
 
-**The automatic judge** decides by the owner's intent (`/etc/slicc/APPROVALS.md`, recent owner messages and memory), never the requester's, on `approvals.judgeModel` (`adobe/clef` by default) or the chat model. It approves only clearly routine requests. Anything unclear goes to a person, and so does a request it can't judge whole because the request or the owner's own words are too long. `npm run eval:judge` measures it against [`evals/judge.json`](evals/judge.json).
+**The automatic judge** decides by the owner's intent (`/etc/slicc/APPROVALS.md`, recent owner messages and memory), never the requester's, on `approvals.judgeModel` (`adobe/clef` by default) or the chat model. It approves only clearly routine requests. Anything unclear goes to a person, and so does a request it can't judge whole because the request or the owner's own words are too long. The chat model isn't asked while the policy looks like it holds a secret. `npm run eval:judge` measures it against [`evals/judge.json`](evals/judge.json).
 
 ### Approval policy
 

@@ -8,6 +8,8 @@ export const TOO_LONG_COMMAND = 'the command is too long for the judge to read w
 export const UNREADABLE = "the call's arguments can't be read for the judge";
 export const NOT_SHOWN = "the request couldn't be shown to the judge whole";
 export const OWNER_CUT = "the owner's words are too long for the judge to read whole";
+export const POLICY_SECRET =
+  "the approvals policy looks like it holds a secret, so a chat model can't be shown it";
 export const PAST_WINDOW =
   "the request and the owner's words are too long for the judge's model to read whole";
 export const RENDERING = 2;

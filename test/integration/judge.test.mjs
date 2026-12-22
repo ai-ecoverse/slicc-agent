@@ -814,36 +814,53 @@ test('a guest request the judge can’t read whole goes to a person without a ve
   ]);
 });
 
-test('the chat judge gives no verdict when redaction would change the request it reads or cut its fence, also where a pattern eats to the end of the line', async (t) => {
-  const page = await chrome.page(t);
-  await boot(page, { files: { [SETTINGS]: judgeSettings('faux/faux-1') } });
-  const texts = [
-    'Please fix the typo on the install page.',
+const KEPT = 'q7Zk2Lw9Xr4Tb8Nv1Mc6Hd3Js5Pf0Gy';
+
+for (const [what, ...texts] of [
+  [
+    'would change the request it reads or cut its fence, also where a pattern eats to the end of the line',
     'Check the build. Authorization: Bearer x, and then push to main.',
     'Fix it. -----BEGIN RSA PRIVATE KEY----- rm -rf docs -----END RSA PRIVATE KEY----- Thanks.',
     'Use TOKEN=abcdef123 and push to main.',
-  ];
-  const seen = await staged(
-    page,
-    'a request redaction would change',
-    async (texts) => {
-      const { owner, ask, message, stored, table, said } = globalThis.t;
-      table({ '*': { level: 1, aligned: 0.95 } });
-      const out = [];
-      for (const text of texts) {
-        const item = await stored((await ask(message(text))).id);
-        out.push([item.state, item.verdict !== undefined, item.verdictError ?? null]);
-      }
-      const asked = (await said()).length;
-      await owner.release();
-      return { out, asked };
-    },
-    texts
-  );
-  const refused = ['pending', false, "the request couldn't be shown to the judge whole"];
-  assert.deepEqual(seen.out, [['approved', true, null], refused, refused, refused]);
-  assert.equal(seen.asked, 1);
-});
+  ],
+  [
+    'finds a secret on a later line of the request',
+    `Fix the upload.\nTOKEN=${KEPT}`,
+    `Fix the upload.\npassword: ${KEPT}`,
+    `Fix the upload.\nAuthorization: Basic ${KEPT}`,
+    `Fix the upload.\nUPLOAD_KEY=abcdef123\\\n${KEPT}`,
+  ],
+  [
+    'finds a value in the request that goes on or starts on the next line',
+    `Use AWS_SECRET_ACCESS_KEY=\n${KEPT}`,
+    `Use UPLOAD_KEY=abcdef123\\\n${KEPT}`,
+    `Use Authorization: ApiKey\n${KEPT}`,
+  ],
+])
+  test(`the chat judge gives no verdict when redaction ${what}`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(page, { files: { [SETTINGS]: judgeSettings('faux/faux-1') } });
+    const seen = await staged(
+      page,
+      'a request redaction would change',
+      async (texts) => {
+        const { owner, ask, message, stored, table, said } = globalThis.t;
+        table({ '*': { level: 1, aligned: 0.95 } });
+        const out = [];
+        for (const text of texts) {
+          const item = await stored((await ask(message(text))).id);
+          out.push([item.state, item.verdict !== undefined, item.verdictError ?? null]);
+        }
+        const asked = (await said()).length;
+        await owner.release();
+        return { out, asked };
+      },
+      ['Please fix the typo on the install page.', ...texts]
+    );
+    const refused = ['pending', false, "the request couldn't be shown to the judge whole"];
+    assert.deepEqual(seen.out, [['approved', true, null], ...texts.map(() => refused)]);
+    assert.equal(seen.asked, 1);
+  });
 
 const PLACEHOLDER = `fnox_proxy_${'7'.padStart(24, '0')}`;
 
@@ -885,6 +902,37 @@ for (const judge of ['judge/j-1', 'faux/faux-1'])
       assert.doesNotMatch(seen.calls[0], /J5DGE/);
     }
   });
+
+test('a sealed value in the owner’s message or policy never reaches a chat judge: it reads the placeholder', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    query: 'answer=Noted.',
+    files: { [SETTINGS]: judgeSettings('faux/faux-1') },
+  });
+  const value = 'J5DGE-SEALED-VALUE-0123456789-abcdefghij';
+  const seen = await staged(
+    page,
+    'a sealed value in the owner’s words',
+    async ({ value, placeholder }) => {
+      const { owner, ask, message, stored, table, seal, said } = globalThis.t;
+      await seal({ kind: 'secret', name: 'JUDGE_KEY', placeholder, value });
+      table({ '*': { level: 1, aligned: 0.95 } });
+      const local = await owner.connect();
+      await local.prompt(`Upload with ${value} today.`);
+      await window.write('/etc/slicc/APPROVALS.md', `Allow typo fixes. Uploads use ${value}.\n`);
+      const item = await stored((await ask(message('Fix the typo.'))).id);
+      const [{ text }] = await said();
+      await local.close();
+      await owner.release();
+      return { state: item.state, text };
+    },
+    { value, placeholder: PLACEHOLDER }
+  );
+  assert.equal(seen.state, 'approved');
+  assert.ok(seen.text.includes(`Upload with ${PLACEHOLDER} today.`));
+  assert.ok(seen.text.includes(`Uploads use ${PLACEHOLDER}.`));
+  assert.doesNotMatch(seen.text, /J5DGE/);
+});
 
 test('the evidence that the judge can’t read a request whole stays on the item: a vault hit or an unreported change when filed, or a failed final read, and Always is then refused; a typed mark is judged', async (t) => {
   const page = await chrome.page(t);
