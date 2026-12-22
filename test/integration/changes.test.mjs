@@ -198,7 +198,7 @@ test('changes with the real wasm-git: a local repo with a modified, an added and
     version: await globalThis.git.text('/tmp/version.txt'),
     install: await globalThis.git.text('/tmp/install.log'),
   }));
-  assert.match(found.version ?? '', /^git version 2\.55/, found.install ?? '');
+  assert.equal(found.version, `git version ${version.replace(/-\d+$/, '')}\n`, found.install ?? '');
   assert.equal(found.answer, 'Done.');
   assert.deepEqual(found.listed, [
     { path: '/home/proj/a.txt', status: 'modified', before: 'one\n', after: 'two\n' },
