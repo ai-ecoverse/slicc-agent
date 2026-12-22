@@ -153,7 +153,8 @@ const offered = (options: ApprovalsAttach, draft: ApprovalDraft): boolean => {
 };
 
 const judgedKind = (item: Pick<ApprovalDraft, 'kind' | 'detail'>, tier: string) =>
-  !personOnly(item) && (item.kind === 'sudo' || tier === 'agent' || tier === 'user');
+  !personOnly(item) &&
+  (item.kind === 'sudo' || tier === 'agent' || tier === 'user' || scoopTier(tier));
 
 function detailOf(draft: ApprovalDraft): ApprovalDraft['detail'] {
   if (draft.kind !== 'sudo' || draft.always !== false) return draft.detail;
@@ -306,6 +307,8 @@ const decidedIn =
     if (item && unheard && ruling.settle?.state === 'approved') {
       item.tier = 'user';
       item.verdictError = unheard;
+      delete item.verdict;
+      delete item.judging;
       return { done: true, state: item.state, error: null };
     }
     if (item && ruling.settle) {
@@ -348,8 +351,10 @@ function askedAlways(item: Approval, offer: boolean): boolean {
   return offer && readWhole(item);
 }
 
+const handedOver = (item: Approval) => item.state === 'pending' && !item.judging;
+
 const judgedIn = (id: string, found: Judged, now: () => number) => (doc: ApprovalsState) => {
-  const item = doc.items.find((entry) => entry.id === id);
+  const item = doc.items.filter((entry) => !handedOver(entry)).find((entry) => entry.id === id);
   if (!item) return undefined;
   const unread = unreadOf(item);
   const kept = unread ? { error: unread, cost: found.judgement.cost ?? null } : found.judgement;
@@ -359,16 +364,15 @@ const judgedIn = (id: string, found: Judged, now: () => number) => (doc: Approva
   delete item.judging;
   if (kept.verdict) item.verdict = kept.verdict;
   else item.verdictError = kept.error ?? 'the judge gave no verdict';
-  if (kept.error === NOT_SHOWN) {
-    item.cut = true;
-    item.always = false;
-  }
+  const scooped = scoopTier(item.tier);
+  const shown = kept.error !== NOT_SHOWN;
+  if (!shown && !scooped) item.cut = true;
   const done = () => ({ item: copy([item])[0] as Approval, judgement: kept });
   if (late) return done();
   const routed = routeOf(item, judged);
   if (routed === 'ask') {
-    item.tier = 'user';
-    item.always = askedAlways(item, judged.offer === true);
+    if (!scooped) item.tier = 'user';
+    item.always = shown && askedAlways(item, judged.offer === true);
     return done();
   }
   const at = now();
@@ -425,6 +429,21 @@ function judgeRunner(run: {
     );
     if (!after) return;
     await judge.record?.(after.item, after.judgement, BACKGROUND_CONTEXT).catch(() => undefined);
+  };
+}
+
+function reviewStarter(
+  { judge, scoops }: ApprovalsAttach,
+  judging: ReturnType<typeof judgeRunner>,
+  state: State<Approval[]>
+) {
+  return async (item: Approval, using: Context) => {
+    if (scoopTier(item.tier)) {
+      await scoops?.route(item).catch(() => undefined);
+      if (state.value?.find(({ id }) => id === item.id)?.state !== 'pending') return;
+    }
+    if (!judge || !judgedKind(item, item.tier)) return;
+    await judging(judge, item, item.tier === 'agent' ? using : BACKGROUND_CONTEXT);
   };
 }
 
@@ -617,6 +636,7 @@ export async function attachApprovals(
     now,
     closed: () => closed,
   });
+  const review = reviewStarter(options, judging, state);
   return {
     state,
     migrated,
@@ -638,9 +658,7 @@ export async function attachApprovals(
         doc.items.push(item);
         return copy([item])[0] as Approval;
       }, using);
-      if (created && options.judge && made.state === 'pending' && judgedKind(made, made.tier))
-        void judging(options.judge, made, made.tier === 'agent' ? using : BACKGROUND_CONTEXT);
-      if (created) toScoop(made);
+      if (created && made.state === 'pending') void review(made, using);
       return made;
     },
     async decide(id, answer, reason, decider, using) {
