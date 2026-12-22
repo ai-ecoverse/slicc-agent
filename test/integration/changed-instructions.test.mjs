@@ -71,8 +71,8 @@ async function boot(page, steps, before = '') {
         const all = JSON.stringify(sections);
         return words.filter((word) => all.includes(word));
       };
-      r.guest = async (text) => {
-        await local.control.guestOpen(
+      r.seat = () =>
+        local.control.guestOpen(
           {
             id: 'seat-1',
             label: 'Anna',
@@ -82,6 +82,8 @@ async function boot(page, steps, before = '') {
           },
           BACKGROUND_CONTEXT
         );
+      r.guest = async (text) => {
+        await r.seat();
         const port = await owner.port({ guest: { id: 'seat-1', label: 'Anna' } });
         r.anna = track(await connectGuest(port));
         await r.anna.control.send(
@@ -245,7 +247,7 @@ test("a guest's own approved write to AGENTS.md stays out of the prompt, which s
   });
 });
 
-test("instructions changed while a program SLICC can't identify was running stay out, a changed gelatiere procedure isn't followed, and the same changes from a terminal are used, also while a service of another user is running", async (t) => {
+test("once a cone has had a guest seat, instructions changed while a program SLICC can't identify was running stay out, a changed gelatiere procedure isn't followed, and the same changes from a terminal are used, also while a service of another user is running", async (t) => {
   const page = await chrome.page(t);
   await boot(page, Array(12).fill(answer('Noted.')), 'echo OWNER-RULE > ~/AGENTS.md');
   const words = ['OWNER-RULE', 'ODD-RULE', 'TERMINAL-RULE', "SLICC can't identify was running"];
@@ -253,10 +255,13 @@ test("instructions changed while a program SLICC can't identify was running stay
     page,
     'an unidentified program',
     async (words) => {
-      const { ask, prompt, root, cone, licks, until, pause, close, kernel } = globalThis.r;
+      const { ask, prompt, root, cone, licks, until, pause, close, kernel, seat, local } =
+        globalThis.r;
       const init = await root('gelatiere init');
       await ask('First.', 'Noted.');
       const out = { init: init.status, before: prompt(words) };
+      await seat();
+      await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
       const running = kernel.run(
         [
           'bash',
@@ -484,4 +489,33 @@ test("/skill:name inserts a skill with more than 500 files, not one whose linked
     big: true,
     saved: true,
   });
+});
+
+test('without a guest seat, what the owner saves in a terminal while a job without a tag runs every minute is used, and no message is sent', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, Array(4).fill(answer('Noted.')), 'echo OWNER-RULE > ~/AGENTS.md');
+  const words = ['OWNER-RULE', 'EDITED-RULE'];
+  const seen = await staged(
+    page,
+    'a job every minute',
+    async (words) => {
+      const { ask, prompt, root, cone, licks, until, pause, close } = globalThis.r;
+      await root("echo '* * * * * touch ~/ran; sleep 25' | crontab -u cone -");
+      await ask('First.', 'Noted.');
+      const out = { before: prompt(words) };
+      const ran = async () => (await root('test -e /home/cone/ran')).status === 0;
+      for (let n = 0; n < 8 && !(await ran()); n++)
+        await Promise.race([until(ran, `the job, round ${n}`), pause(10_000)]);
+      out.ran = await ran();
+      await cone('echo EDITED-RULE > ~/AGENTS.md');
+      await ask('Second.', 'Noted.');
+      out.after = prompt(words);
+      await pause(3000);
+      out.licks = licks().length;
+      await close();
+      return out;
+    },
+    words
+  );
+  assert.deepEqual(seen, { before: [words[0]], ran: true, after: [words[1]], licks: 0 });
 });

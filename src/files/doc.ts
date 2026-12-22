@@ -22,6 +22,7 @@ export type FileRecord = {
 
 export type FileTrust = {
   since: number | null;
+  guests?: number;
   spans: Span[];
   files: Record<string, FileRecord>;
   wrote: Record<string, { sha: string; tag: string | null; at: number }>;

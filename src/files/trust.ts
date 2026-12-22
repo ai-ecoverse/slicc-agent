@@ -3,14 +3,15 @@ import type { Harness } from '@earendil-works/pi-durable';
 import type { Agents, AgentsState } from '../agents.ts';
 import type { InheritedTaint } from '../guests/guard.ts';
 import { GuestsDoc } from '../guests/seats.ts';
-import { taggedTaints, taintTag, UNKNOWN } from '../guests/tags.ts';
+import { taintTag, UNKNOWN } from '../guests/tags.ts';
 import type { KernelFs } from '../kernel/client.ts';
 import type { ProcessGroups } from '../kernel/groups.ts';
+import { CLEAN_TAG } from '../kernel/sightings.ts';
 import type { Licks } from '../licks/licks.ts';
-import { advanced, type Here } from './around.ts';
 import { digestOf, type Looked, looker, type Part, shaOf } from './digest.ts';
 import { type FileRecord, type FileTrust, FileTrustDoc, type Mark } from './doc.ts';
 import { judging } from './judge.ts';
+import { presenceLog, started } from './presence.ts';
 import { guarded, type SkillTrust, skillTrust } from './skills.ts';
 import { teller } from './tell.ts';
 
@@ -64,6 +65,15 @@ function recordAt(doc: Readonly<FileTrust>, path: string): { key: string; rel: s
   return key ? { key, rel: path.slice(key.length + 1) } : { key: path, rel: '' };
 }
 
+function queue() {
+  let line: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const next = line.then(work, work);
+    line = next.catch(() => undefined);
+    return next;
+  };
+}
+
 export interface TrustOptions {
   harness: Pick<Harness, 'snapshot' | 'commit'>;
   fs: Pick<KernelFs, 'lstat' | 'stat' | 'readFile' | 'readdir' | 'realpath'>;
@@ -77,32 +87,20 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
   const { harness, fs, groups, licks, agents } = options;
   const now = options.now ?? Date.now;
   const look = looker(fs);
-  let line: Promise<unknown> = Promise.resolve();
-  const serial = <T>(work: () => Promise<T>): Promise<T> => {
-    const next = line.then(work, work);
-    line = next.catch(() => undefined);
-    return next;
-  };
+  const serial = queue();
   const read = async (using: Context) =>
     (await harness.snapshot(FileTrustDoc, using)) as Readonly<FileTrust>;
   const commit = (change: (doc: FileTrust) => void) =>
     harness.commit(async (tx) => change(await tx.doc(FileTrustDoc)), BACKGROUND_CONTEXT);
-  await commit((doc) => {
-    doc.since ??= now();
-  });
+  await started(harness, now());
+  const presence = presenceLog({ harness, commit, read, now });
   const off = groups.around((present, from) => {
-    const at = now();
-    void serial(async () => {
-      const here: Here[] = [];
-      for (const { uid, tags, strange } of present) {
-        const taints = await taggedTaints(harness, tags, BACKGROUND_CONTEXT);
-        here.push({ uid, taints, unknown: strange });
-      }
-      await commit((doc) => {
-        doc.spans = advanced(doc.spans, here, from, at);
-      });
-    }).catch(() => undefined);
+    void serial(() => presence.changed(present, from)).catch(() => undefined);
   });
+  const lookAround = async () => {
+    await groups.look();
+    await serial(presence.caughtUp);
+  };
 
   const { byPart, byTime, judge, namesOf } = judging(harness, now);
 
@@ -150,7 +148,7 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     };
     const known = decided((await read(using)).files[path]);
     if (known !== undefined) return known;
-    await groups.look();
+    await lookAround();
     return serial(async () => {
       const cone = coneAt(agents.state(), path);
       const doc = await read(using);
@@ -181,7 +179,7 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
   };
 
   const spans = async (using: Context) => {
-    await groups.look();
+    await lookAround();
     return (await serial(() => read(using))).spans;
   };
   const unsure = (path: string, problem: string) =>
@@ -212,13 +210,15 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     async writing(path, bytes, tag, write) {
       const real = await fs.realpath(path).catch(() => path);
       if (!watched(path) && !watched(real)) return write();
-      await groups.look();
+      await lookAround();
       const sha = await shaOf(bytes);
       await serial(async () => {
         const kept = await carried(real, bytes).catch(async () =>
           (await read(BACKGROUND_CONTEXT)).spans.length ? null : undefined
         );
-        const by = kept === undefined ? (tag ?? null) : kept;
+        const { guests } = await read(BACKGROUND_CONTEXT);
+        const own = tag ?? (guests === undefined ? CLEAN_TAG : null);
+        const by = kept === undefined ? own : kept;
         await write();
         await commit((doc) => {
           doc.wrote[real] = { sha, tag: by, at: now() };
