@@ -12,19 +12,19 @@ const skill = (name, about) => `---\nname: ${name}\ndescription: ${about}\n---\n
 const once = (name, command) =>
   `(while [ ! -e /tmp/${name} ]; do sleep 0.2; done; ${command}; echo ok > ~/${name}.done; while [ ! -e /tmp/${name}-end ]; do sleep 0.2; done) > /dev/null 2>&1 &`;
 
-async function boot(page, steps, before = '') {
+async function boot(page, steps, before = '', users = 'enforce') {
   await page.goto('/');
   await staged(
     page,
     'the agent with kernel users',
-    async ({ steps, before }) => {
+    async ({ steps, before, users }) => {
       const { bootKernel } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const r = {};
       const kernel = await bootKernel(
         {},
         {
-          users: 'enforce',
+          users,
           requestDirectory: async () =>
             (await navigator.storage.getDirectory()).getDirectoryHandle('picked', { create: true }),
           onMountPending: (medium) => void (r.medium = medium),
@@ -131,7 +131,7 @@ async function boot(page, steps, before = '') {
       Object.assign(r, { until, pause, local, model, owner, kernel });
       globalThis.r = r;
     },
-    { steps, before }
+    { steps, before, users }
   );
 }
 
@@ -853,8 +853,9 @@ test("the message about a knowledge base a dream can't use is told in a run with
     page,
     'the message about a dream',
     async (given) => {
-      const { guest, said, go, licks, until, cone, local, close, root } = globalThis.r;
+      const { pause, guest, said, go, licks, until, cone, local, close, root } = globalThis.r;
       await root(given.setup);
+      await pause(1500);
       await guest('Start it.');
       await said('Guest done.');
       await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
@@ -906,8 +907,10 @@ test("what a command said about a dream's folder stays out of the message to the
     page,
     'the message about a command',
     async (given) => {
-      const { guest, said, go, licks, until, cone, local, close, root, model } = globalThis.r;
+      const { pause, guest, said, go, licks, until, cone, local, close, root, model } =
+        globalThis.r;
       await root(given.setup);
+      await pause(1500);
       await guest('Start it.');
       await said('Guest done.');
       await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
@@ -939,3 +942,68 @@ test("what a command said about a dream's folder stays out of the message to the
   assert.match(seen.licks, /`memory dreams` shows what the command said/);
   assert.doesNotMatch(seen.licks, /SAID-BY-CP/);
 });
+
+const OFF = [
+  [
+    "as before when a guest's program changed neither the folder nor what names it",
+    'own',
+    {},
+    'true',
+  ],
+  [
+    "without the owner's rights when a guest's program chose the folder",
+    'other',
+    {},
+    wikiAt('/home/cone/other'),
+  ],
+  [
+    "without the owner's rights when a guest's program changed a folder the owner lists",
+    'listed',
+    { bundles: ['/home/cone/listed'] },
+    'mv ~/listed ~/old; mkdir ~/listed',
+  ],
+];
+
+for (const [how, folder, dream, plant] of OFF)
+  test(`where kernel users are only reported, the message that knowledge-base dreams don't run is told ${how}`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(
+      page,
+      [
+        bash(once('plant', plant)),
+        answer('Guest done.'),
+        bash('echo told > ~/told'),
+        answer('Told.'),
+        ...Array(4).fill(answer('Noted.')),
+      ],
+      [
+        'mkdir -p ~/own ~/other ~/listed /usr/local/bin',
+        wikiAt('/home/cone/own'),
+        dreamSettings(dream),
+        `printf '%s' '${WIKI}' > /usr/local/bin/wiki`,
+        'chmod 755 /usr/local/bin/wiki',
+      ].join(' && '),
+      'report'
+    );
+    const seen = await staged(page, 'the message about dreams', async () => {
+      const { pause, guest, said, go, licks, until, cone, local, close, root, model } =
+        globalThis.r;
+      await pause(1500);
+      await guest('Start it.');
+      await said('Guest done.');
+      await local.control.guestRevoke('seat-1', BACKGROUND_CONTEXT);
+      await go('plant');
+      const { stdout } = await cone('memory dream');
+      await until(() => licks().length > 0, 'the message');
+      await said('Told.');
+      const { status } = await root('test -e /home/cone/told');
+      const text = JSON.stringify(model.agent.messages().filter(({ role }) => role === 'lick'));
+      const titles = licks().map(({ title }) => title);
+      await close();
+      return { stdout, titles, text, status };
+    });
+    assert.match(seen.stdout, /knowledge-base dreams don't run: kernel users are 'report'/);
+    assert.deepEqual(seen.titles, ["Knowledge-base dreams don't run"]);
+    assert.ok(seen.text.includes(`into /home/cone/${folder} when it dreams`), seen.text);
+    assert.equal(seen.status, folder === 'own' ? 0 : 1);
+  });
