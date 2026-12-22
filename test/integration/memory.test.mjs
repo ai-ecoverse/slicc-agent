@@ -113,6 +113,131 @@ test('memory: context files and memory reach the prompt, memory_write redacts se
   assert.match(seen.prompt, /The user is Sam\./);
 });
 
+const wrapped = 'q7Zk2mXv9RtB4nLw8YcD1sFh6GjP3aEu';
+
+const bodies = [
+  {
+    title: 'Scheme alone',
+    body: `Authorization: ApiKey\n${wrapped}\nRotated monthly.`,
+    stored: 'Authorization: [redacted]\nRotated monthly.',
+  },
+  {
+    title: 'Signature below',
+    body: `Authorization: AWS4 Credential=x,\n Signature=${wrapped}\nRegion=us-east-1`,
+    stored: 'Authorization: [redacted]\nRegion=us-east-1',
+  },
+  {
+    title: 'Name without a value',
+    body: `AWS_SECRET_ACCESS_KEY=\n${wrapped}\nAWS_REGION=us-east-1`,
+    stored: 'AWS_SECRET_ACCESS_KEY=[redacted]\nAWS_REGION=us-east-1',
+  },
+  {
+    title: 'Password before words',
+    body: 'password:\nhunter22 for staging',
+    stored: 'password: [redacted] for staging',
+  },
+  {
+    title: 'Plain password alone',
+    body: 'password:\ncorrecthorse\nRotated monthly.',
+    stored: 'password: [redacted]\nRotated monthly.',
+  },
+  {
+    title: 'Short header value below',
+    body: 'Authorization:\nBasic dXNlcjpwYXNz\nRotated monthly.',
+    stored: 'Authorization: [redacted]\nRotated monthly.',
+  },
+  {
+    title: 'Header value before words',
+    body: `Authorization:\n${wrapped} for staging\nRotated monthly.`,
+    stored: 'Authorization: [redacted]\nRotated monthly.',
+  },
+  ...['Fix the authorization:\nDo not touch /etc/fstab.', 'password:\nnobody touches /etc'].map(
+    (body, index) => ({ title: `Prose ${index + 1}`, body, stored: body })
+  ),
+];
+
+const storedBodies = `## Notes\n\n${bodies
+  .map(({ title, stored }) => `### ${title}\n\n${stored}\n`)
+  .join('\n')}`;
+
+test('memory: a manual save redacts a secret on the line after its name and keeps prose there whole', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const file = await staged(
+    page,
+    'saving wrapped secrets',
+    async (entries) => {
+      const { bootKernel } = await import('/kernel.js');
+      await import('/dist-test/page.js');
+      const kernel = await bootKernel();
+      const owner = await startTracked({
+        worker: () => new Worker('/dist-test/main-worker.js', { type: 'module' }),
+        kernel: { connect: () => kernel.connect() },
+      });
+      const connection = await owner.connect();
+      const model = createAgentModel(connection, { storage: localStorage });
+      const until = (check, what) => when([changed, every(100)], check, what);
+      const cone = () => model.memory.scopes().find((scope) => scope.name === 'cone');
+      await until(cone, 'the cone scope');
+      for (const { title, body } of entries) {
+        model.memory.save({ scope: cone().id, section: 'Notes', title, body, tag: null });
+        await until(() => model.memory.list().some((item) => item.title === title), title);
+      }
+      const text = await window.read('/home/.pi/agent/memory/cone/MEMORY.md');
+      await owner.release();
+      return text;
+    },
+    bodies
+  );
+  assert.equal(file, storedBodies);
+});
+
+test('memory: an extraction redacts a secret on the line after its name and keeps prose there whole', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const file = await staged(
+    page,
+    'extracting wrapped secrets',
+    async (entries) => {
+      await window.write(
+        '/home/.pi/agent/settings.json',
+        JSON.stringify({ memory: { idleMinutes: 0.03, extractModel: 'faux/faux-1' } })
+      );
+      const { bootKernel } = await import('/kernel.js');
+      await import('/dist-test/page.js');
+      const kernel = await bootKernel();
+      const extracted = JSON.stringify(
+        entries.map(({ title, body }) => ({ section: 'Notes', title, body }))
+      );
+      const params = new URLSearchParams([
+        ['answer', 'Noted.'],
+        ['answer', extracted],
+      ]);
+      const owner = await startTracked({
+        worker: () => new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' }),
+        kernel: { connect: () => kernel.connect() },
+      });
+      const connection = await owner.connect();
+      const model = createAgentModel(connection, { storage: localStorage });
+      await connection.prompt('Remember how we sign requests.');
+      stage('the extracted memory');
+      await when(
+        [changed, every(100)],
+        () =>
+          entries.every(({ title }) => model.memory.list().some((item) => item.title === title)),
+        'the extracted entries'
+      );
+      const text = await window.read('/home/.pi/agent/memory/cone/MEMORY.md');
+      await owner.release();
+      return text;
+    },
+    bodies
+  );
+  assert.equal(file, storedBodies);
+});
+
 test('memory: an open edit survives memory_write changing a different entry in the same file', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
