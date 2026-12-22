@@ -165,6 +165,9 @@ async function start() {
             always: true,
             reason: 'It is what the owner asked for.',
             via: 'classifier',
+            ...(params.has('judge-routine')
+              ? { routine: Number(params.get('judge-routine')) }
+              : {}),
           },
         }),
       }

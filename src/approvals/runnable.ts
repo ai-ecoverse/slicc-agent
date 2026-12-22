@@ -22,6 +22,7 @@ export const RUN_REASONS = {
   untimed: 'Only a request that timed out can run now.',
   running: 'This request is already running.',
   ran: 'This request already ran.',
+  unidentified: "SLICC can't tell which program asked, so it must be asked again.",
   terminal: 'Run it again in the terminal.',
   validate: 'sudo -v has no command to run.',
   stdin: 'Its input is gone, so it must be asked again.',
@@ -59,6 +60,7 @@ export function runnable(item: Approval, now: number, gates: RunGates): Runnable
           : RUN_REASONS.ran,
     };
   const agentId = item.requester.agentId;
+  if (item.requester.kind === 'program') return { reason: RUN_REASONS.unidentified };
   if (item.requester.kind !== 'agent' || !agentId) return { reason: RUN_REASONS.terminal };
   if (item.detail.validate || item.replay?.validate === true)
     return { reason: RUN_REASONS.validate };

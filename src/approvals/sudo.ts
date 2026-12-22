@@ -3,9 +3,8 @@ import { awaitWithContext, BACKGROUND_CONTEXT } from '@earendil-works/chord/cont
 import type { AgentsState } from '../agents.ts';
 import type { AgentCapture } from '../guests/capture.ts';
 import type { Licks } from '../licks/licks.ts';
-import { sprinklesOf } from '../sprinkles/cgi.ts';
 import type { State } from '../state.ts';
-import { tagOf } from './attributed.ts';
+import { started, starterOf } from './attributed.ts';
 import type { Approvals } from './index.ts';
 import { approvalPanel } from './published.ts';
 import { EXPIRED } from './reasons.ts';
@@ -84,35 +83,45 @@ function shownWhere(where: string, given: string | undefined): string {
   return where;
 }
 
+export const unidentifiedName = (user: string): string =>
+  `A program SLICC can't identify (as ${user})`;
+
 export function sudoRequester(
   request: SudoRequest,
   agents: Readonly<AgentsState> | undefined,
   where?: string | null
 ): { requester: ApprovalRequester; agentId: string } {
-  const tag = tagOf(request.tag);
+  const starter = starterOf({ stamp: request });
   const name = request.user;
-  const sprinkle = sprinklesOf(Array.isArray(request.tags) ? request.tags.filter(text) : [])[0];
-  if (sprinkle)
-    return { requester: { kind: 'user', name, where: `the ${sprinkle} sprinkle` }, agentId: '' };
-  if (tag?.kind === 'agent' && text(tag.agentId)) {
-    const id = tag.agentId.startsWith('cone:') ? tag.agentId.slice('cone:'.length) : tag.agentId;
+  if (starter?.kind === 'sprinkle')
+    return {
+      requester: { kind: 'user', name, where: `the ${starter.id} sprinkle` },
+      agentId: '',
+    };
+  if (starter?.kind === 'agent') {
+    const { agentId } = starter;
+    const id = agentId.startsWith('cone:') ? agentId.slice('cone:'.length) : agentId;
     const known = agents?.cones[id]?.name ?? agents?.scoops[id]?.name ?? name;
     return { requester: { kind: 'agent', name: known, agentId: id }, agentId: id };
   }
-  if (tag?.kind === 'user' && text(tag.where)) {
-    const given = cleanReason(where);
-    const device = tag.where.startsWith(FOLLOWER) ? tag.where.slice(FOLLOWER.length) : '';
+  if (starter?.kind === 'user') {
+    const device = starter.where.startsWith(FOLLOWER) ? starter.where.slice(FOLLOWER.length) : '';
     return {
       requester: {
         kind: 'user',
         name,
-        where: shownWhere(tag.where, given),
+        where: shownWhere(starter.where, cleanReason(where)),
         ...(device ? { device } : {}),
       },
       agentId: '',
     };
   }
-  return { requester: { kind: 'user', name }, agentId: '' };
+  return {
+    requester: started({ stamp: request })
+      ? { kind: 'user', name }
+      : { kind: 'program', name: unidentifiedName(name) },
+    agentId: '',
+  };
 }
 
 const STDIN: readonly unknown[] = ['tty', 'none', 'pipe', 'file'];

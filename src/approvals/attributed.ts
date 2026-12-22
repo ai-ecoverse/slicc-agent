@@ -33,11 +33,29 @@ export function stampTags(request: unknown): string[] {
   return [...new Set([tag, ...(Array.isArray(tags) ? tags : [])].filter(text))];
 }
 
-function known(tag: string): boolean {
-  if (tag.startsWith(TAINT_TAG) || sprinklesOf([tag])[0]) return true;
+export type Starter =
+  | { kind: 'agent'; agentId: string }
+  | { kind: 'user'; where: string }
+  | { kind: 'sprinkle'; id: string };
+
+function named(tag: string): Starter | undefined {
   const by = tagOf(tag);
-  return (by?.kind === 'agent' && text(by.agentId)) || (by?.kind === 'user' && text(by.where));
+  if (by?.kind === 'agent' && text(by.agentId)) return { kind: 'agent', agentId: by.agentId };
+  if (by?.kind === 'user' && text(by.where)) return { kind: 'user', where: by.where };
+  return undefined;
 }
 
+export function starterOf(request: unknown): Starter | undefined {
+  const tags = stampTags(request);
+  const [id] = sprinklesOf(tags);
+  if (id) return { kind: 'sprinkle', id };
+  return tags.map(named).find((starter) => starter !== undefined);
+}
+
+export const asRoot = (request: unknown): boolean => stampOf(request).uid === 0;
+
+export const started = (request: unknown): boolean =>
+  asRoot(request) || starterOf(request) !== undefined;
+
 export const identified = (request: unknown): boolean =>
-  stampOf(request).uid === 0 || stampTags(request).some(known);
+  started(request) || stampTags(request).some((tag) => tag.startsWith(TAINT_TAG));

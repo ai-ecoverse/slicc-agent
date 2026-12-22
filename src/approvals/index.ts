@@ -152,7 +152,7 @@ const offered = (options: ApprovalsAttach, draft: ApprovalDraft): boolean => {
     : false;
 };
 
-const judgedKind = (item: Pick<ApprovalDraft, 'kind' | 'detail'>, tier: string) =>
+const judgedKind = (item: Pick<ApprovalDraft, 'kind' | 'detail' | 'requester'>, tier: string) =>
   !personOnly(item) &&
   (item.kind === 'sudo' || tier === 'agent' || tier === 'user' || scoopTier(tier));
 

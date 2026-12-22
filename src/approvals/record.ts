@@ -22,7 +22,7 @@ export type ApprovalDecision = ApprovalAnswer | 'stop';
 export type DecidedBy = 'owner' | 'follower' | 'judge' | 'host' | `scoop:${string}`;
 
 export type ApprovalRequester = {
-  kind: 'guest' | 'agent' | 'user';
+  kind: 'guest' | 'agent' | 'user' | 'program';
   name: string;
   seat?: string;
   agentId?: string;
@@ -239,12 +239,13 @@ export type SudoApprover = 'user' | 'agent';
 export const sudoApprover = (value: unknown): SudoApprover =>
   value === 'agent' ? 'agent' : 'user';
 
-export const personOnly = (item: Pick<ApprovalDraft, 'kind' | 'detail'>): boolean =>
+export const personOnly = (item: Pick<ApprovalDraft, 'kind' | 'detail' | 'requester'>): boolean =>
   item.kind === 'extension' ||
+  item.requester.kind === 'program' ||
   (item.kind === 'sudo' && (item.detail as SudoDetail).validate === true);
 
 export const tierOf = (
-  draft: Pick<ApprovalDraft, 'kind' | 'detail' | 'tier'>,
+  draft: Pick<ApprovalDraft, 'kind' | 'detail' | 'requester' | 'tier'>,
   sudo: SudoApprover
 ) => (personOnly(draft) ? 'user' : draft.kind !== 'sudo' ? draft.tier : sudo);
 
