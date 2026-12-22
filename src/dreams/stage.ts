@@ -6,7 +6,17 @@ import type { Line } from '../memory/extract.ts';
 import { MemoryOriginDoc } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import type { Place } from '../memory/store.ts';
-import { type Copy, dropCopy, keptNote, makeCopy, mounted, writeBack } from './copy.ts';
+import {
+  type Copy,
+  copyOf,
+  dropCopy,
+  keptNote,
+  type Mount,
+  makeCopy,
+  mounted,
+  readable,
+  writeBack,
+} from './copy.ts';
 import {
   type Bundle,
   bundleOf,
@@ -85,25 +95,60 @@ export async function stageBundle(
   if (!shell) return { problem: `cone ${job.name}'s environment can't be resolved` };
   if ((await mounted(kernel.root, bundle.root, context))?.empty)
     return { problem: `the folder of ${bundle.root} isn't open: insert it again in Files` };
-  const reached = await reach(shell, bundle.root, context);
+  const at: { mount: Mount | null } = { mount: null };
+  const reached = await reach(shell, bundle.root, context, async (canonical) => {
+    at.mount = await mounted(kernel.root, canonical, context);
+    return at.mount !== null;
+  });
+  const outside = at.mount;
   if ('problem' in reached) return reached;
   const theirs = owned ? null : coneProblem(reached.root, reached.owner, job.cone);
   if (theirs) return { problem: theirs };
-  const outside = await mounted(kernel.root, reached.root, context);
   if (outside && !owned)
     return {
       problem: `${reached.root} is a mounted folder outside SLICC: only the owner can have dreams write there, by listing it in dream.bundles`,
     };
   const env = await kernel.user(bundle, outside ? [] : reached.groups);
   let copy: Copy | undefined;
-  if (outside) copy = await makeCopy(kernel.root, bundle, reached.root, context);
-  else {
+  if (outside) {
+    const cone = await kernel.coneEnv(job.cone);
+    const theirs = cone ? await readable(cone, reached.root, context) : false;
+    await kernel.letIn(bundle, theirs ? [job.cone] : []);
+    const from = { live: reached.root, source: outside.source };
+    copy = await makeCopy(kernel.root, bundle, from, context).catch(async (error: Error) => {
+      await discard(kernel, bundle, copyOf(bundle, from.live, from.source));
+      throw error;
+    });
+  } else {
     const granted = await grant(kernel, shell, { bundle, root: reached.root, job }, context);
     if (granted.code !== 0)
       return {
         problem: `the dream's user couldn't be given ${reached.root}: ${granted.err.trim()}`,
       };
   }
+  try {
+    return await stageSources(kernel, staging, { bundle, env, shell, reached, copy }, context);
+  } catch (error) {
+    if (copy) await discard(kernel, bundle, copy);
+    throw error;
+  }
+}
+
+type Target = {
+  bundle: Bundle;
+  env: Awaited<ReturnType<DreamKernel['user']>>;
+  shell: Shell;
+  reached: { root: string; owner: string };
+  copy: Copy | undefined;
+};
+
+async function stageSources(
+  kernel: DreamKernel,
+  staging: Staging,
+  { bundle, env, shell, reached, copy }: Target,
+  context: Context
+): Promise<Staged> {
+  const { job } = staging;
   const real = copy?.dir ?? reached.root;
   const [marked = '', turns = ''] = await sourcesOf(staging, context);
   const dir = `${bundle.home}/${SOURCES}`;
@@ -118,7 +163,13 @@ export async function stageBundle(
   await written(
     env.writeFile(`${config}/config.json`, `${JSON.stringify({ root: real })}\n`, context)
   );
-  const reads = await coneReads(kernel, job, owned ? undefined : shell, real, context);
+  const reads = await coneReads(
+    kernel,
+    job,
+    copy ? await kernel.reader(bundle, job.cone) : job.chosen === 'owner' ? undefined : shell,
+    real,
+    context
+  );
   return {
     input: { ...job, from: staging.from, bundle, real, reads, ...(copy ? { copy } : {}) },
     owner: reached.owner,
@@ -144,10 +195,16 @@ export async function restoreBundle(
   owner: string | undefined
 ): Promise<void> {
   if (!kernel || !input?.bundle || !input.real || !owner) return;
-  await run(kernel.root, restoreScript(input.bundle, input.real, owner), BACKGROUND_CONTEXT).catch(
+  const to = input.copy ? 'root' : owner;
+  await run(kernel.root, restoreScript(input.bundle, input.real, to), BACKGROUND_CONTEXT).catch(
     () => undefined
   );
   await kernel.drop(input.bundle).catch(() => undefined);
+}
+
+async function discard(kernel: DreamKernel, bundle: Bundle, copy: Copy): Promise<void> {
+  await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
+  await kernel.letIn(bundle, []).catch(() => undefined);
 }
 
 export async function landCopy(
@@ -156,10 +213,17 @@ export async function landCopy(
   outcome: Outcome
 ): Promise<{ outcome: Outcome; kept: boolean }> {
   const copy = input?.copy;
-  if (!kernel || !copy) return { outcome, kept: false };
+  if (!copy) return { outcome, kept: false };
+  if (!kernel) return { outcome: unwritten(copy, outcome), kept: true };
   const landed = await writtenBack(kernel, copy, outcome);
-  await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
+  if (input.bundle) await discard(kernel, input.bundle, copy);
   return landed;
+}
+
+function unwritten(copy: Copy, outcome: Outcome): Outcome {
+  if (outcome.state !== 'done') return outcome;
+  const note = `the dream's changes weren't written to ${copy.live}: this SLICC runs without kernel users`;
+  return { state: 'failed', note };
 }
 
 async function writtenBack(kernel: DreamKernel, copy: Copy, outcome: Outcome) {

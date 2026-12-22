@@ -122,8 +122,8 @@ export function setupDreams(
       return made.id;
     },
   });
-  const { runner, next } = dreamRunner({ ready, attached: () => attached, dreaming });
-  const enqueue = enqueuer({ ready, attached: () => attached, settings, next });
+  const { runner, next } = dreamRunner({ ready, attached: () => bound, dreaming });
+  const enqueue = enqueuer({ ready, attached: () => bound, settings, next });
 
   const idle: IdleWatcher = idleWatch({
     name: DREAM_IDLE,
@@ -169,7 +169,9 @@ export function setupDreams(
         throw new Error(
           "A knowledge-base dream runs only as its own kernel user, which this SLICC can't give it."
         );
-      return target.reads ? kernel.coneRoute(found.input.cone) : kernel.route(found.input.bundle);
+      const { bundle, cone, copy } = found.input;
+      if (!target.reads) return kernel.route(bundle);
+      return copy ? kernel.readerRoute(bundle, cone) : kernel.coneRoute(cone);
     };
 
   const inputOf = async (conversationId: ConversationId, context: Context) => {

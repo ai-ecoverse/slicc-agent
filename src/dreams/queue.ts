@@ -17,7 +17,7 @@ import {
 
 export type QueueDeps = {
   ready: Promise<Host>;
-  attached(): DreamAttach | undefined;
+  attached(): Promise<DreamAttach>;
   settings(context: Context): Promise<DreamSettings>;
   next(tx: Tx, doc: DreamsState): Promise<void>;
 };
@@ -33,7 +33,7 @@ async function bundlesOf(
   context: Context
 ): Promise<Roots> {
   if (listed) return { roots: listed, chosen: 'owner' };
-  const env = await deps.attached()?.kernel?.coneEnv(cone);
+  const env = await (await deps.attached()).kernel?.coneEnv(cone);
   const root = bundleRoot(await wikiRoot(env, context));
   return { roots: root ? [root] : [], chosen: 'cone' };
 }
@@ -98,7 +98,7 @@ export function enqueuer(deps: QueueDeps) {
     if (!record) return { cone, jobs: [], off: null };
     const chosen = await deps.settings(context);
     const { roots, chosen: from } = await bundlesOf(deps, cone, chosen.bundles, context);
-    const off = roots.length ? offReason(deps.attached()?.kernel) : null;
+    const off = roots.length ? offReason((await deps.attached()).kernel) : null;
     const conversation = record.conversation as ConversationId;
     const stored = await host.harness.snapshot(AgentDoc, conversation, context);
     const model = chosen.model ?? stored?.model;
@@ -125,9 +125,8 @@ export function enqueuer(deps: QueueDeps) {
       return queued;
     }, context);
     if (tell && off)
-      await deps
-        .attached()
-        ?.licks?.deliver(offLick(cone, record.name, roots, off), context)
+      await (await deps.attached()).licks
+        ?.deliver(offLick(cone, record.name, roots, off), context)
         .catch(() => undefined);
     return { cone, name: record.name, jobs, off };
   };

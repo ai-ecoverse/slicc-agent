@@ -36,7 +36,7 @@ type Runtime = TaskRuntime<Job, RunState, Outcome, object>;
 
 export type RunnerDeps = {
   ready: Promise<Host>;
-  attached(): DreamAttach | undefined;
+  attached(): Promise<DreamAttach>;
   dreaming: Pick<Dreams<DreamInput & JsonObject>, 'start' | 'state'>;
 };
 
@@ -65,8 +65,8 @@ async function prepareKb(
   context: Context
 ) {
   const { job, hash, memory } = staging;
-  const attached = deps.attached();
-  const off = offReason(attached?.kernel);
+  const attached = await deps.attached();
+  const off = offReason(attached.kernel);
   if (off)
     return ending(
       runtime,
@@ -80,14 +80,12 @@ async function prepareKb(
   if (job.by === 'idle' && !lines.length && same)
     return ending(runtime, { state: 'skipped', note: 'nothing new since its last dream' }, context);
   const staged = await stageBundle(
-    attached?.kernel as NonNullable<DreamAttach['kernel']>,
+    attached.kernel as NonNullable<DreamAttach['kernel']>,
     { ...staging, from, lines },
     context
   ).catch((error: Error) => ({ problem: error.message }));
   if ('problem' in staged) {
-    await attached?.licks
-      ?.deliver(problemLick(job, staged.problem), context)
-      .catch(() => undefined);
+    await attached.licks?.deliver(problemLick(job, staged.problem), context).catch(() => undefined);
     return ending(runtime, { state: 'failed', note: staged.problem }, context);
   }
   return ahead(
@@ -155,7 +153,7 @@ async function finish(
   const host = await deps.ready;
   const job = task.input;
   const { input, owner, memory } = task.checkpoint;
-  const kernel = deps.attached()?.kernel;
+  const kernel = (await deps.attached()).kernel;
   await restoreBundle(kernel, input, owner);
   const { outcome, kept } = await landCopy(kernel, input, task.checkpoint.outcome);
   const dreamt = job.kind === 'memory' && outcome.state === 'done';
@@ -209,7 +207,7 @@ export function dreamRunner(deps: RunnerDeps) {
     abort: async (task, runtime, context) => {
       const checkpoint = task.state.checkpoint;
       if (checkpoint.phase !== 'prepare') {
-        const kernel = deps.attached()?.kernel;
+        const kernel = (await deps.attached()).kernel;
         await restoreBundle(kernel, checkpoint.input, checkpoint.owner);
         await landCopy(kernel, checkpoint.input, { state: 'aborted', note: null });
       }
