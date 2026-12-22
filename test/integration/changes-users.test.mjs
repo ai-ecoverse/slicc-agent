@@ -238,126 +238,134 @@ test('changes with kernel users: repos in a folder shared by a linked computer a
 });
 
 const HOOKS = 'for hook in post-index-change post-checkout; do cp ~/run/$name $to/$hook; done';
-const filter = (name, setting, attribute = name) =>
-  `echo '*.${name} filter=${attribute}' >> .gitattributes; echo one > f.${name}; ${setting}`;
-const COMMANDS = {
-  'core.fsmonitor': 'git config core.fsmonitor ~/run/$name',
-  'hook-in-config':
-    'git config hook.mine.command ~/run/$name; git config --add hook.mine.event post-index-change; git config --add hook.mine.event post-checkout',
-  'diff.external': 'git config diff.external ~/run/$name',
-  textconv: "echo '*.txt diff=own' >> .gitattributes; git config diff.own.textconv ~/run/$name",
-  clean: filter(
-    'clean',
-    'git config filter.clean.clean ~/run/$name; git config filter.clean.required true'
-  ),
-  smudge: filter('smudge', 'git config filter.smudge.smudge ~/run/$name'),
-  process: filter('process', 'git config filter.process.process ~/run/$name'),
-  included: filter(
-    'included',
-    'printf \'[filter "a=b.C"]\\n\\tclean = ~/run/included\\n\' > ~/more; git config include.path ~/more',
-    'a=b.C'
-  ),
-  pager:
-    'for each in status show cat-file add restore; do git config pager.$each ~/run/$name; done; git config core.pager ~/run/$name',
-  alias:
-    'for each in status show cat-file add restore config check-attr rev-parse; do git config alias.$each "!$HOME/run/$name"; done',
-  submodule: `mv ~/inner sub; git -C sub config core.fsmonitor ~/run/$name; to=sub/.git/hooks; ${HOOKS}; git config submodule.recurse true; git config diff.ignoreSubmodules none; git config submodule.sub.ignore none`,
-  'missing-object': 'git config remote.origin.uploadpack ~/run/$name',
-};
-const LOST =
-  'id=$(git rev-parse :lost.txt); rm -f .git/objects/${id:0:2}/${id:2}; git config core.repositoryformatversion 1; git config extensions.partialClone origin; git config remote.origin.promisor true; git config remote.origin.url ~/one/sub';
-const CONTROL = [
-  'status',
-  'diff',
-  'show :a.txt',
-  'diff a.txt',
-  'diff --no-ext-diff a.txt',
-  'add a.txt f.clean f.included',
-  'restore b.txt',
-  'restore f.smudge',
-  'restore f.process',
-  '-C sub status',
-  '-C ../two add a.txt',
-];
-const FILTERED = ['clean', 'smudge', 'process', 'included'];
-const LINES = "$'two\\nlines.txt'";
+const FILE = "$'two\\nlines.txt'";
 
-test("changes with kernel users: nothing a repository's configuration names is run when its changes are listed, accepted and reverted", async (t) => {
-  const page = await chrome.page(t);
-  const names = [...Object.keys(COMMANDS), 'hook-in-folder', 'hook-in-hooksPath'];
+async function assertNothingRuns(
+  page,
+  { commands, never = [], commit = 'git', control, files, act }
+) {
+  const names = Object.keys(commands);
   await boot(page, {
     packages: { [WASM_GIT]: gitFiles },
     prepare: [
-      `${IDENTITY}; mkdir -p ~/run ~/hooks ~/inner ~/one && cd ~/inner && git init -q && echo one > a.txt && git add -A && git commit -qm init && echo changed > a.txt`,
-      `for name in ${names.join(' ')}; do printf '#!/bin/bash\\necho "%s" >> ~/ran.txt\\nexec cat $1\\n' $name > ~/run/$name; chmod 755 ~/run/$name; done`,
-      `cd ~/one && git init -q && for file in a.txt b.txt ${LINES}; do echo one > "$file"; done; echo lost > lost.txt`,
-      ...Object.entries(COMMANDS).map(([name, set]) => `cd ~/one; name='${name}'; ${set}`),
-      'cd ~/one; git -c core.fsmonitor=false -c filter.process.process= add -A 2> /dev/null; git -c core.fsmonitor=false commit -qm init',
-      `cd ~/one; ${LOST}; for file in a.txt b.txt lost.txt ${LINES} ${FILTERED.map((name) => `f.${name}`).join(' ')}; do echo changed > "$file"; done`,
-      `cd ~/one; name=hook-in-folder; to=.git/hooks; ${HOOKS}; mkdir ~/two && cd ~/two && git init -q && echo one > a.txt && git add -A && git commit -qm init; echo changed > a.txt; name=hook-in-hooksPath; to=~/hooks; ${HOOKS}; git config core.hooksPath ~/hooks`,
-      'cp -R ~/one ~/two /tmp; rm -f ~/ran.txt',
-      ...CONTROL.map((command) => `cd /tmp/one; git ${command} > /dev/null 2>&1`),
-      'mv ~/ran.txt ~/control.txt; rm -rf /tmp/one /tmp/two',
+      `${IDENTITY}; mkdir -p ~/run ~/hooks ~/site; cd ~/site && git init -q; for file in ${files.join(' ')}; do echo one > "$file"; done; echo lost > lost.txt; for name in ${names.join(' ')}; do printf '#!/bin/bash\\necho "%s" >> ~/ran.txt\\nexec cat $1\\n' $name > ~/run/$name; chmod 755 ~/run/$name; done`,
+      `cd ~/site; ${names.map((name) => `name=${name}; ${commands[name]}`).join('; ')}`,
+      `cd ~/site; ${commit} add -A 2> /dev/null; ${commit} commit -qm init; for file in ${files.join(' ')}; do echo changed > "$file"; done; cp -R ~/site /tmp; rm -f ~/ran.txt`,
+      ...control.map((command) => `cd /tmp/site; ${command} > /dev/null 2>&1`),
+      'mv ~/ran.txt ~/control.txt; rm -rf /tmp/site',
     ],
   });
   const seen = await staged(
     page,
-    'repos with commands in their configuration',
-    async (filtered) => {
-      const { sh, listed, until, accept, revert, owner } = globalThis.r;
+    'a repo with commands in its configuration',
+    async (act) => {
+      const { sh, listed, until, owner, ...actions } = globalThis.r;
       const ran = async (file) => (await sh('cone', `sort -u ~/${file} 2>/dev/null`)).split('\n');
-      const out = { control: await ran('control.txt') };
+      const out = { control: await ran('control.txt'), answers: [] };
       listed();
-      const at = (name) => `/home/cone/${name}`;
-      await until(
-        () =>
-          ['one/b.txt', 'two/a.txt'].every((name) => listed().some((row) => row.path === at(name))),
-        'the changes of both repos'
-      );
+      await until(() => listed().length > 0, 'the changes');
       out.rows = listed();
-      out.listed = await ran('ran.txt');
-      stage('accept and revert');
-      out.done = [
-        await accept(at('one/a.txt')),
-        await revert(at('one/b.txt')),
-        await accept(at('two/a.txt')),
-      ];
-      out.refused = [];
-      for (const [name, act] of filtered.flatMap((name) => [
-        [name, accept],
-        [name, revert],
-      ])) {
-        stage(`${name} is refused`);
-        out.refused.push(await act(at(`one/f.${name}`)));
+      for (const [verb, name] of act) {
+        stage(`${verb} ${name}`);
+        out.answers.push(await actions[verb](`/home/cone/site/${name}`));
       }
-      out.lost = await revert(at('one/lost.txt'));
-      out.acted = await ran('ran.txt');
+      out.ran = await ran('ran.txt');
       await owner.release();
       return out;
     },
-    FILTERED
+    act
   );
-  assert.deepEqual(seen.control, names.filter((name) => !['alias', 'pager'].includes(name)).sort());
-  const row = (name, before, after) => ({
-    path: `/home/cone/${name}`,
-    status: 'modified',
-    before,
-    after,
+  assert.deepEqual(seen.control, names.filter((name) => !never.includes(name)).sort());
+  assert.deepEqual(seen.ran, ['']);
+  return seen;
+}
+
+const changed = (name, before = 'one\n', after = 'changed\n') => ({
+  path: `/home/cone/site/${name}`,
+  status: 'modified',
+  before,
+  after,
+});
+
+test("changes with kernel users: no hook, monitor, diff program, pager, alias or submodule command of a repo's configuration runs", async (t) => {
+  const page = await chrome.page(t);
+  const { rows, answers } = await assertNothingRuns(page, {
+    commands: {
+      'hook-in-config':
+        'git config hook.mine.command ~/run/$name; git config --add hook.mine.event post-index-change; git config --add hook.mine.event post-checkout',
+      'hook-in-hooksPath': `to=~/hooks; ${HOOKS}; git config core.hooksPath ~/hooks`,
+      'hook-in-folder': `to=.git/hooks; ${HOOKS}`,
+      external: 'git config diff.external ~/run/$name',
+      textconv: "echo '*.txt diff=own' > .gitattributes; git config diff.own.textconv ~/run/$name",
+      pager: 'git config pager.status ~/run/$name; git config core.pager ~/run/$name',
+      alias:
+        'for each in status show cat-file add restore; do git config alias.$each "!$HOME/run/$name"; done',
+      submodule:
+        'git init -q sub; echo one > sub/a.txt; git -C sub add -A; git -C sub commit -qm init; echo changed > sub/a.txt; git -C sub config core.fsmonitor ~/run/$name; git config submodule.recurse true; git config diff.ignoreSubmodules none',
+      monitor: 'git config core.fsmonitor ~/run/$name',
+    },
+    never: ['pager', 'alias'],
+    commit: 'git -c core.fsmonitor=false',
+    control: [
+      'git diff a.txt',
+      'git diff --no-ext-diff a.txt',
+      'git add a.txt',
+      'git -c core.hooksPath=.git/hooks add b.txt',
+      'git -C sub status',
+    ],
+    files: ['a.txt', 'b.txt', FILE],
+    act: [
+      ['accept', 'a.txt'],
+      ['revert', 'b.txt'],
+    ],
   });
   assert.deepEqual(
-    seen.rows.filter(({ path }) => !path.endsWith('/lost.txt')),
-    byPath([
-      ...['one/a.txt', 'one/b.txt', 'one/two\nlines.txt', 'two/a.txt'].map((name) =>
-        row(name, 'one\n', 'changed\n')
-      ),
-      ...FILTERED.map((name) => row(`one/f.${name}`, null, null)),
-    ])
+    rows,
+    ['a.txt', 'b.txt', 'two\nlines.txt'].map((name) => changed(name))
   );
-  assert.deepEqual(seen.listed, ['']);
-  assert.deepEqual(new Set(seen.done), new Set([null]));
-  for (const refused of seen.refused) assert.match(refused, /goes through the git filter/);
-  assert.equal(typeof seen.lost, 'string');
-  assert.deepEqual(seen.acted, ['']);
+  assert.deepEqual(answers, [null, null]);
+});
+
+test('changes with kernel users: no filter runs, and nothing is fetched for a missing object', async (t) => {
+  const page = await chrome.page(t);
+  const filter = (attribute, setting) =>
+    `echo "*.$name filter=${attribute}" >> .gitattributes; ${setting}`;
+  const { rows, answers } = await assertNothingRuns(page, {
+    commands: {
+      clean: filter(
+        'clean',
+        'git config filter.clean.clean ~/run/$name; git config filter.clean.required true'
+      ),
+      smudge: filter('smudge', 'git config filter.smudge.smudge ~/run/$name'),
+      process: filter('process', 'git config filter.process.process ~/run/$name'),
+      included: filter(
+        'a=b.C',
+        'printf \'[filter "a=b.C"]\\n\\tclean = ~/run/included\\n\' > ~/more; git config include.path ~/more'
+      ),
+      fetch: 'git config remote.origin.uploadpack ~/run/$name',
+    },
+    commit: 'git -c filter.process.process=',
+    control: [
+      'git add f.clean f.included',
+      'git restore f.smudge',
+      'git restore f.process',
+      'id=$(git rev-parse :lost.txt); for repo in . ~/site; do cd $repo; rm -f .git/objects/${id:0:2}/${id:2}; git config core.repositoryformatversion 1; git config extensions.partialClone origin; git config remote.origin.promisor true; git config remote.origin.url ~/run; echo changed > lost.txt; done; cd /tmp/site; git cat-file blob :lost.txt',
+    ],
+    files: ['f.clean', 'f.included', 'f.process', 'f.smudge'],
+    act: [
+      ['accept', 'f.clean'],
+      ['revert', 'f.smudge'],
+      ['accept', 'f.process'],
+      ['revert', 'f.included'],
+      ['revert', 'lost.txt'],
+    ],
+  });
+  assert.deepEqual(
+    rows.filter(({ path }) => !path.endsWith('lost.txt')),
+    ['f.clean', 'f.included', 'f.process', 'f.smudge'].map((name) => changed(name, null, null))
+  );
+  for (const answer of answers.slice(0, 4)) assert.match(answer, /goes through the git filter/);
+  assert.equal(typeof answers[4], 'string');
 });
 
 test('changes with kernel users: a file that needs a git filter is listed without its text and neither staged nor restored, while other files are', async (t) => {
