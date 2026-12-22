@@ -193,6 +193,7 @@ Context files load on every request: `~/.pi/agent/AGENTS.md`, then an `AGENTS.md
 A cone quiet for `dream.idleMinutes` dreams: a **memory dream** consolidates its `MEMORY.md`, and a **knowledge-base dream** files what the cone learned into an OKF bundle (its [llm-wiki](https://github.com/ai-ecoverse/skills/tree/main/skills/llm-wiki) root, or the roots in `dream.bundles`; `[]` turns them off).
 
 - **Only with `users: 'enforce'`.** A knowledge-base dream runs bash as a kernel user of its own that may write only the bundle. Otherwise the cone gets one `warn` lick saying so; its memory dream still runs.
+- **A folder of your computer** mounted in `/mnt` can be a bundle once you list it in `dream.bundles`. The dream works on a copy, and SLICC writes its changes back when it is done; a dream that fails or is stopped changes nothing. A file you changed meanwhile stays as you left it, `memory dreams` names it, and the next dream files those turns again.
 - **`dream.allow`** (`{ "tools": [...], "commands": [...] }`, names to add or `-name` to remove) changes what it may run. By default: `read`, `write`, `edit`, `bash`, read-only commands and `wiki`. Anything else is refused.
 - `dream.model` picks its model. A root it can't use skips the dream with a `warn` lick.
 

@@ -14,7 +14,7 @@ import { textHash } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import { type Place, placeOf } from '../memory/store.ts';
 import type { DreamInput, Job } from './prompts.ts';
-import { linesSince, restoreBundle, stageBundle } from './stage.ts';
+import { landCopy, linesSince, restoreBundle, stageBundle } from './stage.ts';
 import {
   type DreamAttach,
   DreamsDoc,
@@ -154,8 +154,10 @@ async function finish(
 ) {
   const host = await deps.ready;
   const job = task.input;
-  const { outcome, input, owner, memory } = task.checkpoint;
-  await restoreBundle(deps.attached()?.kernel, input, owner);
+  const { input, owner, memory } = task.checkpoint;
+  const kernel = deps.attached()?.kernel;
+  await restoreBundle(kernel, input, owner);
+  const { outcome, kept } = await landCopy(kernel, input, task.checkpoint.outcome);
   const dreamt = job.kind === 'memory' && outcome.state === 'done';
   const place = placeOf(host.home, job.cone) as Place;
   const after = dreamt ? await textHash(await memoryText(host, place, context)) : '';
@@ -165,7 +167,7 @@ async function finish(
     if (doc.running?.task === Number(task.id)) doc.running = null;
     doc.last[targetOf(job)] = { id: job.id, at: runtime.now(), ...outcome };
     if (dreamt) doc.memory[job.cone] = after;
-    if (job.kind === 'kb' && outcome.state === 'done')
+    if (job.kind === 'kb' && outcome.state === 'done' && !kept)
       doc.cursors[targetOf(job)] = {
         conversation: job.conversation,
         tail: job.tail,
@@ -206,8 +208,11 @@ export function dreamRunner(deps: RunnerDeps) {
     },
     abort: async (task, runtime, context) => {
       const checkpoint = task.state.checkpoint;
-      if (checkpoint.phase !== 'prepare')
-        await restoreBundle(deps.attached()?.kernel, checkpoint.input, checkpoint.owner);
+      if (checkpoint.phase !== 'prepare') {
+        const kernel = deps.attached()?.kernel;
+        await restoreBundle(kernel, checkpoint.input, checkpoint.owner);
+        await landCopy(kernel, checkpoint.input, { state: 'aborted', note: null });
+      }
       return runtime.commit(async (tx) => {
         const doc = await tx.doc(DreamsDoc);
         if (doc.running?.task === Number(task.id)) doc.running = null;
