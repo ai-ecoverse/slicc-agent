@@ -754,7 +754,7 @@ export async function start(
   );
   roles = runtime;
   gelatiere.attach({
-    agents: agent.agents,
+    ...agent,
     licks: licks.licks,
     env: home,
     home: HOME,

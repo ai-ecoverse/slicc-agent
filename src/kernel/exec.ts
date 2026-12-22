@@ -21,6 +21,8 @@ export const GONE = 'the kernel went away mid-run, so the command may have partl
 
 export type TracedExecOptions = ShellExecOptions & { trace?: CallTrace };
 
+export type TaggedExecOptions = ShellExecOptions & { tag?: string };
+
 export interface ExecHooks {
   scrub?: () => ScrubStream;
   spawn?: (argv: readonly string[]) => readonly string[];
@@ -312,7 +314,7 @@ export async function execute(
   let started: Started & { joined: boolean };
   let began = Date.now();
   try {
-    const tag = await hooks.tag?.(context);
+    const tag = (options as TaggedExecOptions | undefined)?.tag ?? (await hooks.tag?.(context));
     tracer = await traceOf(client, trace, argv, given, typeof command === 'string');
     began = Date.now();
     started = await start(

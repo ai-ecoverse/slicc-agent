@@ -3,6 +3,7 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { ExecutionEnv, FileWatcher } from '@earendil-works/pi-durable/env';
 import { type Agents, live } from '../agents.ts';
+import type { InheritedTaint } from '../guests/guard.ts';
 import type { Licks } from '../licks/licks.ts';
 import { createState, type State } from '../state.ts';
 import { cgiBridge, folderOf, NO_OWNER, type SprinkleLick, targetOf } from './bridge.ts';
@@ -43,6 +44,8 @@ export interface SprinklesRuntime {
   close(context: Context): Promise<void>;
 }
 
+export type Intercepted = { handled: boolean; taints: readonly InheritedTaint[] };
+
 export interface SprinklesAttach {
   harness: Harness;
   agents: Agents;
@@ -51,7 +54,7 @@ export interface SprinklesAttach {
   assets?: (path: string) => Promise<string>;
   reloadMs: number;
   dir?: string;
-  intercept?: (id: string, payload: SprinklePayload, context: Context) => Promise<boolean>;
+  intercept?: (id: string, payload: SprinklePayload, context: Context) => Promise<Intercepted>;
   places?: () => readonly SprinklePlace[];
   envOf?: (agentId: string, context: Context) => Promise<ExecutionEnv | undefined>;
   homeOf?: (agentId: string) => string | undefined;
@@ -193,6 +196,21 @@ function readerFor(
   };
 }
 
+async function onboarded(
+  env: ExecutionEnv,
+  paths: ReturnType<typeof sharedPaths> | undefined,
+  { data }: SprinklePayload,
+  using: Context
+): Promise<void> {
+  await env.writeFile(paths?.welcomed ?? WELCOMED, `${new Date().toISOString()}\n`, using);
+  if (data && typeof data === 'object' && !Array.isArray(data))
+    await env.writeFile(
+      paths?.profile ?? WELCOME_PROFILE,
+      `${JSON.stringify(data, null, 2)}\n`,
+      using
+    );
+}
+
 export function setupSprinkles() {
   return {
     async attach(options: SprinklesAttach, context: Context): Promise<SprinklesRuntime> {
@@ -278,20 +296,10 @@ export function setupSprinkles() {
         async send(id, payload, using) {
           const sprinkle = find(id);
           if (!sprinkle) return { delivered: false };
-          if (await options.intercept?.(id, payload, using)) return { delivered: true };
-          if (id === WELCOME && payload.action === 'onboarding-complete') {
-            await env.writeFile(
-              paths?.welcomed ?? WELCOMED,
-              `${new Date().toISOString()}\n`,
-              using
-            );
-            if (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data))
-              await env.writeFile(
-                paths?.profile ?? WELCOME_PROFILE,
-                `${JSON.stringify(payload.data, null, 2)}\n`,
-                using
-              );
-          }
+          const seen = await options.intercept?.(id, payload, using);
+          if (seen?.handled) return { delivered: true };
+          if (id === WELCOME && payload.action === 'onboarding-complete')
+            await onboarded(env, paths, payload, using);
           const owner = (await owners(using))[id];
           if (options.places && !BUILTIN.has(id) && !liveOwner(agents, owner))
             return { delivered: false };
@@ -303,6 +311,7 @@ export function setupSprinkles() {
               text: payload.action || '(no action)',
               ...(payload.data === null ? {} : { body: JSON.stringify(payload.data, null, 2) }),
               target: targetOf(ownerOf(agents, owner)),
+              ...(seen?.taints.length ? { taints: seen.taints } : {}),
             },
             using
           );

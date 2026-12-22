@@ -88,7 +88,12 @@ export interface CliOptions {
   alive?: (pid: number) => Promise<boolean>;
   now?: () => number;
   memory?: (argv: readonly string[], caller: string | null, context: Context) => Promise<Answer>;
-  gelatiere?: (argv: readonly string[], caller: string | null, context: Context) => Promise<Answer>;
+  gelatiere?: (
+    argv: readonly string[],
+    caller: string | null,
+    context: Context,
+    taints?: readonly InheritedTaint[]
+  ) => Promise<Answer>;
   freezer?: (
     argv: readonly string[],
     caller: string | null,
@@ -970,7 +975,7 @@ async function dispatch(
       : fail('memory is not available in this agent');
   if (request.as === 'gelatiere')
     return deps.gelatiere
-      ? deps.gelatiere(request.argv, who.id, context)
+      ? deps.gelatiere(request.argv, who.id, context, await taintsOf(deps, request, who, context))
       : fail('the gelatiere is not available in this agent');
   if (request.as === 'freezer')
     return deps.freezer

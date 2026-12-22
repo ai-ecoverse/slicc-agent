@@ -1,13 +1,18 @@
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Harness } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { type Agents, live } from '../agents.ts';
+import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
+import { taintTag } from '../guests/tags.ts';
+import type { TaggedExecOptions } from '../kernel/exec.ts';
 import { ROOT_USER } from '../layout.ts';
 import { installJobs, readTable, relickJobs, scheduleOf, sendCommand } from '../licks/crontab.ts';
 import type { Licks } from '../licks/licks.ts';
 import type { Roles } from '../roles/roles.ts';
 import type { Scoops } from '../scoops/service.ts';
 import { skillFromText } from '../skills/skills.ts';
+import type { Intercepted } from '../sprinkles/index.ts';
 import {
   CATALOG_BASE,
   CATALOG_DIR,
@@ -25,6 +30,7 @@ import {
 } from './catalog.ts';
 import {
   fold,
+  marksOf,
   open,
   readStore,
   STORE,
@@ -42,6 +48,7 @@ export const PROCEDURE = 'packages/vfs-root/gelatiere/GELATIERE.md';
 export const SCHEDULE = '0 3 * * *';
 
 export interface GelatiereAttach {
+  harness: Pick<Harness, 'commit'>;
   agents: Agents;
   licks: Licks;
   env: ExecutionEnv;
@@ -66,8 +73,13 @@ export interface Caller {
 }
 
 export interface GelatiereRuntime {
-  command(argv: readonly string[], caller: string | null, context: Context): Promise<Answer>;
-  intercept(action: string, data: unknown, context: Context): Promise<boolean>;
+  command(
+    argv: readonly string[],
+    caller: string | null,
+    context: Context,
+    taints?: readonly InheritedTaint[]
+  ): Promise<Answer>;
+  intercept(action: string, data: unknown, context: Context): Promise<Intercepted>;
   readonly seeded: Promise<Seeded>;
 }
 
@@ -97,7 +109,8 @@ function handleOf(agents: Agents): string | undefined {
 
 function row(item: Suggestion): string {
   const state = item.takenAt ? 'taken' : item.dismissedAt ? 'dismissed' : 'open';
-  return `${item.id}\t${item.kind}\t${state}\t${item.title}`;
+  const from = marksOf(item).length ? " (from a guest's run)" : '';
+  return `${item.id}\t${item.kind}\t${state}\t${item.title}${from}`;
 }
 
 type G = {
@@ -110,9 +123,13 @@ type G = {
   mark: (id: string, field: 'dismissedAt' | 'takenAt', context: Context) => Promise<boolean>;
   files: ExecutionEnv | null;
   caller: string | null;
+  taints: readonly InheritedTaint[];
   store: string;
   catalog: string;
 };
+
+const carried = (taints: readonly InheritedTaint[]) =>
+  taints.length ? { taints: distinctTaints(taints) } : {};
 
 async function callerOf(g: G, context: Context): Promise<Caller | undefined> {
   const { as, env, home } = g.options;
@@ -203,6 +220,7 @@ async function init(g: G, context: Context): Promise<Answer> {
         fromAgent: false,
         request: `gelatiere-init-${g.now()}`,
         limits: roles.limits,
+        ...carried(g.taints),
       },
       context
     );
@@ -228,6 +246,7 @@ async function run(g: G, context: Context): Promise<Answer> {
       text: 'run',
       body: `Run a pass now: read ${g.procedure} and follow it.`,
       target: `scoop:${handle}`,
+      ...carried(g.taints),
     },
     context
   );
@@ -246,7 +265,7 @@ async function suggest(g: G, path: string | undefined, context: Context): Promis
   } catch (error) {
     return fail(`${path} is not JSON (${(error as Error).message})`);
   }
-  const folded = fold(await g.load(context), parsed, g.now());
+  const folded = fold(await g.load(context), parsed, g.now(), g.taints);
   await writeStore(g.options.env, folded.store, context, g.store);
   const rejected = folded.rejected.map((reason) => `rejected ${reason}\n`).join('');
   return {
@@ -285,6 +304,7 @@ async function deliver(g: G, context: Context): Promise<Answer> {
         text: 'gelatiere-suggestions',
         body: JSON.stringify(body, null, 2),
         target: `cone:${cone}`,
+        ...carried([...g.taints, ...items.flatMap(marksOf)]),
       },
       context
     );
@@ -343,9 +363,15 @@ async function install(g: G, id: string, context: Context): Promise<Answer> {
   const existing = skill ? before.get(skill) : undefined;
   if (!all && existing) return fail(`${skill} is already installed in ${existing}`);
   const lines: string[] = [];
+  const taints = [...g.taints, ...marksOf(item as Suggestion)];
+  const how: TaggedExecOptions = {
+    cwd: home,
+    onOutput: (text) => void lines.push(text),
+    ...(taints.length ? { tag: await taintTag(g.options.harness, taints, context) } : {}),
+  };
   const ran = await env.exec(
     upskillScript(repo, skill, { ...(path ? { path } : {}), ...(all ? { all } : {}) }),
-    { cwd: home, onOutput: (text) => void lines.push(text) },
+    how,
     context
   );
   const output = lines.join('').trim().split('\n').slice(-8).join('\n');
@@ -485,7 +511,8 @@ async function catalog(g: G, argv: readonly string[], context: Context): Promise
 async function list(g: G, argv: readonly string[], context: Context): Promise<Answer> {
   const store = await g.load(context);
   const shown = argv.includes('--all') ? store : open(store);
-  if (argv.includes('--json')) return { code: 0, out: `${JSON.stringify(shown, null, 2)}\n` };
+  const listed = shown.map(({ taints, ...item }) => (taints ? { ...item, guest: true } : item));
+  if (argv.includes('--json')) return { code: 0, out: `${JSON.stringify(listed, null, 2)}\n` };
   return { code: 0, out: shown.length ? `${shown.map(row).join('\n')}\n` : 'no suggestions\n' };
 }
 
@@ -550,6 +577,7 @@ export function attachGelatiere(options: GelatiereAttach): GelatiereRuntime {
     pending: `${home}/.pi/agent/GELATIERE.new.md`,
     files: options.files === undefined ? env : options.files,
     caller: null,
+    taints: [],
     store: storeFile,
     catalog: options.shared ? `${options.shared}/.gelatiere/catalog` : CATALOG_DIR,
     load,
@@ -571,22 +599,23 @@ export function attachGelatiere(options: GelatiereAttach): GelatiereRuntime {
     });
   return {
     seeded,
-    async command(argv, caller, context) {
+    async command(argv, caller, context, taints = []) {
       const verb = argv[0] ?? 'help';
       const handler = VERBS[verb];
       await seeded;
-      if (handler) return handler({ ...g, caller }, argv, context);
+      if (handler) return handler({ ...g, caller, taints }, argv, context);
       return { code: verb === 'help' || verb === '--help' ? 0 : 2, out: USAGE };
     },
     async intercept(action, data, context) {
       const id = String((data as { id?: unknown } | null)?.id ?? '');
       if (action === 'gelatiere-dismiss') {
         await g.mark(id, 'dismissedAt', context);
-        return true;
+        return { handled: true, taints: [] };
       }
       if (action === 'gelatiere-install' || action === 'gelatiere-try')
         await g.mark(id, 'takenAt', context);
-      return false;
+      const item = (await load(context)).find((entry) => entry.id === id);
+      return { handled: false, taints: item ? marksOf(item) : [] };
     },
   };
 }
@@ -598,14 +627,19 @@ export function lateGelatiere() {
       id: string,
       payload: { action: string; data: unknown },
       context: Context
-    ): Promise<boolean> {
+    ): Promise<Intercepted> {
       return id === SPRINKLE && runtime !== undefined
         ? runtime.intercept(payload.action, payload.data, context)
-        : false;
+        : { handled: false, taints: [] };
     },
-    command(argv: readonly string[], caller: string | null, context: Context): Promise<Answer> {
+    command(
+      argv: readonly string[],
+      caller: string | null,
+      context: Context,
+      taints?: readonly InheritedTaint[]
+    ): Promise<Answer> {
       return runtime
-        ? runtime.command(argv, caller, context)
+        ? runtime.command(argv, caller, context, taints)
         : Promise.resolve({ code: 1, out: 'gelatiere: not ready yet\n' });
     },
     attach(options: GelatiereAttach): GelatiereRuntime {
