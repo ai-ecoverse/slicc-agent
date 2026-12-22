@@ -169,9 +169,8 @@ export function setupDreams(
         throw new Error(
           "A knowledge-base dream runs only as its own kernel user, which this SLICC can't give it."
         );
-      const { bundle, cone, copy } = found.input;
-      if (!target.reads) return kernel.route(bundle);
-      return copy ? kernel.readerRoute(bundle, cone) : kernel.coneRoute(cone);
+      const { bundle, cone } = found.input;
+      return target.reads ? kernel.readerRoute(bundle, cone) : kernel.route(bundle);
     };
 
   const inputOf = async (conversationId: ConversationId, context: Context) => {

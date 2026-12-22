@@ -129,19 +129,6 @@ const WALK = [
   'skip() { case "$1" in .git|.git/*) return 0 ;; *) return 1 ;; esac; }',
 ];
 
-export function readableScript(root: string): string {
-  return [
-    ...WALK,
-    `cd -- ${quote(root)}`,
-    '[ -r . ]',
-    'for path in **/*; do',
-    '  if skip "$path" || [ -L "$path" ]; then continue; fi',
-    '  [ -r "$path" ] || exit 1',
-    '  if [ -d "$path" ]; then [ -x "$path" ] || exit 1; fi',
-    'done',
-  ].join('\n');
-}
-
 export function treeScript(root: string, paths = '**/*'): string {
   return [
     ...WALK,
@@ -339,10 +326,6 @@ async function tree(
   for (const paths of only ? packed(only.map(quote), ' ') : [undefined])
     read.push(await rooted(shell, treeScript(root, paths), `${root} can't be read`, context));
   return treeOf(read.join(''));
-}
-
-export async function readable(shell: Shell, root: string, context: Context): Promise<boolean> {
-  return (await run(shell, readableScript(root), context)).code === 0;
 }
 
 export async function makeCopy(

@@ -43,6 +43,7 @@ const helpers = () => {
       ...steps.map((step) => ['step', JSON.stringify(step)]),
       ...extra,
     ]);
+    window.connected = [];
     window.owner = await startTracked({
       worker: () => {
         window.worker = new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' });
@@ -50,8 +51,10 @@ const helpers = () => {
       },
       kernel: users
         ? {
-            connect: (options) =>
-              kernel.connect(options?.user ? { user: options.user } : undefined),
+            connect: ({ user, agentId } = {}) => {
+              window.connected.push([user, agentId]);
+              return kernel.connect(user ? { user, tag: agentId } : undefined);
+            },
             users: kernel.users,
             groups: kernel.groups,
           }
@@ -81,6 +84,18 @@ const helpers = () => {
       },
       pattern
     );
+  };
+  window.dreamResults = async () => {
+    const rounds = [];
+    for (const { messages } of await window.requests()) {
+      if (!JSON.stringify(messages).includes('you were asked to dream')) continue;
+      const results = messages
+        .filter((message) => message.role === 'toolResult')
+        .map((message) => message.content.map((part) => part.text ?? '').join(''));
+      if (!results.length) rounds.push([]);
+      rounds[rounds.length - 1] = results;
+    }
+    return rounds;
   };
   window.licks = () =>
     window.agent
@@ -391,14 +406,14 @@ const folders = () => {
   };
 };
 
-test("dreams: a mounted folder of the computer the owner lists is dreamt over as a copy only the dream and its cone can read, whose changes are written back except over what changed meanwhile, and a folder that isn't open is refused", async (t) => {
+test("dreams: a mounted folder of the computer the owner lists is dreamt over as a copy only the dream can read, whose changes are written back except over what changed meanwhile, and a folder that isn't open is refused", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.init(folders);
   await page.goto('/');
   const steps = [
     { answer: 'Noted.' },
-    tool('bash', { command: 'cat old.md /home/cone/private.md' }),
+    tool('bash', { command: 'cat old.md' }),
     tool('bash', { command: FOLDER_DREAM }),
     { answer: 'Filed.' },
   ];
@@ -478,10 +493,10 @@ test("dreams: a mounted folder of the computer the owner lists is dreamt over as
     'other /bundle/old.md': 1,
     'other /bundle/who.txt': 1,
     'other /bundle/../base/old.md': 1,
-    'cone /bundle/old.md': 0,
+    'cone /bundle/old.md': 1,
     'cone /bundle/../base/old.md': 1,
   });
-  assert.match(seen.read, /old\\nprivate/);
+  assert.match(seen.read, /old\\n/);
   assert.match(
     seen.listed,
     /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\. Kept as changed in \/mnt\/kb\/wiki during the dream: both\.md, mixed, mixed\/m\.md\. The next dream files these turns again\.$/m
@@ -637,6 +652,7 @@ test("dreams: a dream for a bundle in the cone's home still files into it, and t
         'cone'
       );
       await window.kernel.users.add({ name: given.user, groups: ['cone'] });
+      await window.kernel.groups.addMember(given.user, 'cone');
       const earlier = await status(
         'echo x > /mnt/kb/earlier.md && rm /mnt/kb/earlier.md',
         given.user
@@ -665,8 +681,9 @@ test("dreams: a dream for a bundle in the cone's home still files into it, and t
         'cone'
       );
       const left = await out('ls /var/lib/slicc/agent/dreams');
+      const members = await out('id -Gn cone');
       await window.owner.release();
-      return { earlier, groups, writes, listed, mounted, filed, left };
+      return { earlier, groups, writes, listed, mounted, filed, left, members };
     },
     { steps, prepare: folderSettings(['sleep', 'tee'], '/home/cone/kb'), umask: '002', user }
   );
@@ -680,6 +697,7 @@ test("dreams: a dream for a bundle in the cone's home still files into it, and t
     'old.md seen.md status.txt topic topic/new.md\nold\nold\nmore\nnew\nx\ncone cone\ncone cone\n'
   );
   assert.equal(seen.left, '');
+  assert.doesNotMatch(seen.members, /dream-/);
 });
 
 test("dreams: a dream for a bundle in the cone's home changes no owner, group or mode of what was there, and no group's members, also when the worker restarts in the middle", async (t) => {
@@ -951,9 +969,11 @@ const ATTEMPTS = [
   'id -un > who.txt; cat /home/cone/private.md > copy.md',
   'find . -name x',
   'cat < /dev/tcp/example.com/80',
+  'rg --hostname-bin ./x teal',
+  'rg --hostname-bin=./x teal',
 ];
 
-test('dreams: a knowledge-base dream runs only the allowed commands, reads as the cone and writes as its own user, and dream.allow changes the list', async (t) => {
+test('dreams: a knowledge-base dream runs only the allowed commands, all as its own user, and dream.allow changes the list', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -1013,20 +1033,24 @@ test('dreams: a knowledge-base dream runs only the allowed commands, reads as th
     },
     { steps, prepare }
   );
-  const [curl, pipe, redirect, read, write, find, socket, coneRead, ownRead, edit] = seen.results;
+  const [curl, pipe, redirect, read, write, find, socket, host, hosted, coneRead, ownRead, edit] =
+    seen.results;
   assert.match(curl, /Refused: curl isn't allowed in a dream\./);
   assert.match(pipe, /Refused: sh never runs in a dream\./);
   assert.match(
     redirect,
     /Refused: a redirect writes only inside \/var\/lib\/slicc\/agent\/dreams\/[0-9a-f]{10}\/bundle in a dream, not \/tmp\/leak\.md\./
   );
-  assert.match(read, /private teal/);
+  assert.match(read, /Permission denied/);
+  assert.doesNotMatch(read, /private teal/);
   assert.match(write, /Permission denied/);
   assert.match(find, /Refused: find isn't allowed in a dream\./);
   assert.match(
     socket,
     /Refused: a redirect to \/dev\/tcp\/example\.com\/80 is refused in a dream\./
   );
+  assert.match(host, /Refused: rg --hostname-bin is refused in a dream\./);
+  assert.match(hosted, /Refused: rg --hostname-bin=\.\/x is refused in a dream\./);
   assert.match(coneRead, /private teal/);
   assert.match(ownRead, /\(no turns\)/);
   assert.match(edit, /Tool edit is not available/);
@@ -1034,6 +1058,116 @@ test('dreams: a knowledge-base dream runs only the allowed commands, reads as th
   assert.equal(seen.files.copy, '');
   assert.equal(seen.files.owners, 'cone\ncone\n');
   assert.notEqual(seen.leak, 0);
+});
+
+const bundles = (...roots) =>
+  [
+    'mkdir -p /etc/slicc/agent /srv/kb',
+    `printf '%s' '${JSON.stringify({
+      ...QUIET,
+      dream: { idleMinutes: 0, memory: false, bundles: roots },
+    })}' > /etc/slicc/agent/settings.json`,
+  ].join(' && ');
+
+test("dreams: with a copy of the bundle or without, a dream's bash runs as its own user even when it only reads, and what the cone alone can read comes from the read tool, over a connection that starts no process", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const round = [
+    tool('bash', { command: 'stat -c %U /proc/self/status' }),
+    tool('bash', { command: 'cat /home/cone/private.md' }),
+    tool('read', { path: '/home/cone/private.md' }),
+    { answer: 'Filed.' },
+  ];
+  const roots = ['/home/cone/kb', '/srv/kb'];
+  const keys = roots.map(keyOf);
+  const seen = await staged(
+    page,
+    'the own user',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      await window.sh('mkdir ~/kb && echo private teal > ~/private.md', 'cone');
+      const { attachKernel } = await import(
+        '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
+      );
+      const root = await attachKernel(await window.kernel.connect());
+      const ran = {};
+      for (const key of given.keys)
+        for (const tag of [`dream:${key}`, `dream:${key}:reads`]) {
+          ran[tag] = 0;
+          await root.trace(tag, ({ events }) => {
+            ran[tag] += events.length;
+          });
+        }
+      await window.sh('memory dream', 'cone');
+      for (const path of given.roots) await window.dreamt(`^done\tcone\tkb ${path}\t`);
+      const rounds = await window.dreamResults();
+      const connected = window.connected.filter(([, agentId]) => agentId?.startsWith('dream:'));
+      await window.owner.release();
+      return { rounds, ran, connected: [...new Set(connected.map((one) => one.join(' ')))] };
+    },
+    { steps: [...round, ...round], prepare: bundles(...roots), roots, keys }
+  );
+  assert.equal(seen.rounds.length, 2);
+  for (const [at, key] of keys.entries()) {
+    const [who, cat, read] = seen.rounds[at];
+    assert.match(who, new RegExp(`^dream-${key}\\s*$`));
+    assert.match(cat, /Permission denied/);
+    assert.match(read, /^private teal\s*$/);
+    assert.ok(seen.ran[`dream:${key}`] > 0);
+    assert.equal(seen.ran[`dream:${key}:reads`], 0);
+  }
+  assert.deepEqual(
+    seen.connected.sort(),
+    keys.flatMap((key) => [`cone dream:${key}:reads`, `dream-${key} dream:${key}`]).sort()
+  );
+});
+
+test("dreams: outside the bundle, a dream's read tool follows a link to a regular file and refuses what leads into /proc or /dev and a pipe, without hanging", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const names = ['note', 'environ', 'zero', 'shm', 'pipe', 'topipe', 'gone'];
+  const steps = [
+    ...names.map((name) => tool('read', { path: `/home/cone/${name}` })),
+    tool('read', { path: '/proc/self/environ' }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the special files',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      const made = await window.sh(
+        'mkdir ~/kb && cd ~ && echo private teal > private.md && ln -s private.md note && ln -s /proc/self/environ environ && ln -s /dev/zero zero && echo shared > /dev/shm/x.md && ln -s /dev/shm/x.md shm && mkfifo pipe && ln -s pipe topipe',
+        'cone'
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+      const [results] = await window.dreamResults();
+      await window.owner.release();
+      return { made: made.status, results };
+    },
+    { steps, prepare: bundles('/home/cone/kb') }
+  );
+  assert.equal(seen.made, 0);
+  const [note, environ, zero, shm, pipe, topipe, gone, direct] = seen.results;
+  const only = /A dream reads only regular files, and nothing in \/proc, \/dev or \/sys\./;
+  assert.match(note, /^private teal\s*$/);
+  for (const refused of [environ, zero, shm, direct]) assert.match(refused, only);
+  assert.match(shm, /it leads into \/dev/);
+  for (const refused of [pipe, topipe]) assert.match(refused, /Not a regular file/);
+  assert.match(gone, /ENOENT: \/home\/cone\/gone/);
 });
 
 const script = (code) => tool('codemode', { code });
@@ -1097,17 +1231,7 @@ test('dreams: dream.allow.tools lets a dream call codemode and MCP tools by name
         );
         await window.dreamt(`^done\tcone\tkb /home/cone/kb\t\\S+\t${note}\\.$`);
       }
-      const asked = await window.requests();
-      const rounds = [];
-      for (const request of asked.filter((one) =>
-        JSON.stringify(one).includes('you were asked to dream')
-      )) {
-        const results = request.messages
-          .filter((message) => message.role === 'toolResult')
-          .map((message) => message.content.map((part) => part.text ?? '').join(''));
-        if (!results.length) rounds.push([]);
-        rounds[rounds.length - 1] = results;
-      }
+      const rounds = await window.dreamResults();
       const outside = (await window.sh('ls /home/cone/out.md')).status;
       await window.owner.release();
       return { rounds, outside };

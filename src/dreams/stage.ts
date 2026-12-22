@@ -1,7 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ConversationId } from '@earendil-works/pi-durable';
-import { quote } from '../kernel/env.ts';
 import type { Line } from '../memory/extract.ts';
 import { MemoryOriginDoc } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
@@ -14,7 +13,6 @@ import {
   type Mount,
   makeCopy,
   mounted,
-  readable,
   writeBack,
 } from './copy.ts';
 import {
@@ -111,14 +109,10 @@ export async function stageBundle(
   const env = await kernel.user(bundle, reached.groups);
   let copy: Copy | undefined;
   if (outside || reached.groups.length) {
-    const cone = await kernel.coneEnv(job.cone);
-    const own = !outside && reached.owner === job.cone;
-    const theirs = own || (cone ? await readable(cone, reached.root, context) : false);
-    await kernel.letIn(bundle, theirs ? [job.cone] : []);
     const at = { live: reached.root, source: outside?.source ?? '' };
     const from = outside ? at : { ...at, owner: reached.owner };
     copy = await makeCopy(kernel.root, bundle, from, context).catch(async (error: Error) => {
-      await discard(kernel, bundle, copyOf(bundle, from));
+      await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
       throw error;
     });
   } else {
@@ -129,9 +123,9 @@ export async function stageBundle(
       };
   }
   try {
-    return await stageSources(kernel, staging, { bundle, env, shell, reached, copy }, context);
+    return await stageSources(staging, { bundle, env, reached, copy }, context);
   } catch (error) {
-    if (copy) await discard(kernel, bundle, copy);
+    if (copy) await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
     throw error;
   }
 }
@@ -139,15 +133,13 @@ export async function stageBundle(
 type Target = {
   bundle: Bundle;
   env: Awaited<ReturnType<DreamKernel['user']>>;
-  shell: Shell;
   reached: { root: string; owner: string };
   copy: Copy | undefined;
 };
 
 async function stageSources(
-  kernel: DreamKernel,
   staging: Staging,
-  { bundle, env, shell, reached, copy }: Target,
+  { bundle, env, reached, copy }: Target,
   context: Context
 ): Promise<Staged> {
   const { job } = staging;
@@ -165,30 +157,10 @@ async function stageSources(
   await written(
     env.writeFile(`${config}/config.json`, `${JSON.stringify({ root: real })}\n`, context)
   );
-  const reads = await coneReads(
-    kernel,
-    job,
-    copy ? await kernel.reader(bundle, job.cone) : job.chosen === 'owner' ? undefined : shell,
-    real,
-    context
-  );
   return {
-    input: { ...job, from: staging.from, bundle, real, reads, ...(copy ? { copy } : {}) },
+    input: { ...job, from: staging.from, bundle, real, ...(copy ? { copy } : {}) },
     owner: reached.owner,
   };
-}
-
-async function coneReads(
-  kernel: DreamKernel,
-  job: Job,
-  shell: Shell | undefined,
-  root: string,
-  context: Context
-): Promise<boolean> {
-  const cone = shell ?? (await kernel.coneEnv(job.cone));
-  if (!cone) return false;
-  const tested = await run(cone, `test -r ${quote(root)} && test -x ${quote(root)}`, context);
-  return tested.code === 0;
 }
 
 export async function restoreBundle(
@@ -201,12 +173,7 @@ export async function restoreBundle(
   await run(kernel.root, restoreScript(input.bundle, input.real, to), BACKGROUND_CONTEXT).catch(
     () => undefined
   );
-  await kernel.drop(input.bundle).catch(() => undefined);
-}
-
-async function discard(kernel: DreamKernel, bundle: Bundle, copy: Copy): Promise<void> {
-  await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
-  await kernel.letIn(bundle, []).catch(() => undefined);
+  await kernel.drop(input.bundle, input.cone).catch(() => undefined);
 }
 
 export async function landCopy(
@@ -218,7 +185,7 @@ export async function landCopy(
   if (!copy) return { outcome, kept: false };
   if (!kernel) return { outcome: unwritten(copy, outcome), kept: true };
   const landed = await writtenBack(kernel, copy, outcome);
-  if (input.bundle) await discard(kernel, input.bundle, copy);
+  await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
   return landed;
 }
 
