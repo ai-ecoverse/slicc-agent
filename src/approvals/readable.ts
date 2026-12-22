@@ -1,3 +1,4 @@
+import { byteLength } from '../memory/format.ts';
 import { argumentsOf, callText, canonical } from './arguments.ts';
 import type { Approval, ApprovalDraft, CaptureDetail, GuestToolDetail } from './record.ts';
 
@@ -6,7 +7,12 @@ export const TOO_LONG = 'the request is too long for the judge to read whole';
 export const TOO_LONG_COMMAND = 'the command is too long for the judge to read whole';
 export const UNREADABLE = "the call's arguments can't be read for the judge";
 export const NOT_SHOWN = "the request couldn't be shown to the judge whole";
-export const RENDERING = 1;
+export const OWNER_CUT = "the owner's words are too long for the judge to read whole";
+export const PAST_WINDOW =
+  "the request and the owner's words are too long for the judge's model to read whole";
+export const RENDERING = 2;
+export const PROSE_BYTES_PER_TOKEN = 3;
+export const SPARE_TOKENS = 128;
 
 type Readable = Approval | ApprovalDraft;
 
@@ -53,6 +59,17 @@ export function unreadOf(item: Readable): string | undefined {
   if (untrustedOf(item).length <= UNTRUSTED_LIMIT) return undefined;
   return item.kind === 'sudo' ? TOO_LONG_COMMAND : TOO_LONG;
 }
+
+export function fitsWindow(
+  model: { contextWindow: number },
+  { told, asked, reply = 0 }: { told: number; asked: number; reply?: number }
+): boolean {
+  const most = told + Math.ceil(asked / PROSE_BYTES_PER_TOKEN) + reply + SPARE_TOKENS;
+  return most <= model.contextWindow;
+}
+
+export const bytesOf = (value: unknown): number =>
+  byteLength(typeof value === 'string' ? value : JSON.stringify(value));
 
 export const readWhole = (item: Readable): boolean => unreadOf(item) === undefined;
 

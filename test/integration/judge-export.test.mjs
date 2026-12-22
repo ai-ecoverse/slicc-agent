@@ -15,7 +15,12 @@ const answers = {
 test('the exported judge gives no verdict on an answer no slicc transport checked, and has no option to take it anyway', async () => {
   const asked = [];
   const models = {
-    getModelOfType: () => ({ id: 'j', provider: 'judge', type: 'classifier' }),
+    getModelOfType: () => ({
+      id: 'j',
+      provider: 'judge',
+      type: 'classifier',
+      contextWindow: 65_536,
+    }),
     getModel: () => undefined,
     completeSimple: async () => {
       throw new Error('no chat model');

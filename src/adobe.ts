@@ -86,12 +86,12 @@ export const CLASSIFIER_API = 'cloudflare-workers-ai-system-one';
 const WORKERS_AI = '@cf/cloudflare/';
 
 const CLEF = [
-  { id: 'clef', name: 'Clef', input: 0.24 },
-  { id: 'clef-flash', name: 'Clef Flash', input: 0.09 },
+  { id: 'clef', name: 'Clef', input: 0.24, contextWindow: 65_536 },
+  { id: 'clef-flash', name: 'Clef Flash', input: 0.09, contextWindow: 24_576 },
 ];
 
 export function adobeClassifiers(endpoint: string): ClassifierModel<typeof CLASSIFIER_API>[] {
-  return CLEF.map(({ id, name, input }) => ({
+  return CLEF.map(({ id, name, input, contextWindow }) => ({
     type: 'classifier',
     id,
     name,
@@ -100,7 +100,7 @@ export function adobeClassifiers(endpoint: string): ClassifierModel<typeof CLASS
     baseUrl: `${endpoint}/v1/ai`,
     input: ['text'],
     cost: { ...free, input },
-    contextWindow: 65536,
+    contextWindow,
   }));
 }
 

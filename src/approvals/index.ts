@@ -56,7 +56,7 @@ export * from './record.ts';
 export type ApprovalDecided =
   { done: true; state: ApprovalState; error: null } | { done: false; state: null; error: string };
 
-export type Decider = DecidedBy | { by: DecidedBy; device?: string };
+export type Decider = DecidedBy | { by: DecidedBy; device?: string; unheard?: string };
 
 const deciderOf = (decider: Decider) => (typeof decider === 'string' ? { by: decider } : decider);
 
@@ -291,17 +291,23 @@ type Deciding = {
   token: object;
   by: DecidedBy;
   device: string | undefined;
+  unheard: string | undefined;
   ruling: (item: Approval) => Ruling;
   halts: Halts;
   now: () => number;
 };
 
 const decidedIn =
-  (id: string, { token, by, device, ruling: rule, halts, now }: Deciding) =>
+  (id: string, { token, by, device, unheard, ruling: rule, halts, now }: Deciding) =>
   (doc: ApprovalsState): ApprovalDecided => {
     halts.drop(token);
     const item = doc.items.find((entry) => entry.id === id);
     const ruling: Ruling = item ? rule(item) : { error: `There is no approval ${id}.` };
+    if (item && unheard && ruling.settle?.state === 'approved') {
+      item.tier = 'user';
+      item.verdictError = unheard;
+      return { done: true, state: item.state, error: null };
+    }
     if (item && ruling.settle) {
       if (ruling.answer) item.answer = ruling.answer;
       if (device && ruling.settle.by === by) item.device = device;
@@ -638,10 +644,10 @@ export async function attachApprovals(
       return made;
     },
     async decide(id, answer, reason, decider, using) {
-      const { by, device } = deciderOf(decider);
+      const { by, device, unheard } = deciderOf(decider);
       const token = {};
       const ruling = (item: Approval) => halts.able(ruled(item, answer, reason, by, now()));
-      const deciding = { token, by, device, ruling, halts, now };
+      const deciding = { token, by, device, unheard, ruling, halts, now };
       const decided = await serial(decidedIn(id, deciding), using).catch((error: unknown) => {
         halts.drop(token);
         throw error;

@@ -493,6 +493,198 @@ test('a guest message or tool call too long for a scoop to read whole is denied 
   assert.equal(seen.reviews, 0);
 });
 
+const spoken = (message) =>
+  [message?.content ?? []]
+    .flat()
+    .map((block) => (typeof block === 'string' ? block : (block.text ?? '')))
+    .join('');
+
+const policies = async (page) =>
+  page.evaluate(() => {
+    const dir = async () => {
+      let handle = await navigator.storage.getDirectory();
+      for (const part of ['etc', 'slicc']) handle = await handle.getDirectoryHandle(part);
+      return handle;
+    };
+    globalThis.policy = {
+      async write(text) {
+        const file = await (await dir()).getFileHandle('APPROVALS.md');
+        const writable = await file.createWritable();
+        await writable.write(text);
+        await writable.close();
+      },
+      remove: async () => (await dir()).removeEntry('APPROVALS.md'),
+    };
+    globalThis.held = (count) =>
+      globalThis.r.until(() => {
+        const items = globalThis.r.local.approvals.value ?? [];
+        const item = items.length === count && items.at(-1);
+        return item?.state === 'pending' && item.tier === 'user' && item;
+      }, `approval ${count} to reach the owner`);
+  });
+
+test('a scoop reads a limit far into the owner’s policy, and its approval is taken as before', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { steps: [decide('approve', 'A greeting.'), answer('Hello, Anna.')] });
+  await policies(page);
+  const seen = await staged(
+    page,
+    'a long policy for a scoop',
+    async (text) => {
+      const { until, open, scoop, mint, join, send, said, settled, requests } = globalThis.r;
+      await open();
+      await scoop();
+      await globalThis.policy.write(text);
+      const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      await send(guest, 'Hi there.');
+      await until(() => said().includes('Hello, Anna.'), 'the approved message');
+      const out = { items: await settled(1), requests: await requests() };
+      await guest.close();
+      return out;
+    },
+    `${'Notes. '.repeat(1000)}Nobody posts to the public channel.`
+  );
+  const [review] = seen.requests.map((request) => spoken(request.messages.at(-1)));
+  assert.match(review, /^You are the scoop "helper"\./);
+  assert.match(review, /Nobody posts to the public channel\."/);
+  assert.deepEqual(
+    seen.items.map(({ tier, state, decidedBy }) => [tier, state, decidedBy]),
+    [['scoop:helper', 'approved', 'scoop:helper']]
+  );
+});
+
+for (const [what, policy, error] of [
+  [
+    'are too long to show it whole',
+    'Notes. '.repeat(3000),
+    "the owner's words are too long for the scoop helper to read whole",
+  ],
+  ['can’t be read', null, "the owner's approvals policy can't be read"],
+])
+  test(`a scoop’s approval goes to the owner to decide when the owner’s words ${what}, while its denial stands`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(page, {
+      steps: [
+        decide('approve', 'A greeting.'),
+        answer('Hello, Anna.'),
+        bash('touch /tmp/scoop-owner'),
+        decide('approve', 'Looks fine.'),
+        answer('Asked.'),
+        bash('touch /tmp/scoop-denied'),
+        decide('deny', 'Not wanted.'),
+        answer('Denied.'),
+      ],
+    });
+    await policies(page);
+    const seen = await staged(
+      page,
+      'a scoop that can’t be shown the owner’s words',
+      async (policy) => {
+        const { until, open, scoop, mint, join, send, said, results, settled, proposals } =
+          globalThis.r;
+        await open();
+        await scoop();
+        await (policy ? globalThis.policy.write(policy) : globalThis.policy.remove());
+        const control = globalThis.r.local.control;
+        const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+        await send(guest, 'Hi there.');
+        const message = await globalThis.held(1);
+        const waiting = proposals(guest).at(-1).state;
+        await control.decide(message.id, 'once', null, BACKGROUND_CONTEXT);
+        await until(() => said().includes('Hello, Anna.'), 'the message the owner allowed');
+        await guest.close();
+        const runner = await join(await mint({ messages: 'off', tools: 'scoop:helper' }));
+        await send(runner, 'Make a file.');
+        const call = await globalThis.held(2);
+        await control.decide(call.id, 'deny', null, BACKGROUND_CONTEXT);
+        await until(() => said().includes('Asked.'), 'the run the owner declined');
+        await send(runner, 'Make another.');
+        await until(() => said().includes('Denied.'), 'the run the scoop declined');
+        const out = {
+          waiting,
+          errors: [message, call].map((item) => item.verdictError),
+          items: await settled(3),
+          results: results(),
+        };
+        await runner.close();
+        return out;
+      },
+      policy
+    );
+    assert.equal(seen.waiting, 'pending');
+    assert.deepEqual(seen.errors, [error, error]);
+    assert.deepEqual(
+      seen.items.map(({ kind, tier, state, decidedBy }) => [kind, tier, state, decidedBy]),
+      [
+        ['guest-message', 'user', 'approved', 'owner'],
+        ['guest-tool', 'user', 'rejected', 'owner'],
+        ['guest-tool', 'scoop:helper', 'rejected', 'scoop:helper'],
+      ]
+    );
+    assert.deepEqual(seen.results, [
+      refused('The owner declined this tool call in a run a guest started.'),
+      refused('The scoop helper declined this tool call in a run a guest started: Not wanted.'),
+    ]);
+  });
+
+test('a review that doesn’t fit the context window of the scoop’s model is never sent, and the owner decides', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    models: ['faux-1'],
+    extra: [
+      ['window', 'faux-small:9000'],
+      ['faux-payload', ''],
+    ],
+    steps: [answer('Hello, Anna.')],
+  });
+  await policies(page);
+  const seen = await staged(
+    page,
+    'a review past the scoop’s window',
+    async (policy) => {
+      const { until, open, scoop, mint, join, send, said, settled, requests } = globalThis.r;
+      await open();
+      const helper = await scoop();
+      await globalThis.r.local.control.configure(
+        {
+          agentId: helper.id,
+          model: { provider: 'faux', modelId: 'faux-small' },
+          thinkingLevel: null,
+        },
+        BACKGROUND_CONTEXT
+      );
+      await globalThis.policy.write(policy);
+      const guest = await join(await mint({ messages: 'scoop:helper', tools: 'scoop:helper' }));
+      await send(guest, 'Hi there.');
+      const item = await globalThis.held(1);
+      await globalThis.r.local.control.decide(item.id, 'once', null, BACKGROUND_CONTEXT);
+      await until(() => said().includes('Hello, Anna.'), 'the message the owner allowed');
+      const out = {
+        error: item.verdictError,
+        items: await settled(1),
+        requests: await requests(),
+      };
+      await guest.close();
+      return out;
+    },
+    'Notes. '.repeat(1200)
+  );
+  assert.equal(
+    seen.error,
+    "the request and the owner's words are too long for the scoop helper's model to read whole"
+  );
+  assert.deepEqual(
+    seen.items.map(({ tier, state, decidedBy }) => [tier, state, decidedBy]),
+    [['user', 'approved', 'owner']]
+  );
+  assert.equal(
+    seen.requests.filter((request) =>
+      spoken(request.messages.at(-1)).startsWith('You are the scoop')
+    ).length,
+    0
+  );
+});
+
 test('a scoop review whose prompt the vault would change past a whole sealed value, here the owner’s policy holding an encoded one, is denied as unreadable without asking the scoop', async (t) => {
   const page = await chrome.page(t);
   const value = 'Zx9kLmQwR4tPv8Yb';

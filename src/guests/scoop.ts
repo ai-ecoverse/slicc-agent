@@ -21,13 +21,14 @@ import { lit, obj, str, union } from '@earendil-works/pi-schema';
 import { type AgentsState, live, type ScoopRecord } from '../agents.ts';
 import type { Approval, Approvals, ApprovalsState } from '../approvals/index.ts';
 import {
+  JUDGE_TOKENS,
   judgeState,
   type OwnerIntent,
   RENDERING,
   unreadOf,
   wholeInput,
 } from '../approvals/judge.ts';
-import { longReason } from '../approvals/readable.ts';
+import { bytesOf, fitsWindow, longReason } from '../approvals/readable.ts';
 import { ApprovalsDoc, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
 import { type ScrubOptions, scrubExact, scrubValuesExact } from '../secrets/scrub.ts';
@@ -41,6 +42,13 @@ export const SCOOP_REVIEW_TASK = 'slicc.scoop-approval';
 export const SCOOP_REQUEST = 'scoop-approval:';
 const UNSHOWN = "The review request couldn't be shown to the scoop whole, so it wasn't sent.";
 
+const UNREAD_POLICY = "the owner's approvals policy can't be read";
+
+const cutFor = (name: string) =>
+  `the owner's words are too long for the scoop ${name} to read whole`;
+const pastWindow = (name: string) =>
+  `the request and the owner's words are too long for the scoop ${name}'s model to read whole`;
+
 const sessionOf = async (api: Pick<HookApi, 'snapshot' | 'conversationId'>, context: Context) =>
   (await api.snapshot(ProviderDoc, api.conversationId, context))?.sessionId;
 
@@ -50,6 +58,7 @@ export type ScoopReview = {
   name: string;
   rendering?: number;
   nonces?: string[];
+  unheard?: string;
 };
 
 function evidenceOf(value: unknown, tags: readonly string[], found: string[]): string[] {
@@ -61,12 +70,19 @@ function evidenceOf(value: unknown, tags: readonly string[], found: string[]): s
   return found;
 }
 
+const tagsOf = (nonces: readonly string[]) => nonces.map((nonce) => `<untrusted-${nonce}>`);
+
+export function reviewSizes(payload: unknown, nonces: readonly string[]) {
+  const told = bytesOf(evidenceOf(payload, tagsOf(nonces), []));
+  return { told, asked: bytesOf(payload) - told, reply: JUDGE_TOKENS };
+}
+
 export async function reviewPayload(
   payload: unknown,
   nonces: readonly string[],
   options: ScrubOptions
 ): Promise<unknown | null> {
-  const tags = nonces.map((nonce) => `<untrusted-${nonce}>`);
+  const tags = tagsOf(nonces);
   const latest = tags.at(-1);
   const evidence = evidenceOf(payload, tags, []);
   if (!latest || !evidence.some((text) => text.includes(latest))) return null;
@@ -197,24 +213,23 @@ const unreadReason = (item: Approval): string | undefined => {
 const refusalOf = (item: Approval, input: Input): string | undefined =>
   input.rendering === RENDERING ? unreadReason(item) : REASONS.scoopStale;
 
-const itemIn = (doc: Readonly<ApprovalsState> | null | undefined, id: string) =>
-  doc?.items.find((item) => item.id === id);
+const heldIn = (doc: Readonly<ApprovalsState> | null | undefined, id: string) =>
+  doc?.items.find((item) => item.id === id && item.state === 'pending' && scoopTier(item.tier));
 
-async function pending(runtime: Runtime, id: string, context: Context) {
-  const item = itemIn(await runtime.snapshot(ApprovalsDoc, context), id);
-  return item?.state === 'pending' ? item : undefined;
+async function pending(runtime: Pick<Runtime, 'snapshot'>, id: string, context: Context) {
+  return heldIn(await runtime.snapshot(ApprovalsDoc, context), id);
 }
 
 async function ended(runtime: Runtime, id: string, context: Context): Promise<void> {
   const watch = await runtime.watchDoc(ApprovalsDoc, context);
   try {
-    if (itemIn(watch?.value, id)?.state !== 'pending') return;
+    if (!heldIn(watch?.value, id)) return;
     await new Promise<void>((resolve, reject) => {
       context.abortSignal?.addEventListener('abort', () => reject(context.abortSignal?.reason), {
         once: true,
       });
       watch?.start(async (call) => {
-        if (call.kind === 'value' && itemIn(call.value, id)?.state !== 'pending') resolve();
+        if (call.kind === 'value' && !heldIn(call.value, id)) resolve();
       });
     });
   } finally {
@@ -253,7 +268,12 @@ async function promptOf(item: Approval, input: Input, runtime: Runtime, host: Sc
   const intent = (await host.intent?.(item, BACKGROUND_CONTEXT).catch(() => null)) ?? null;
   const nonce = (host.nonce ?? (() => crypto.randomUUID().replaceAll('-', '')))();
   const shownSeat = seat ? { id: seat.id, label: seat.label, gates: { ...seat.gates } } : null;
-  return { content: await reviewPrompt(item, input.name, shownSeat, intent, nonce), nonce };
+  const missing = host.intent && !intent ? UNREAD_POLICY : undefined;
+  return {
+    content: await reviewPrompt(item, input.name, shownSeat, intent, nonce),
+    nonce,
+    unheard: intent?.cut ? cutFor(input.name) : missing,
+  };
 }
 
 async function wait(
@@ -285,6 +305,7 @@ async function wait(
     await runtime.commit(async (tx) => {
       const review = await tx.doc(ScoopReviewDoc, child as ConversationId);
       review.nonces = [...(review.nonces ?? []), prompted.nonce];
+      if (prompted.unheard) review.unheard = prompted.unheard;
       return undefined;
     }, context);
   const handle = content && (await runtime.conversation(child as ConversationId, context));
@@ -334,12 +355,13 @@ async function answer(
     };
   }
   const record = host.agents.state().scoops[review.scoop];
+  const by = review.scoop as `scoop:${string}`;
   if (record && live(record))
     return host.approvals.decide(
       review.approval,
       args.decision === 'approve' ? 'once' : 'deny',
       args.reason,
-      review.scoop as `scoop:${string}`,
+      review.unheard ? { by, unheard: review.unheard } : by,
       BACKGROUND_CONTEXT
     );
   await host.approvals.decide(
@@ -351,6 +373,9 @@ async function answer(
   );
   return { done: false, error: 'This scoop is stopped, so it can no longer answer.' };
 }
+
+const OWNER_DECIDES =
+  "Your approval went to the owner to decide, because not all of the owner's words could be shown to you.";
 
 function decideTool(lookup: () => Promise<ScoopReviewHost>) {
   return defineTool({
@@ -369,7 +394,8 @@ function decideTool(lookup: () => Promise<ScoopReviewHost>) {
       const decided = host
         ? await answer(host, review as ScoopReview, args)
         : { done: false, error: 'There is no approval to answer in this conversation.' };
-      const said = args.decision === 'approve' ? 'Approved.' : 'Denied.';
+      const approved = review?.unheard ? OWNER_DECIDES : 'Approved.';
+      const said = args.decision === 'approve' ? approved : 'Denied.';
       return {
         output: [{ type: 'text', text: decided.done ? said : (decided.error as string) }],
         ...(decided.done ? {} : { isError: true }),
@@ -401,13 +427,14 @@ export function scoopReviews(): ScoopReviews {
     },
     async abort(task, runtime, context) {
       const host = await lookup();
-      await host.approvals.decide(
-        task.input.approval,
-        'deny',
-        REASONS.scoopStopped,
-        'host',
-        BACKGROUND_CONTEXT
-      );
+      if (await pending(runtime, task.input.approval, context))
+        await host.approvals.decide(
+          task.input.approval,
+          'deny',
+          REASONS.scoopStopped,
+          'host',
+          BACKGROUND_CONTEXT
+        );
       await unroute(runtime, task.input.approval, context, {
         status: 'terminal',
         outcome: { status: 'aborted' },
@@ -416,6 +443,14 @@ export function scoopReviews(): ScoopReviews {
   });
   const deny = (host: ScoopReviewHost, id: string, reason: string) =>
     host.approvals.decide(id, 'deny', reason, 'host', BACKGROUND_CONTEXT).then(() => undefined);
+  const denyHeld = async (api: Pick<Runtime, 'snapshot'>, id: string) => {
+    if (await pending(api, id, BACKGROUND_CONTEXT))
+      await deny(await lookup(), id, REASONS.unreadable);
+  };
+  const askOwner = async ({ approval, scoop, name }: ScoopReview) => {
+    const by = { by: scoop as `scoop:${string}`, unheard: pastWindow(name) };
+    await (await lookup()).approvals.decide(approval, 'once', null, by, BACKGROUND_CONTEXT);
+  };
   return {
     extension: defineExtension({
       name: SCOOP_APPROVALS,
@@ -427,33 +462,25 @@ export function scoopReviews(): ScoopReviews {
             const review = await api.snapshot(ScoopReviewDoc, api.conversationId, context);
             if (!review?.approval) return undefined;
             const session = await sessionOf(api, context);
-            if (session)
-              strictSession(session, async () =>
-                deny(await lookup(), review.approval, REASONS.unreadable)
-              );
+            if (session) strictSession(session, () => denyHeld(api, review.approval));
             return undefined;
           },
           async beforeProviderRequest(request, api, context) {
             const review = await api.snapshot(ScoopReviewDoc, api.conversationId, context);
             if (!review?.approval) return undefined;
             const session = await sessionOf(api, context);
-            const signal = context.abortSignal;
+            const options = { signal: context.abortSignal as AbortSignal };
+            const nonces = review.nonces ?? [];
             const payload =
               session && strictLive(session)
-                ? await reviewPayload(
-                    request.payload,
-                    review.nonces ?? [],
-                    signal ? { signal } : {}
-                  )
+                ? await reviewPayload(request.payload, nonces, options)
                 : null;
-            if (payload === null) {
-              if (session) strictRefuse(session);
-              await deny(await lookup(), review.approval, REASONS.unreadable).catch(
-                () => undefined
-              );
-              throw new Error(UNSHOWN);
-            }
-            return { payload };
+            if (payload !== null && fitsWindow(request.model, reviewSizes(payload, nonces)))
+              return { payload };
+            if (session) strictRefuse(session);
+            const ended = payload === null ? denyHeld(api, review.approval) : askOwner(review);
+            await ended.catch(() => undefined);
+            throw new Error(UNSHOWN);
           },
         }),
       ],
