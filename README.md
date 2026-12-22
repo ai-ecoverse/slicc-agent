@@ -240,7 +240,9 @@ Owner devices set it with `approvalPolicySet`: `sudo.approver` (`user`, or `agen
 
 ### Guest seats
 
-A guest seat is a revocable seat on one cone: the guest sees that cone's live transcript and has a composer, nothing else. The owner mints one with a label, an expiry and two gates (who approves the guest's messages, and who approves tool calls in runs they start); the guest's page calls `connectGuest(endpoint)`. The model reads guest messages as a guest's, not the owner's.
+A guest seat is a revocable seat on one cone: the guest sees that cone's conversation from the invitation on, with the output of the owner's commands, and has a composer, nothing else. The owner mints one with a label, an expiry and two gates (who approves the guest's messages, and who approves tool calls in runs they start); the guest's page calls `connectGuest(endpoint)`. The model reads guest messages as a guest's, not the owner's.
+
+**What came before the invitation never reaches the guest's page.** A line at the top says that the conversation began earlier. Sliccy still knows that part, so a guest can ask about it. To keep it apart, start a new conversation before inviting someone.
 
 ### Credentials
 

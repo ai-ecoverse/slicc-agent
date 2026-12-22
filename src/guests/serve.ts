@@ -1,7 +1,7 @@
 import { ChordError, type Ctx, forbidden, type Host } from '@earendil-works/chord';
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { ConversationView } from '@earendil-works/pi-durable';
+import type { ConversationView, Harness } from '@earendil-works/pi-durable';
 import type { Agents } from '../agents.ts';
 import { MAX_FRAME } from '../link.ts';
 import { type AgentGuest, type GuestProposal, type GuestShown, helloOf } from '../services.ts';
@@ -11,7 +11,8 @@ import { type PortEndpoint, PortLink, refuse, SEAT } from '../wire.ts';
 import type { Guests } from './index.ts';
 import { GUESTS_MANAGE_DENIED, GUESTS_MANAGE_LATER } from './policy.ts';
 import type { ReviewsState } from './review.ts';
-import { guestView } from './view.ts';
+import { landing, statusIn } from './start.ts';
+import { EMPTY_VIEW, guestView } from './view.ts';
 
 export const GUEST_CALLS = 4;
 
@@ -36,26 +37,50 @@ const managing = (guests: Pick<Guests, 'policy'>): Promise<never> =>
 
 export function guestOpener(
   guests: Guests,
-  agents: Pick<Agents, 'state'>,
+  { agents, harness }: { agents: Pick<Agents, 'state'>; harness: Pick<Harness, 'submission'> },
   views: State<Record<string, ConversationView>>,
   context: Context
 ) {
-  return (principal: GuestPrincipal): { value: AgentGuest; dispose(): void } | undefined => {
+  return async (
+    principal: GuestPrincipal
+  ): Promise<{ value: AgentGuest; dispose(): void } | undefined> => {
     const record = guests.current(principal);
     if (!record) return undefined;
     const pick = (all: Record<string, ConversationView> | undefined) => all?.[record.agentId];
     let shown = pick(views.value);
-    const transcript = createState<ConversationView>(guestView(shown, record.id));
+    const transcript = createState<ConversationView>(EMPTY_VIEW);
+    const landed = landing(record.start?.inputs ?? [], statusIn(harness, context));
+    let settling = false;
+    const publish = () => transcript.replace(context, guestView(shown, record, landed.placed));
+    const settle = async () => {
+      settling = true;
+      try {
+        for (let view: ConversationView | undefined | null = null; view !== shown; ) {
+          view = shown;
+          await landed.settle(landed.due(view));
+        }
+      } finally {
+        settling = false;
+      }
+      publish();
+    };
+    const update = async () => {
+      if (settling) return;
+      if (landed.due(shown).length) await settle().catch(() => undefined);
+      else publish();
+    };
     const off = views.subscribe((all) => {
       if (pick(all) === shown) return;
       shown = pick(all);
-      transcript.replace(context, guestView(shown, record.id));
+      void update();
     });
+    await update();
     const seat = createState<GuestShown>({
       id: record.id,
       label: record.label,
       agentId: record.agentId,
       name: agents.state().cones[record.agentId]?.name ?? record.agentId,
+      createdAt: record.createdAt,
       expiresAt: record.expiresAt,
       gates: { ...record.gates },
     });

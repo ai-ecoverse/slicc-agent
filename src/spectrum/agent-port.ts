@@ -37,7 +37,7 @@ import {
   stager,
   stagingDir,
 } from './outgoing.ts';
-import { merged, proposalNotices, proposalQueue } from './proposals.ts';
+import { earlierNotice, merged, proposalNotices, proposalQueue } from './proposals.ts';
 
 export const CONE = 'cone';
 export const OLDER_PAGE = 100;
@@ -585,7 +585,9 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
     const listed = this.#listed(agentId);
     const guest = this.#connection.guest;
     if (!guest || guest.agentId !== agentId) return listed;
-    return merged(listed, proposalNotices(this.#connection.proposals?.value));
+    const told = merged(listed, proposalNotices(this.#connection.proposals?.value));
+    if (this.#raw(agentId)?.before === undefined) return told;
+    return [earlierNotice(guest.createdAt ?? 0), ...told];
   }
 
   #listed(agentId: string): readonly Message[] {

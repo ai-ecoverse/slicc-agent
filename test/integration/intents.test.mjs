@@ -239,8 +239,6 @@ test("a guest run's intent never shows: its title is the parsed one while it str
   );
   const seen = await staged(page, "a guest run's intent never shows", async () => {
     const until = (check, what) => when([changed, every(100)], check, what);
-    await window.agent.send(window.agent.active(), 'Mine.');
-    await until(() => window.said().includes('Owner done.'), 'the owner run');
     const minted = await window.model.guests.mint('cone', {
       label: 'Anna',
       expiresAt: null,
@@ -250,6 +248,8 @@ test("a guest run's intent never shows: its title is the parsed one while it str
       .port({ guest: { id: minted.seat.id, label: 'Anna' } })
       .then(connectGuest)
       .then(track);
+    await window.agent.send(window.agent.active(), 'Mine.');
+    await until(() => window.said().includes('Owner done.'), 'the owner run');
     const send = (text) =>
       guest.control.send({ text, whenBusy: 'followUp', requestId: null }, BACKGROUND_CONTEXT);
     const asked = () =>

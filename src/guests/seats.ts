@@ -45,8 +45,11 @@ export type AlwaysCapture = Pick<CaptureDetail, 'what' | 'mode'> & {
   at: number;
 };
 
+export type SeatStart = { after: number; inputs: number[]; licks: string[] };
+
 export type SeatRecord = GuestDraft & {
   createdAt: number;
+  start?: SeatStart;
   epoch: number;
   revoked: number | null;
   delivered?: string[];

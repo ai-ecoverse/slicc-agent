@@ -13,6 +13,14 @@ const ENDED: Record<string, string> = {
   withdrawn: WITHDRAWN,
 };
 
+export const earlierNotice = (createdAt: number): SystemMessage => ({
+  id: 'earlier',
+  role: 'system',
+  kind: 'notice',
+  text: 'The conversation began earlier.',
+  createdAt,
+});
+
 export function proposalQueue(
   proposals: readonly GuestProposal[] | undefined,
   label: string,
