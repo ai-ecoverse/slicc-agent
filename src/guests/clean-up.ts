@@ -9,17 +9,19 @@ export const ROUND_MS = 25;
 
 type Leaving = Pick<KernelUser, 'name' | 'uid'>;
 
+export type Program = Awaited<ReturnType<NonNullable<KernelClient['ps']>>>[number];
+
 export async function stopPrograms(
   root: Pick<KernelClient, 'ps' | 'kill'>,
-  uids: ReadonlySet<number>,
+  which: (row: Program) => boolean,
   rounds = ROUNDS
-): Promise<void> {
+): Promise<Program[]> {
+  const stopped = new Map<number, Program>();
   for (let round = 0; round < rounds; round++) {
     const table = await root.ps?.();
-    const left = table?.filter(
-      ({ uid, state }) => uid !== undefined && uids.has(uid) && state !== 'Z'
-    );
-    if (left?.length === 0) return;
+    const left = table?.filter((row) => row.state !== 'Z' && which(row));
+    if (left?.length === 0) return [...stopped.values()];
+    for (const row of left ?? []) if (!stopped.has(row.pid)) stopped.set(row.pid, row);
     await Promise.all(
       (left ?? []).map(({ pid }) => root.kill?.(pid, 'SIGKILL').catch(() => undefined))
     );
@@ -27,6 +29,11 @@ export async function stopPrograms(
   }
   throw new Error("a guest's programs keep running");
 }
+
+export const ownedBy = (users: readonly Leaving[]) => {
+  const uids = new Set(users.map(({ uid }) => uid));
+  return ({ uid }: Program): boolean => uid !== undefined && uids.has(uid);
+};
 
 export function leftoverScript(users: readonly Leaving[]): string {
   return [
@@ -56,6 +63,6 @@ export async function leftBehind(
   context: Context
 ): Promise<void> {
   if (!users.length) return;
-  await stopPrograms(root.client, new Set(users.map(({ uid }) => uid)));
+  await stopPrograms(root.client, ownedBy(users));
   await root.run(leftoverScript(users), context);
 }

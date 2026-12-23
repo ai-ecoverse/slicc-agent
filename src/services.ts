@@ -17,6 +17,7 @@ import type { ChangesView } from './changes/git.ts';
 import type { FrozenCone } from './freezer/index.ts';
 import type { ImportProgress, ImportResult } from './freezer/v6.ts';
 import type { GuestOpened, Proposed, ProposeRequest } from './guests/index.ts';
+import type { Leftovers } from './guests/leftovers.ts';
 import type { GuestDraft, GuestGates, GuestSeat, ShownAlwaysTool } from './guests/seats.ts';
 import type { MemoryEntry, MemoryScope, MemoryTag } from './memory/format.ts';
 import type { LinkPreview } from './previews/index.ts';
@@ -685,6 +686,7 @@ export interface SettingsState {
   budget?: BudgetState | null;
   budgets?: BudgetState[];
   moved?: { kind: 'model' | 'mcp'; label: string }[];
+  leftovers?: Leftovers;
   labels?: Record<string, string>;
   toolIntents?: boolean;
   guestsFromInvite?: boolean;

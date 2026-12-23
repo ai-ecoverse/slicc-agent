@@ -13,6 +13,7 @@ import {
 } from './adobe.ts';
 import { abortableBedrock } from './bedrock.ts';
 import { type DeviceFlows, deviceFlows } from './device.ts';
+import type { Leftovers } from './guests/leftovers.ts';
 import { KEY_OVER_HTTP, LOCAL, LOCAL_BASE, listLocal, localBase, SMALL_CONTEXT } from './local.ts';
 import type { McpAccounts } from './mcp/index.ts';
 import { MCP_ACCOUNT } from './mcp/label.ts';
@@ -47,7 +48,7 @@ import {
   SIGN_IN_UNSUPPORTED,
   SIGN_INS_FROM,
 } from './sign-ins.ts';
-import { createState } from './state.ts';
+import { createState, type State } from './state.ts';
 import { XAI, xaiUsage } from './supergrok.ts';
 
 export { BEDROCK, PREFERRED_MODELS, preferredModel } from './preferred.ts';
@@ -494,6 +495,18 @@ function signInRefusal(
   return undefined;
 }
 
+type Told = {
+  intents?: boolean;
+  moved?: KeysMoved;
+  leftovers?: State<{ found: Leftovers | null }>;
+};
+
+const told = ({ intents, moved, leftovers }: Told) => ({
+  ...(intents ? { toolIntents: true } : {}),
+  ...(moved?.state.value?.length ? { moved: moved.state.value.map((name) => ({ ...name })) } : {}),
+  ...(leftovers?.value.found ? { leftovers: structuredClone(leftovers.value.found) } : {}),
+});
+
 export async function createAgentSettings(
   models: MutableModels,
   sources: SettingsSources,
@@ -502,16 +515,14 @@ export async function createAgentSettings(
     usage?: UsageReader;
     every?: number;
     mcp?: McpAccounts;
-    moved?: KeysMoved;
     reach?: Reach;
     vault?: Pick<Vault, 'connected' | 'grantProvider' | 'release'>;
     flows?: DeviceFlows;
     grok?: UsageReader;
     now?: () => number;
-    intents?: boolean;
-  } = {}
+  } & Told = {}
 ): Promise<AgentSettings> {
-  const { mcp, moved, reach, vault } = options;
+  const { mcp, moved, leftovers, reach, vault } = options;
   const blocked = blockedBy(reach);
   const flows =
     options.flows ??
@@ -568,11 +579,8 @@ export async function createAgentSettings(
       providers: offered(providers, blocked),
       budget: held[0] ?? null,
       budgets: held,
-      ...(options.intents ? { toolIntents: true } : {}),
       guestsFromInvite: true,
-      ...(moved?.state.value?.length
-        ? { moved: moved.state.value.map((name) => ({ ...name })) }
-        : {}),
+      ...told(options),
     };
   };
   const state = createState<SettingsState>(await snapshot());
@@ -601,7 +609,8 @@ export async function createAgentSettings(
   }
   mcp?.onChange(() => void refresh(BACKGROUND_CONTEXT).catch(() => undefined));
   reach?.onChange(() => void refresh(BACKGROUND_CONTEXT).catch(() => undefined));
-  moved?.state.subscribe((_value, context) => void refresh(context).catch(() => undefined));
+  const again = (_value: unknown, context: Context) => void refresh(context).catch(() => undefined);
+  for (const source of [moved?.state, leftovers]) source?.subscribe(again);
   const held = () => discovered.filter((id) => records.model(id)).join(' ');
   let seen = held();
   records.state.subscribe(() => {

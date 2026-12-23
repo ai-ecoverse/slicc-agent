@@ -1,5 +1,6 @@
 import type { Notice, NoticesPort } from '@ai-ecoverse/slicc-spectrum/ui';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { LeftoverJob, Leftovers } from '../guests/leftovers.ts';
 import type { GuestSeat } from '../guests/seats.ts';
 import type { MovedName } from '../secrets/legacy.ts';
 import type { AgentSettings } from '../services.ts';
@@ -42,6 +43,73 @@ export const pausedNotice = ({ id, label, paused }: GuestSeat): Notice => ({
   actions: [],
 });
 
+const LEFTOVERS = 'guest-leftovers';
+export const LEFTOVERS_KEY = `slicc-agent.${LEFTOVERS}`;
+
+type Kept = Pick<Storage, 'getItem' | 'setItem'>;
+const LISTED = 5;
+const SYSTEM = '/etc/crontab';
+
+function some(all: readonly string[]): string {
+  const more = all.length - LISTED;
+  return `${all.slice(0, LISTED).join('; ')}${more > 0 ? `; and ${more} more` : ''}.`;
+}
+
+const jobs = (all: readonly LeftoverJob[]) =>
+  some(all.map(({ where, line }) => `${line} (${where})`));
+
+export function leftoverNotices({ programs, off, unknown, reload }: Leftovers): Notice[] {
+  const notice = (id: string, tone: 'info' | 'warning', title: string, body: string): Notice => ({
+    id: `${LEFTOVERS}:${id}`,
+    tone,
+    title,
+    body,
+    actions: [],
+  });
+  return [
+    ...(programs.length
+      ? [
+          notice(
+            'programs',
+            'info',
+            'SLICC ended programs from before the update.',
+            `A guest's run started them, or there is no record of who did: ${some(programs)} Start again what you still need.`
+          ),
+        ]
+      : []),
+    ...(off.length
+      ? [
+          notice(
+            'off',
+            'warning',
+            'SLICC turned off scheduled jobs.',
+            `A guest's run set them up or changed the table they are in: ${jobs(off)} They are still in the table, with a # in front, and so are its settings. Remove the # with crontab to use one again.`
+          ),
+        ]
+      : []),
+    ...(unknown.length
+      ? [
+          notice(
+            'unknown',
+            'warning',
+            'Do you know these scheduled jobs?',
+            `There is no record of who set them up: ${jobs(unknown)} They still run. Remove the ones you don't know with crontab${unknown.some(({ where }) => where === SYSTEM) ? `, except in ${SYSTEM}, which programs can't change` : ''}.`
+          ),
+        ]
+      : []),
+    ...(reload
+      ? [
+          notice(
+            'reload',
+            'warning',
+            'Reload SLICC once.',
+            "Programs from before the update may still run that SLICC can't tell from its own. Reloading the page ends them."
+          ),
+        ]
+      : []),
+  ];
+}
+
 export type HostNotices = Pick<NoticesPort, 'list' | 'act' | 'dismiss' | 'on'>;
 
 export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> implements NoticesPort {
@@ -49,6 +117,8 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
   readonly #report: Report;
   readonly #host: HostNotices | undefined;
   readonly #guests: State<GuestSeat[]> | undefined;
+  readonly #storage: Kept | null;
+  #put: { at: number; ids: string[] };
   readonly #seen = new Map<string, string | undefined>();
   #hidden = false;
 
@@ -56,13 +126,16 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
     settings: AgentSettings,
     report: Report,
     host?: HostNotices,
-    guests?: State<GuestSeat[]>
+    guests?: State<GuestSeat[]>,
+    storage: Kept | null = null
   ) {
     super();
     this.#settings = settings;
     this.#report = report;
     this.#host = host;
     this.#guests = guests;
+    this.#storage = storage;
+    this.#put = JSON.parse(storage?.getItem(LEFTOVERS_KEY) ?? 'null') ?? { at: 0, ids: [] };
     guests?.subscribe((seats) => {
       for (const { id, paused } of seats) if (paused === undefined) this.#seen.delete(id);
       this.emit('notices', this.list());
@@ -72,12 +145,24 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
   }
 
   list(): readonly Notice[] {
-    return [...(this.#host?.list() ?? []), ...this.#agent(), ...this.#paused().map(pausedNotice)];
+    return [
+      ...(this.#host?.list() ?? []),
+      ...this.#agent(),
+      ...this.#paused().map(pausedNotice),
+      ...this.#leftovers(),
+    ];
   }
 
   #agent(): readonly Notice[] {
     const moved = this.#settings.state.value?.moved;
     return moved?.length && !this.#hidden ? [movedNotice(moved)] : [];
+  }
+
+  #leftovers(): readonly Notice[] {
+    const found = this.#settings.state.value?.leftovers;
+    if (!found) return [];
+    const { at, ids } = this.#put;
+    return leftoverNotices(found).filter(({ id }) => at !== found.at || !ids.includes(id));
   }
 
   #paused(): readonly GuestSeat[] {
@@ -102,6 +187,12 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
     const seat = this.#paused().find((one) => pausedNotice(one).id === id);
     if (seat) {
       this.#seen.set(seat.id, seat.paused);
+      this.emit('notices', this.list());
+    }
+    if (this.#leftovers().some((notice) => notice.id === id)) {
+      const at = this.#settings.state.value?.leftovers?.at ?? 0;
+      this.#put = { at, ids: [...(this.#put.at === at ? this.#put.ids : []), id] };
+      this.#storage?.setItem(LEFTOVERS_KEY, JSON.stringify(this.#put));
       this.emit('notices', this.list());
     }
     if (id !== KEYS_MOVED) return;

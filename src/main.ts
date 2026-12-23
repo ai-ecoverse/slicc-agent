@@ -5,6 +5,7 @@ import type { Provider } from '@earendil-works/pi-ai';
 import type { Models } from '@earendil-works/pi-ai/models';
 import {
   createRegistry,
+  type Harness,
   type ModelRef,
   type Registry,
   type Storage,
@@ -45,6 +46,7 @@ import { createTrust, type Trust } from './files/trust.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
 import { type GuestAccounts, guestAccounts } from './guests/accounts.ts';
+import { clearLeftovers, leftoversShown } from './guests/leftovers.ts';
 import { ownersTag, runTag } from './guests/tags.ts';
 import { type AgentHost, hostAgent, type RunTimes } from './host.ts';
 import { imageReads } from './images/index.ts';
@@ -252,7 +254,8 @@ async function openUnfrozen(
   options: AgentWorkerOptions,
   { choosable: chosen }: { choosable: Choosable },
   { models, registry, extensions }: Pick<AgentOptions, 'models' | 'registry'> & Extended,
-  base: Pick<AgentOptions, 'model' | 'env'>
+  base: Pick<AgentOptions, 'model' | 'env'>,
+  cleared: (harness: Harness) => Promise<void>
 ): Promise<Agent> {
   const storage = await (options.storage ?? (() => openOpfsSqliteStorage()))();
   return openAgent({
@@ -262,6 +265,7 @@ async function openUnfrozen(
     storage,
     conversationCreated: unfreezeCreated(chosen),
     beforeResume: async (harness, using) => {
+      await cleared(harness);
       await extensions.activate(harness, using);
       await markInputs(harness, using);
       return unfreeze(harness, storage, chosen, using);
@@ -464,12 +468,22 @@ function modelsOfAgent(
 export async function settingsOf(
   made: Awaited<ReturnType<typeof modelsOf>> & { reach: Reach },
   mcp: McpAccounts,
-  moved: { agent: Agent; vault: Vault; wiped: Wiped; licks: Licks; intents: boolean }
+  moved: {
+    agent: Agent;
+    vault: Vault;
+    wiped: Wiped;
+    licks: Licks;
+    intents: boolean;
+    boot: string | null;
+  }
 ) {
   const { models, records, fields, httpKeys, providers, reach } = made;
   const keys = await keysMoved(moved.agent.harness, { records, vault: moved.vault }, moved.wiped);
+  const { harness } = moved.agent;
+  const { state: floor } = moved.vault;
   const settings = await createAgentSettings(models, { records, fields, httpKeys }, providers, {
     mcp,
+    leftovers: await leftoversShown(harness, floor, moved.boot, BACKGROUND_CONTEXT),
     moved: keys,
     reach,
     vault: moved.vault,
@@ -638,6 +652,20 @@ type EnvParts = NonNullable<Parameters<typeof kernelEnvironment>[1]>;
 
 type OwnersEnv = EnvParts & Required<Pick<EnvParts, 'scrub' | 'identify'>>;
 
+const clearing =
+  (
+    { active }: Pick<GuestAccounts, 'active'>,
+    client: KernelClient,
+    env: ExecutionEnv,
+    booted: { version: string; boot: string | null }
+  ) =>
+  async (harness: Harness) => {
+    if (active)
+      await clearLeftovers({ harness, client, env, ...booted }, BACKGROUND_CONTEXT).catch(
+        (error: Error) => console.warn(`slicc-agent: after earlier guests: ${error.message}`)
+      );
+  };
+
 function guestEnvironment(client: KernelClient, accounts: GuestAccounts, owners: OwnersEnv) {
   const { spawn: _, ...parts } = owners;
   const { identify, tagOf } = parts;
@@ -744,7 +772,9 @@ export async function start(
     route: memory.route(people),
     ...files.hooks,
   });
-  const agent = await openUnfrozen(options, scoops, ready, { model, env: envs.guarded });
+  const booted = { version: facts.version, boot: await kernelBoot(client) };
+  const cleared = clearing(envs.accounts, client, home, booted);
+  const agent = await openUnfrozen(options, scoops, ready, { model, env: envs.guarded }, cleared);
   opened = agent;
   envs.opened(agent.harness);
   attachWorkerLease(lease, agent.agents, agent.harness);
@@ -763,7 +793,6 @@ export async function start(
     ...(people ? { dirs: () => people.lickDirs(), cronUser: people.cronUser.bind(people) } : {}),
   });
   await sources.start(BACKGROUND_CONTEXT);
-  const booted = { version: facts.version, boot: await kernelBoot(client) };
   await sources.boot(booted, BACKGROUND_CONTEXT);
   const skillsRuntime = await skills.attach(
     {
@@ -813,7 +842,7 @@ export async function start(
     },
     BACKGROUND_CONTEXT
   );
-  const moved = { agent, vault, wiped, licks: licks.licks, intents };
+  const moved = { agent, vault, wiped, licks: licks.licks, intents, boot: booted.boot };
   const settings = await settingsOf(ready, mcpRuntime, moved);
   const pages = createPages({ claim: sprinkles.claim });
   const runtime = await scoops.attach(

@@ -26,7 +26,7 @@ import {
   WORK,
   writeSeat,
 } from './account.ts';
-import { leftBehind, stopPrograms } from './clean-up.ts';
+import { leftBehind, ownedBy, stopPrograms } from './clean-up.ts';
 import {
   type Asked,
   isLinked,
@@ -232,7 +232,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     async (seats, context) => {
       const { kept, closing } = await restore(root, seats, now(), context);
       const guests = (await users.users.list()).filter(({ name }) => isGuest(name));
-      if (guests.length) await stopPrograms(client, new Set(guests.map(({ uid }) => uid)));
+      if (guests.length) await stopPrograms(client, ownedBy(guests));
       const left = guests.filter(({ name }) => !kept.has(name));
       for (const { name } of left) gone.add(accountNamed(name).key);
       await leave(left, context);
@@ -313,7 +313,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       const account = await accountOf(seat.id);
       const resting = closed(account).then(async () => {
         const own = await named(account);
-        if (own.length) await stopPrograms(client, new Set(own.map(({ uid }) => uid)));
+        if (own.length) await stopPrograms(client, ownedBy(own));
       });
       rests.set(
         account.key,
