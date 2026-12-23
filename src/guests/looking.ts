@@ -57,10 +57,11 @@ export interface LookingOptions {
   spots: Pick<Spots, 'sourceOf' | 'picked' | 'known'>;
   owner: Pick<OwnerSide, 'put' | 'remove'>;
   locked(): boolean;
+  busy(seat: Spot['seat']): boolean;
   issue(seen: Seen): Promise<string>;
 }
 
-export function looking({ spots, owner, locked, issue }: LookingOptions) {
+export function looking({ spots, owner, locked, busy, issue }: LookingOptions) {
   const { sourceOf, picked, known } = spots;
   const reading = async (spot: Spot, path: string, context: Context): Promise<Read | null> => {
     const source = await sourceOf(spot, context);
@@ -88,8 +89,11 @@ export function looking({ spots, owner, locked, issue }: LookingOptions) {
     const at = to && (await landing(to.client.fs, to.into)(path));
     const theirs = to && end && at === 'file' ? await readOwners(to.client.fs, end) : null;
     const settled = new Set(spot.copy?.settled);
-    const conflict = await conflictOf(path, theirs, { base: await known(spot.copy), settled });
-    const nameable = file ? !unseenIn(path, to?.mounted ?? false) : theirs !== null;
+    const base = await known(spot.copy);
+    const conflict = await conflictOf(path, theirs, { base, settled });
+    const nameable = file
+      ? !unseenIn(path, to?.mounted ?? false)
+      : theirs !== null && base?.whole === true;
     const free = at !== null && at !== 'clash' && !conflict && nameable;
     const sides = { path, file, theirs, to, free };
     const { looked, can, alone } = lookedAt(sides, await shownTexts(sides, context));
@@ -100,6 +104,10 @@ export function looking({ spots, owner, locked, issue }: LookingOptions) {
     const gone = file ? {} : { gone: true as const };
     return { version, ...looked, handle: await issue({ ...about, sha, executable, ...gone }) };
   };
+  const isGone = async ({ seat, copy }: Spot, path: string): Promise<boolean> => {
+    const { gone, whole = false } = (await known(copy)) ?? {};
+    return gone ? gone.includes(path) : whole && !busy(seat);
+  };
   const take = async (
     spot: Spot,
     { seen, into }: { seen: Seen; into: string | null },
@@ -107,7 +115,10 @@ export function looking({ spots, owner, locked, issue }: LookingOptions) {
     context: Context
   ): Promise<string[]> => {
     const file = await reading(spot, seen.path, context);
-    if (seen.gone ? file : !file || !equal(file, seen)) throw new Refusal(CHANGED);
+    const same = seen.gone
+      ? !file && (await isGone(spot, seen.path))
+      : file !== null && equal(file, seen);
+    if (!same) throw new Refusal(CHANGED);
     const landing = { into, seen, seat: spot.seat };
     await (file ? owner.put(file.bytes, landing, around, context) : owner.remove(landing, around));
     const settled = await settledIn(seen.version, into as string);

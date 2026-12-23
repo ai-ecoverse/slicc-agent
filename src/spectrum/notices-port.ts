@@ -1,6 +1,8 @@
 import type { Notice, NoticesPort } from '@ai-ecoverse/slicc-spectrum/ui';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { GuestFolder, GuestFoldersState } from '../guests/folder-types.ts';
 import type { LeftoverJob, Leftovers } from '../guests/leftovers.ts';
+import { openIn } from '../guests/policy.ts';
 import type { GuestSeat } from '../guests/seats.ts';
 import type { MovedName } from '../secrets/legacy.ts';
 import type { AgentSettings } from '../services.ts';
@@ -42,6 +44,34 @@ export const pausedNotice = ({ id, label, paused }: GuestSeat): Notice => ({
   body: `${paused} SLICC tries again when the guest needs a tool next.`,
   actions: [],
 });
+
+const LEAVING = 'guest-files:';
+
+export function leavingNotices(folders: readonly GuestFolder[]): Notice[] {
+  const seats = Map.groupBy(
+    folders.filter(({ leaving }) => leaving),
+    ({ seat }) => seat.id
+  );
+  return [...seats.values()].flatMap((some) => {
+    const [{ seat }] = some as [GuestFolder];
+    const until = Math.min(...some.map((folder) => folder.until ?? Number.POSITIVE_INFINITY));
+    const files = some.reduce((sum, folder) => sum + openIn(folder), 0);
+    if (!files) return [];
+    const at = new Date(until).toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+    return [
+      {
+        id: `${LEAVING}${seat.id}:${until}`,
+        tone: 'warning',
+        title: `Files from the guest ${seat.label} will be deleted soon.`,
+        body: `You haven't accepted or discarded ${files} ${files === 1 ? 'file' : 'files'}. Open Guest files to look at them. SLICC deletes them after ${at}.`,
+        actions: [],
+      },
+    ];
+  });
+}
 
 const LEFTOVERS = 'guest-leftovers';
 export const LEFTOVERS_KEY = `slicc-agent.${LEFTOVERS}`;
@@ -139,6 +169,8 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
   readonly #host: HostNotices | undefined;
   readonly #guests: State<GuestSeat[]> | undefined;
   readonly #storage: Kept | null;
+  readonly #folders: State<GuestFoldersState> | undefined;
+  readonly #gone = new Set<string>();
   #put: PutAway;
   readonly #seen = new Map<string, string | undefined>();
   #hidden = false;
@@ -148,7 +180,8 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
     report: Report,
     host?: HostNotices,
     guests?: State<GuestSeat[]>,
-    storage: Kept | null = null
+    storage: Kept | null = null,
+    folders?: State<GuestFoldersState>
   ) {
     super();
     this.#settings = settings;
@@ -156,6 +189,8 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
     this.#host = host;
     this.#guests = guests;
     this.#storage = storage;
+    this.#folders = folders;
+    folders?.subscribe(() => this.emit('notices', this.list()));
     this.#put = putAway(storage?.getItem(LEFTOVERS_KEY));
     guests?.subscribe((seats) => {
       for (const { id, paused } of seats) if (paused === undefined) this.#seen.delete(id);
@@ -170,8 +205,14 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
       ...(this.#host?.list() ?? []),
       ...this.#agent(),
       ...this.#paused().map(pausedNotice),
+      ...this.#leaving(),
       ...this.#leftovers(),
     ];
+  }
+
+  #leaving(): readonly Notice[] {
+    const folders = this.#folders?.value.folders ?? [];
+    return leavingNotices(folders).filter(({ id }) => !this.#gone.has(id));
   }
 
   #agent(): readonly Notice[] {
@@ -208,6 +249,10 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
     const seat = this.#paused().find((one) => pausedNotice(one).id === id);
     if (seat) {
       this.#seen.set(seat.id, seat.paused);
+      this.emit('notices', this.list());
+    }
+    if (id.startsWith(LEAVING)) {
+      this.#gone.add(id);
       this.emit('notices', this.list());
     }
     if (this.#leftovers().some((notice) => notice.id === id)) {

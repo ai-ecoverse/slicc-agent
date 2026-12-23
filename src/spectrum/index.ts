@@ -147,7 +147,8 @@ export function createAgentModel(
       report,
       options.notices,
       connection.guests,
-      options.storage ?? null
+      options.storage ?? null,
+      connection.guestFolders?.guestFolders
     ),
     monitor: new MonitorAdapter(connection, {
       selected,

@@ -414,6 +414,35 @@
           "preview"
         ]
       }
+    },
+    "4": {
+      "fingerprint": "2b9706e342e71f32",
+      "methods": [
+        "accept",
+        "add",
+        "discard",
+        "look",
+        "offered",
+        "open",
+        "place",
+        "preview",
+        "takeBack"
+      ],
+      "state": ["guestFolders"],
+      "ticks": {
+        "folders": [
+          "accept",
+          "add",
+          "discard",
+          "guestFolders",
+          "look",
+          "offered",
+          "open",
+          "place",
+          "preview",
+          "takeBack"
+        ]
+      }
     }
   },
   "slicc.agent.inventory": {

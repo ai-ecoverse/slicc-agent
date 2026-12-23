@@ -8,27 +8,30 @@ import type { TaggedExecOptions } from '../kernel/exec.ts';
 import { dirname } from '../kernel/paths.ts';
 import type { VaultState } from '../secrets/vault.ts';
 import type { State } from '../state.ts';
-import { chunked, vaultFinds } from './checking.ts';
+import type { GuestAccounts } from './accounts.ts';
+import { chunked, sizeOf, vaultFinds } from './checking.ts';
 import { within } from './clean-up.ts';
 import { codeOf, each, landing } from './compare.ts';
-import { type CopyRecord, GONE, Refusal, said } from './folder-types.ts';
+import { type CopyRecord, GONE, LOST, Refusal, said } from './folder-types.ts';
 import type { OwnerSide, Target } from './into.ts';
+import { type KeepingOptions, keep } from './keeping.ts';
 import { folded } from './names.ts';
-import type { Opened, Opening } from './opening.ts';
+import type { Opened } from './opening.ts';
 import { type OwnersFiles, ownersFiles } from './owners.ts';
 import type { Approved, Plan, Plans } from './plans.ts';
 import { unlocked } from './previews.ts';
 import type { SeatRecord } from './seats.ts';
+import { HALFWAY } from './spots.ts';
 import { cleanTag } from './tags.ts';
 
 const STEP_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
 const LINKS_AT_ONCE = 200;
 const MISSED = 500;
-export const HALFWAY = '.slicc-copying';
 
-export const LOST = "SLICC can't read its list of this copy any more.";
 const TURNED = `More than ${MISSED} files changed after the preview, so copying stopped.`;
+const FULL =
+  'Take back another copy of this guest, or take this one back and share a smaller folder.';
 const UNLINKED = "The folder isn't linked right now. Copying goes on once it is.";
 
 const NOT_THERE = new Set<unknown>(['ENOENT', 'ENOTDIR', 'EACCES', 'EISDIR', 'ELOOP']);
@@ -37,13 +40,16 @@ type Pair = { from: Target; to: Opened; root: string; halfway: string };
 
 export interface CopyingOptions {
   owner: Pick<OwnerSide, 'picked'>;
-  accounts: Pick<Opening, 'files' | 'around' | 'onWork'>;
+  accounts: Pick<GuestAccounts, 'files' | 'around' | 'onWork' | 'aside' | 'quiet' | 'rooted'>;
+  root: KeepingOptions['root'];
   agents: Pick<Agents, 'state' | 'onChange'>;
   floor?: State<VaultState> | undefined;
-  plans: Pick<Plans, 'read'>;
+  plans: Pick<Plans, 'read' | 'write' | 'forget'>;
   copies(): Promise<CopyRecord[]>;
   change(id: string, change: (copy: CopyRecord) => void): Promise<void>;
+  drop(id: string): Promise<void>;
   seated(id: string): Promise<SeatRecord | undefined>;
+  settled(): Promise<void>;
   changed(id: string): void;
   retryMs?: number;
 }
@@ -71,6 +77,11 @@ const there = (fs: KernelFs, path: string): Promise<boolean> =>
     () => true,
     () => false
   );
+
+export const isFull = (error: unknown): boolean => codeOf(error) === 'EDQUOT';
+
+export const fullNote = (left: readonly { size: number }[]): string =>
+  `This guest's storage is full, so copying stopped: ${Math.max(1, Math.ceil(sizeOf(left) / 2 ** 20)).toLocaleString('en-US')} MB more are needed. ${FULL}`;
 
 async function putFiles(
   files: readonly Approved[],
@@ -132,8 +143,8 @@ async function finish({ links }: Plan, { to, root, halfway }: Pair, context: Con
   await started(to.client, ['rm', '-rf', '--', halfway], context);
 }
 
-export const unfinished = ({ done, total, failed }: CopyRecord): boolean =>
-  failed === undefined && done < total;
+export const unfinished = ({ done, total, failed, taken }: CopyRecord): boolean =>
+  failed === undefined && taken === undefined && done < total;
 
 export function copying(options: CopyingOptions) {
   const { owner, accounts, agents, floor, plans, copies, change, seated, changed } = options;
@@ -161,8 +172,19 @@ export function copying(options: CopyingOptions) {
   const step = async (copy: CopyRecord, seat: SeatRecord, plan: Plan, context: Context) => {
     open();
     const pair = await between(copy, seat, context);
-    const [files = []] = chunked(plan.files.slice(copy.done));
-    const missed = files.length ? await putFiles(files, pair, open, context) : [];
+    const rest = plan.files.slice(copy.done);
+    const [files = []] = chunked(rest);
+    const missed = files.length
+      ? await putFiles(files, pair, open, context).catch((error: unknown) => {
+          if (!isFull(error)) throw error;
+        })
+      : [];
+    if (!missed) {
+      await started(pair.to.client, ['rm', '-rf', '--', pair.halfway], context);
+      return change(copy.id, (kept) => {
+        kept.failed = fullNote(rest);
+      });
+    }
     const done = copy.done + files.length;
     const last = done >= plan.files.length;
     if (last) await finish(plan, pair, context);
@@ -191,6 +213,36 @@ export function copying(options: CopyingOptions) {
       changed(id);
     }
   };
+  const taking = async (copy: CopyRecord, seat: SeatRecord | undefined) => {
+    const from = seat ? await accounts.files(seat, life) : await accounts.rooted({ id: copy.seat });
+    if (from && 'why' in from) throw new Refusal(from.why);
+    return from;
+  };
+  const settle = async (copy: CopyRecord, live: SeatRecord | undefined): Promise<void> => {
+    const seat = { id: copy.seat };
+    const cancelled = live && copy.done < copy.total ? live : undefined;
+    await options.settled();
+    const work = async () => {
+      const from = await taking(copy, cancelled);
+      const remove = (client: KernelClient, paths: readonly string[], using: Context) =>
+        started(client, ['rm', '-rf', '--', ...paths], using);
+      const given = { plans, root: options.root, remove };
+      const any = await within(STEP_MS, life, async (using) =>
+        from ? keep(copy, from, given, using) : false
+      );
+      if (any)
+        return change(copy.id, (kept) => {
+          kept.stored = true;
+        });
+      await plans.forget(copy.id, life);
+      await options.drop(copy.id);
+    };
+    if (cancelled) await work();
+    else if (live) await accounts.aside(seat, work);
+    else if (await accounts.quiet(seat)) await work();
+    waiting.delete(copy.id);
+    changed(copy.id);
+  };
   const later = () => {
     clearTimeout(timer);
     left = true;
@@ -201,9 +253,12 @@ export function copying(options: CopyingOptions) {
       again = false;
       left = false;
       for (const copy of await copies()) {
-        if (!(await seatOf(copy))) continue;
+        if (copy.stored) continue;
         left = true;
-        await fill(copy.id).catch((error: unknown) => {
+        const live = await seated(copy.seat);
+        const over = copy.taken !== undefined || !live;
+        if (closed() || !(over || unfinished(copy))) continue;
+        await (over ? settle(copy, live) : fill(copy.id)).catch((error: unknown) => {
           waiting.set(copy.id, said(error));
           changed(copy.id);
           later();

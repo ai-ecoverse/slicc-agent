@@ -25,6 +25,13 @@ export const DEFAULT_GUEST_POLICY: GuestPolicy = {
 export const MAX_SEAT_DAYS = 365;
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
+export type More = { steers: number; runs: number; rest: number; deleted: number };
+
+export type Open = { changes: readonly unknown[]; more?: More };
+
+export const openIn = ({ changes, more }: Open): number =>
+  changes.length + (more ? more.steers + more.runs + more.rest + more.deleted : 0);
+
 export const GUESTS_MANAGE_DENIED = "The owner's guest policy doesn't let guests manage guests.";
 export const GUESTS_MANAGE_LATER = "Guests can't manage guests yet, whatever the policy says.";
 export const POLICY_MANAGE_DENY_ONLY =

@@ -26,7 +26,8 @@ export interface PreviewsOptions {
   free?: (() => Promise<number | undefined>) | undefined;
 }
 
-const KEPT = 10;
+const KEPT = 100;
+const KEPT_FILES = 200_000;
 const SHOWN = 200;
 const OFFERED = 100;
 const PREVIEW_MS = 5 * 60_000;
@@ -118,8 +119,12 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
     const handle = crypto.randomUUID();
     const secrets = new Map([...handles].map(([entry, one]) => [one, entry]));
     kept.set(handle, { agentId, path: into, files, links, secrets });
-    const [oldest] = kept.keys();
-    if (kept.size > KEPT) kept.delete(oldest as string);
+    let entries = [...kept.values()].reduce((sum, one) => sum + one.files.length, 0);
+    for (const [old, { files: own }] of kept) {
+      if (old === handle || (kept.size <= KEPT && entries <= KEPT_FILES)) break;
+      entries -= own.length;
+      kept.delete(old);
+    }
     return { ...result, handle };
   };
   return {

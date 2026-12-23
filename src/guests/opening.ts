@@ -15,6 +15,8 @@ export type Opened = Source & { client: KernelClient; kept: boolean };
 
 export interface Opening {
   files(seat: Seat, context: Context, making?: boolean): Promise<Opened | { why: string } | null>;
+  rooted(seat: Pick<Seat, 'id'>): Promise<Opened | null>;
+  quiet(seat: Pick<Seat, 'id'>): Promise<boolean>;
   around(context: Context): Promise<Around>;
   noticing(activity: Activity): Activity;
   onWork(listener: () => void): () => void;
@@ -39,24 +41,30 @@ export function openingOf(options: OpeningOptions): Opening {
     for (const listener of [...listeners]) listener();
   };
   const guests = async () => (await options.users.users.list()).filter(({ name }) => isGuest(name));
+  const uidOf = async (user: string) => (await guests()).find(({ name }) => name === user)?.uid;
+  const rooted = async ({ id }: Pick<Seat, 'id'>): Promise<Opened | null> => {
+    const { user, home } = await accountOf(id);
+    const uid = await uidOf(user);
+    return uid === undefined ? null : { client: root, fs: root.fs, home, uid, kept: true };
+  };
   return {
+    rooted,
+    quiet: async ({ id }) => quiet.has((await accountOf(id)).key),
     async files(seat, context, making = false) {
       if (!active) return null;
       const { key, home, user } = await accountOf(seat.id);
-      const known = async () => (await guests()).find(({ name }) => name === user)?.uid;
-      const uid = await known();
+      const uid = await uidOf(user);
       if (uid === undefined && !making) return null;
-      const openedBy = async (client: KernelClient, kept: boolean): Promise<Opened> => ({
-        client,
-        fs: client.fs,
-        home,
-        uid: uid ?? ((await known()) as number),
-        kept,
-      });
-      if (quiet.has(key)) return openedBy(root, true);
+      if (quiet.has(key)) return rooted(seat);
       if (ended(seat, key)) return { why: STILL_THERE };
       return work(seat, context).then(
-        (client) => openedBy(client, false),
+        async (client): Promise<Opened> => ({
+          client,
+          fs: client.fs,
+          home,
+          uid: uid ?? ((await uidOf(user)) as number),
+          kept: false,
+        }),
         (error: unknown) => ({ why: why(seat, error, context) })
       );
     },

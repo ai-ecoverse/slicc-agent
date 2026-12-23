@@ -816,6 +816,7 @@ export const GUEST_FOLDER_METHODS = keys<Omit<AgentGuestFolders, 'guestFolders'>
   offered: true,
   preview: true,
   add: true,
+  takeBack: true,
 });
 
 export const AgentGuestFoldersService: Contract = contract(
@@ -826,7 +827,7 @@ export const AgentGuestFoldersService: Contract = contract(
     ticks: { folders: { gives: ['guestFolders', ...GUEST_FOLDER_METHODS] } },
     seats: { owner: ['folders'], control: [], view: [], guestFiles: ['folders'] },
   },
-  { added: { 2: ['offered', 'preview'], 3: ['add'] } }
+  { added: { 2: ['offered', 'preview'], 3: ['add'], 4: ['takeBack'] } }
 );
 
 export const CONTRACTS: readonly Contract[] = [

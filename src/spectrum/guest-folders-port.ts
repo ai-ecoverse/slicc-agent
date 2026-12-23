@@ -13,15 +13,17 @@ export class GuestFoldersAdapter extends Emitter<GuestFoldersEvents> {
   readonly offered?: (agentId: string) => Promise<readonly string[]>;
   readonly preview?: (agentId: string, path: string) => Promise<FolderPreview>;
   readonly add?: (seat: string, folder: { preview: string; secrets?: string[] }) => Promise<void>;
+  readonly takeBack?: (id: string) => Promise<void>;
   #opened = false;
 
   constructor(folders: OfferedGuestFolders) {
     super();
     this.#folders = folders;
-    const { offered, preview, add } = folders;
+    const { offered, preview, add, takeBack } = folders;
     if (offered) this.offered = (agentId) => offered(agentId, BACKGROUND_CONTEXT);
     if (preview) this.preview = (agentId, path) => preview(agentId, path, BACKGROUND_CONTEXT);
     if (add) this.add = (seat, folder) => add(seat, folder, BACKGROUND_CONTEXT);
+    if (takeBack) this.takeBack = (id) => takeBack(id, BACKGROUND_CONTEXT);
     folders.guestFolders.subscribe(({ folders: next }) => this.emit('folders', next));
   }
 

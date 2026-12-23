@@ -15,6 +15,7 @@ import { adder } from './adding.ts';
 import { within } from './clean-up.ts';
 import { remembering } from './compare.ts';
 import { copying, unfinished } from './copying.ts';
+import { expiring } from './expiry.ts';
 import {
   ALONE,
   type CopyRecord,
@@ -24,6 +25,7 @@ import {
   type GuestFolders,
   GuestFoldersDoc,
   type GuestFoldersState,
+  MIXED,
   type Outcome,
   Refusal,
   type Seen,
@@ -32,25 +34,30 @@ import {
 import { type OwnerSideOptions, ownerSide } from './into.ts';
 import { looking } from './looking.ts';
 import { planStore, type Rooted } from './plans.ts';
-import { DAY_MS } from './policy.ts';
 import { type PreviewsOptions, previews } from './previews.ts';
 import { type Row, rowsOf } from './rows.ts';
 import { GuestsDoc, liveSeat, seatIn } from './seats.ts';
 import {
   copyingOf,
+  dueAt,
+  endedAt,
   isFolder,
   noteOf,
   type Spot,
   type Spots,
   spotsOf,
   stateOf,
+  untilOf,
   walkOf,
 } from './spots.ts';
 
 export interface GuestFoldersOptions extends OwnerSideOptions {
   harness: Pick<Harness, 'commit' | 'snapshot' | 'watchDoc'>;
   agents: Pick<Agents, 'state' | 'onChange'>;
-  accounts: Pick<GuestAccounts, 'files' | 'around' | 'onWork' | 'describe'>;
+  accounts: Pick<
+    GuestAccounts,
+    'files' | 'around' | 'onWork' | 'describe' | 'aside' | 'busy' | 'quiet' | 'rooted'
+  >;
   root: Rooted;
   floor?: State<VaultState>;
   now?: () => number;
@@ -59,7 +66,6 @@ export interface GuestFoldersOptions extends OwnerSideOptions {
   retryMs?: number;
 }
 
-export const KEPT_MS = 7 * DAY_MS;
 const SETTLED = 5000;
 const HANDLES = 5000;
 const SCAN_MS = 60_000;
@@ -69,6 +75,9 @@ const RELOAD_MS = 500;
 const LOCKED = "Unlock the vault to see these files. Until then, secrets in them can't be masked.";
 const CHECKING = 'SLICC is checking these names for secrets.';
 const COPY_GONE = "The guest's copy isn't there any more, or it has another name now.";
+const KEEPING = 'SLICC is keeping what the guest changed.';
+const BUSY = "SLICC is working on this guest's files.";
+const BACK = "This copy isn't with the guest any more.";
 const A_COPY = "This is a copy of your folder, so its files can't go anywhere else.";
 
 type Raw = Omit<GuestFolder, 'changes'> & { changes: Row[] };
@@ -100,6 +109,7 @@ async function shownOf(raw: Raw, signal: AbortSignal): Promise<Shown> {
       into,
       note: note ?? '',
       paths: changes.map(({ raw: path }) => path),
+      moved: changes.map(({ movedTo, movedFrom = '' }) => movedTo ?? movedFrom),
     },
     { signal }
   );
@@ -110,13 +120,20 @@ async function shownOf(raw: Raw, signal: AbortSignal): Promise<Shown> {
     for (let n = 2; rows.has(path); n++) path = `${base} (${n})`;
     rows.set(path, { ...change, path });
   }
+  const names = new Map([...rows.values()].map(({ raw: path, path: name }) => [path, name]));
+  const shown = [...rows.values()].map(({ raw: _raw, seen: _seen, ...change }, i) => {
+    const { movedTo, movedFrom } = change;
+    const named = (path: string) => names.get(path) ?? (texts.moved[i] as string);
+    if (movedTo !== undefined) return { ...change, movedTo: named(movedTo) };
+    return movedFrom === undefined ? change : { ...change, movedFrom: named(movedFrom) };
+  });
   const folder: GuestFolder = {
     ...raw,
     seat: { ...seat, label: texts.label },
     path: texts.from,
     into: texts.into,
     ...(note === undefined ? {} : { note: texts.note }),
-    changes: [...rows.values()].map(({ raw: _raw, seen: _seen, ...change }) => change),
+    changes: shown,
   };
   return { folder, rows };
 }
@@ -130,7 +147,7 @@ function panelOf(floor: State<VaultState> | undefined) {
     shown = new Map(next.map((one) => [one.folder.id, one]));
     state.replace(BACKGROUND_CONTEXT, { folders: next.map(({ folder }) => folder) });
   };
-  const masked = ({ more: _more, ...raw }: Raw): Shown => ({
+  const masked = ({ more: _more, leaving: _leaving, ...raw }: Raw): Shown => ({
     rows: new Map(),
     folder: {
       ...raw,
@@ -200,13 +217,26 @@ function recordsOf(harness: GuestFoldersOptions['harness']) {
         change(copy);
         copy.settled = copy.settled.slice(-SETTLED);
       }, BACKGROUND_CONTEXT),
+    dropCopy: (id: string) =>
+      harness.commit(async (tx) => {
+        const { copies } = await tx.doc(GuestFoldersDoc);
+        if (copies) delete copies[id];
+      }, BACKGROUND_CONTEXT),
   };
 }
+
+const toldBy = (place: PromiseSettledResult<unknown>, copy: Spot['copy'], cut: boolean) =>
+  place.status === 'rejected' ? said(place.reason) : noteOf(copy, cut);
+
+const moving = ({ seat, copy }: Spot, at: number): boolean =>
+  copy !== undefined && !copy.stored && (copy.taken !== undefined || !liveSeat(seat, at));
 
 function comparer({
   spots,
   records,
   why,
+  busy,
+  last,
   files,
   issue,
   now,
@@ -214,6 +244,8 @@ function comparer({
   spots: Spots;
   records: ReturnType<typeof recordsOf>;
   why(id: string): string | undefined;
+  busy(seat: Spot['seat']): boolean;
+  last(id: string): Raw | undefined;
   files: ReturnType<typeof remembering>;
   issue(seen: Seen): Promise<string>;
   now(): number;
@@ -224,37 +256,44 @@ function comparer({
     since: number
   ): Promise<Raw | null> => {
     const { id, label, agentId } = seat;
-    const ended = liveSeat(seat, now()) ? null : (seat.revoked ?? (seat.expiresAt as number));
-    const until = ended === null ? undefined : Math.max(ended, since) + KEPT_MS;
-    if (until !== undefined && until <= now()) return null;
-    const key = copy?.id ?? (await accountOf(id)).key;
+    const record = copy ?? (await records.of(id, BACKGROUND_CONTEXT));
+    if ('emptied' in record) return null;
+    const ended = endedAt(seat, now());
+    const from = copy?.taken ?? ended;
     const base = {
-      id: key,
+      id: copy?.id ?? (await accountOf(id)).key,
       seat: { id, label, agentId, ended },
       path: copy?.path ?? null,
       into: copy?.path ?? null,
-      ...(until === undefined ? {} : { until }),
+      ...(from === null ? {} : { until: untilOf(dueAt(from, since), record.noticed) }),
+      ...(record.noticed === undefined ? {} : { leaving: true as const }),
     };
-    if (copy && ended === null && unfinished(copy))
+    if (copy && from === null && unfinished(copy))
       return { ...base, ...copyingOf(copy, why(copy.id)) };
+    const held: Raw | null = moving({ seat, copy }, now())
+      ? { ...base, state: 'kept', note: why(base.id) ?? KEEPING, changes: [] }
+      : null;
+    if (held && ended === null) return held;
+    if (busy(seat)) return last(base.id) ?? { ...base, state: 'ready', note: BUSY, changes: [] };
     const failed = (note: string): Raw => ({ ...base, state: 'failed', note, changes: [] });
     const work = async (using: Context): Promise<Raw | null> => {
       const source = await spots.sourceOf({ seat, copy }, using);
       if (!source) return null;
       if ('why' in source) return failed(source.why);
+      if (held) return held;
       if (copy && !(await isFolder(source))) return failed(COPY_GONE);
       const copied = await spots.known(copy);
       const [place] = await Promise.allSettled([spots.picked({ seat, copy }, using)]);
       const to = place.status === 'fulfilled' ? place.value : null;
-      const settled = new Set((copy ?? (await records.of(id, using))).settled);
+      const settled = new Set(record.settled);
       const walk = walkOf(own, copied?.files.size);
-      const parts = { key, source, to, settled, walk, base: copied, files, issue };
+      const parts = { key: base.id, source, to, settled, walk, base: copied, files, issue };
       const { cut, ...rows } = await rowsOf(parts, using.abortSignal);
-      const note = place.status === 'rejected' ? said(place.reason) : noteOf(copy, cut);
+      const note = toldBy(place, copy, cut);
       return {
         ...base,
         into: copy?.path ?? to?.into ?? null,
-        state: ended === null ? stateOf(copy) : 'kept',
+        state: from === null ? stateOf(copy) : 'kept',
         ...(note === undefined ? {} : { note }),
         ...rows,
       };
@@ -263,7 +302,7 @@ function comparer({
   };
 }
 
-type Listing = Omit<Parameters<typeof comparer>[0], 'files'> & {
+type Listing = Omit<Parameters<typeof comparer>[0], 'files' | 'busy' | 'last'> & {
   options: Pick<GuestFoldersOptions, 'harness' | 'accounts' | 'reloadMs'>;
   show(raws: readonly Raw[]): void;
   serial: ReturnType<typeof queue>;
@@ -273,8 +312,9 @@ function lister({ options, show, serial, ...parts }: Listing) {
   const { harness, accounts } = options;
   const { spots, records, why } = parts;
   const files = remembering();
-  const compared = comparer({ ...parts, files });
   let raws: readonly Raw[] = [];
+  const last = (id: string) => raws.find((raw) => raw.id === id);
+  const compared = comparer({ ...parts, files, last, busy: accounts.busy });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let opened: Promise<void> | undefined;
   let watch: WatchHandle<unknown> | undefined;
@@ -320,16 +360,19 @@ function lister({ options, show, serial, ...parts }: Listing) {
     watch?.start(async () => later());
     await serial(scan);
   };
+  const open = (): Promise<void> => {
+    opened ??= start().catch((error: unknown) => {
+      opened = undefined;
+      throw error;
+    });
+    return opened;
+  };
   return {
     rescan,
+    compared,
+    leaving: () => void open().then(later, () => undefined),
     changed: (id: string) => void serial(() => progress(id)).catch(() => undefined),
-    open() {
-      opened ??= start().catch((error: unknown) => {
-        opened = undefined;
-        throw error;
-      });
-      return opened;
-    },
+    open,
     close() {
       opened = undefined;
       off();
@@ -337,6 +380,33 @@ function lister({ options, show, serial, ...parts }: Listing) {
       void watch?.stop();
     },
   };
+}
+
+const toldOf = (copies: Spots['copies']) => async (seat: { id: string }, home: string) => {
+  const given = (await copies()).filter((copy) => copy.seat === seat.id);
+  const there = given.filter(({ failed, taken }) => failed === undefined && taken === undefined);
+  return copiesText(there, home);
+};
+
+function locator(
+  panel: Pick<ReturnType<typeof panelOf>, 'find'>,
+  spots: Spots,
+  records: Pick<ReturnType<typeof recordsOf>, 'copies'>,
+  now: () => number
+) {
+  return async (id: string, context: Context) => {
+    const shown = panel.find(id);
+    const seat = seatIn(await spots.seatsNow(context), shown?.folder.seat.id ?? null);
+    if (!shown || !seat) throw new Refusal(GONE);
+    const copy = (await records.copies(context)).find((one) => one.id === id);
+    if (moving({ seat, copy }, now())) throw new Refusal(KEEPING);
+    return { seat, copy, rows: shown.rows };
+  };
+}
+
+function together(wanted: readonly Seen[]): void {
+  if (wanted.length > 1 && wanted.some(({ alone }) => alone)) throw new Refusal(ALONE);
+  if (new Set(wanted.map(({ gone = false }) => gone)).size > 1) throw new Refusal(MIXED);
 }
 
 export async function createGuestFolders(options: GuestFoldersOptions): Promise<GuestFolders> {
@@ -354,7 +424,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
   const seen = previews({ owner, around: accounts.around, floor, free });
 
   const spots = spotsOf({ harness, accounts, owner, records, plans, now });
-  const { seatsNow, seated, copies } = spots;
+  const { seated, copies } = spots;
 
   const list = lister({
     options,
@@ -374,7 +444,10 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     plans,
     copies,
     change: records.changeCopy,
+    drop: records.dropCopy,
+    root,
     seated,
+    settled: () => serial(async () => undefined),
     changed: list.changed,
     ...(retryMs === undefined ? {} : { retryMs }),
   });
@@ -388,21 +461,10 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     floor,
     free,
   });
-  accounts.describe(async ({ id }, home) =>
-    copiesText(
-      (await copies()).filter(({ seat, failed }) => seat === id && failed === undefined),
-      home
-    )
-  );
+  accounts.describe(toldOf(copies));
 
-  const viewer = looking({ spots, owner, locked: panel.locked, issue });
-  const located = async (id: string, context: Context) => {
-    const shown = panel.find(id);
-    const seat = seatIn(await seatsNow(context), shown?.folder.seat.id ?? null);
-    if (!shown || !seat) throw new Refusal(GONE);
-    const copy = (await records.copies(context)).find((one) => one.id === id);
-    return { seat, copy, rows: shown.rows };
-  };
+  const viewer = looking({ spots, owner, locked: panel.locked, busy: accounts.busy, issue });
+  const located = locator(panel, spots, records, now);
   const settling = async (
     { seat, copy }: Spot,
     items: readonly { path: string; settle(): Promise<string[]> }[]
@@ -425,6 +487,17 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     throw new Refusal(said(error));
   };
   copier.begin();
+  const expiry = expiring({
+    accounts,
+    records,
+    spots,
+    plans,
+    root,
+    compared: list.compared,
+    serial,
+    leaving: list.leaving,
+    now,
+  });
 
   return {
     state: panel.state,
@@ -450,7 +523,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
       serial(async () => {
         const { rows: _rows, ...spot } = await located(id, context);
         const wanted = items.map(({ path, handle }) => ({ path, seen: find(handle) }));
-        if (wanted.length > 1 && wanted.some(({ seen }) => seen?.alone)) throw new Refusal(ALONE);
+        together(wanted.flatMap(({ seen }) => seen ?? []));
         const into = await spots.intoOf(spot, context);
         const around = await accounts.around(context);
         const take = async (seen: Seen | undefined, using: Context) => {
@@ -487,7 +560,19 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
         copier.begin();
         await list.rescan();
       }).catch(plainly),
+    takeBack: (id, context) =>
+      serial(async () => {
+        const { seat, copy } = await located(id, context);
+        if (!copy) throw new Refusal(GONE);
+        if (copy.taken !== undefined || !liveSeat(seat, now())) throw new Refusal(BACK);
+        await records.changeCopy(id, (kept) => {
+          kept.taken = now();
+        });
+        copier.begin();
+        await list.rescan();
+      }).catch(plainly),
     close() {
+      expiry.close();
       list.close();
       copier.close();
       panel.close();
