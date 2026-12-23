@@ -51,6 +51,8 @@ export type Route = (
 
 type Seat = Pick<SeatRecord, 'id' | 'agentId' | 'expiresAt'>;
 
+export type Described = (seat: Pick<Seat, 'id'>, home: string) => Promise<string>;
+
 export type Paused = Readonly<Record<string, string>>;
 
 export interface GuestAccounts extends Omit<Opening, 'quieted'> {
@@ -61,6 +63,7 @@ export interface GuestAccounts extends Omit<Opening, 'quieted'> {
   asked(seat: Seat, path: unknown, context: Context): Promise<Asked | { why: string } | undefined>;
   file: OpenFile;
   told(seat: Seat): Promise<string | undefined>;
+  describe(copies: Described): void;
   taken(seat: string, others: readonly string[]): Promise<boolean>;
   rest(seat: Seat): Promise<void>;
   ending(seat: Seat, context: Context): Promise<void>;
@@ -110,6 +113,16 @@ function pausing() {
     return reason ?? GATE_REASONS.paused;
   };
   return { paused, pause, why };
+}
+
+function describing() {
+  let copies: Described = async () => '';
+  return {
+    describe(next: Described) {
+      copies = next;
+    },
+    described: (seat: Seat, home: string) => copies(seat, home).catch(() => ''),
+  };
 }
 
 function preparing(
@@ -202,6 +215,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const { paused, pause, why: whyNot } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
   const mounts = (context: Context) => rooted(root, 'cat /proc/mounts', context);
+  const { describe, described } = describing();
   const prepare = preparing(root, users, { has, pause, now });
   const prepared = async (seat: Seat): Promise<Account> => {
     await begun();
@@ -244,11 +258,11 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     (await (await options.harness).snapshot(GuestsDoc, context))?.seats ?? {};
   const { quieted, ...opening } = openingOf({
     active,
-    root: client.fs,
+    root: client,
     users,
     mounts,
     ended: (seat, key) => gone.has(key) || over(seat, now()),
-    work: async (seat, context) => (await work(seat, context)).client.fs,
+    work: async (seat, context) => (await work(seat, context)).client,
     why({ id }, error, context) {
       const why = whyNot(id, error, context);
       return paused.value[id] ?? why;
@@ -329,8 +343,9 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       if (!active) return undefined;
       for (const name of Object.keys(NEEDED)) if (!(await has(name))) return undefined;
       const { home } = await accountOf(seat.id);
-      return toolsText(home, await has(NO_NETWORK));
+      return toolsText(home, await has(NO_NETWORK), await described(seat, home));
     },
+    describe,
     async taken(seat, others) {
       return active && sameKey(seat, others);
     },

@@ -3,7 +3,7 @@ import { scrubValues } from '../secrets/scrub.ts';
 import type { VaultState } from '../secrets/vault.ts';
 import { vaultHold } from '../secrets/view.ts';
 import type { State } from '../state.ts';
-import { type Checked, checked, type Entry, type Link } from './checking.ts';
+import { type Checked, checked, type Entry, type Link, sizeOf } from './checking.ts';
 import { within } from './clean-up.ts';
 import { type Around, absent } from './compare.ts';
 import { type FolderPreview, Refusal, said } from './folder-types.ts';
@@ -66,8 +66,6 @@ export const unlocked = (floor: State<VaultState> | undefined) => (): void => {
 };
 
 const none = (path: string): FolderPreview => ({ path, files: 0, bytes: 0, ignored: 0, left: [] });
-
-const sizeOf = (files: readonly Entry[]): number => files.reduce((sum, { size }) => sum + size, 0);
 
 function rowsOf({ secrets, left }: Checked, handles: ReadonlyMap<Entry, string>) {
   const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : 1);

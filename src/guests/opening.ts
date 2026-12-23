@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { Activity } from '../kernel/activity.ts';
-import type { KernelFs } from '../kernel/client.ts';
+import type { KernelClient } from '../kernel/client.ts';
 import type { KernelUser, UserClients } from '../kernel/users.ts';
 import { accountNamed, accountOf, isGuest } from './account.ts';
 import type { Around, Source } from './compare.ts';
@@ -11,8 +11,10 @@ const STILL_THERE =
 
 type Seat = Pick<SeatRecord, 'id' | 'agentId' | 'expiresAt'>;
 
+export type Opened = Source & { client: KernelClient; kept: boolean };
+
 export interface Opening {
-  files(seat: Seat, context: Context): Promise<Source | { why: string } | null>;
+  files(seat: Seat, context: Context, making?: boolean): Promise<Opened | { why: string } | null>;
   around(context: Context): Promise<Around>;
   noticing(activity: Activity): Activity;
   onWork(listener: () => void): () => void;
@@ -21,11 +23,11 @@ export interface Opening {
 
 export interface OpeningOptions {
   active: boolean;
-  root: KernelFs;
+  root: KernelClient;
   users: Pick<UserClients, 'users'>;
   mounts(context: Context): Promise<string>;
   ended(seat: Seat, key: string): boolean;
-  work(seat: Seat, context: Context): Promise<KernelFs>;
+  work(seat: Seat, context: Context): Promise<KernelClient>;
   why(seat: Seat, error: unknown, context: Context): string;
 }
 
@@ -38,16 +40,23 @@ export function openingOf(options: OpeningOptions): Opening {
   };
   const guests = async () => (await options.users.users.list()).filter(({ name }) => isGuest(name));
   return {
-    async files(seat, context) {
+    async files(seat, context, making = false) {
       if (!active) return null;
       const { key, home, user } = await accountOf(seat.id);
-      const known = (await guests()).find(({ name }) => name === user);
-      if (!known) return null;
-      const from = { home, uid: known.uid };
-      if (quiet.has(key)) return { ...from, fs: root };
+      const known = async () => (await guests()).find(({ name }) => name === user)?.uid;
+      const uid = await known();
+      if (uid === undefined && !making) return null;
+      const openedBy = async (client: KernelClient, kept: boolean): Promise<Opened> => ({
+        client,
+        fs: client.fs,
+        home,
+        uid: uid ?? ((await known()) as number),
+        kept,
+      });
+      if (quiet.has(key)) return openedBy(root, true);
       if (ended(seat, key)) return { why: STILL_THERE };
       return work(seat, context).then(
-        (fs) => ({ ...from, fs }),
+        (client) => openedBy(client, false),
         (error: unknown) => ({ why: why(seat, error, context) })
       );
     },

@@ -111,6 +111,7 @@ export function memoryFolder({ names = 'exact' } = {}) {
     statfs: () => ({ bsize: 4096, blocks: 1 << 20, bfree: 1 << 20 }),
   };
   let away = false;
+  const held = new Map();
   const links = new Set();
   const connect = async () => {
     if (away) throw fail('ENOTCONN', 'the linked computer');
@@ -121,6 +122,11 @@ export function memoryFolder({ names = 'exact' } = {}) {
       maxIo: 1 << 20,
       async call(op, body = {}) {
         if (!ops[op]) throw fail('ENOSYS', op);
+        const waiting = op === 'open' && held.get(namesOf(body.path).at(-1));
+        if (waiting) {
+          waiting.reached.resolve();
+          await waiting.going.promise;
+        }
         return ops[op](body) ?? {};
       },
       read: async (fh, offset, size) => handles.get(fh).bytes.slice(offset, offset + size),
@@ -153,6 +159,17 @@ export function memoryFolder({ names = 'exact' } = {}) {
     },
     comeBack() {
       away = false;
+    },
+    hold(name) {
+      const waiting = { reached: Promise.withResolvers(), going: Promise.withResolvers() };
+      held.set(name, waiting);
+      return {
+        reached: waiting.reached.promise,
+        go() {
+          held.delete(name);
+          waiting.going.resolve();
+        },
+      };
     },
   });
 }

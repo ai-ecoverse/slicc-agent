@@ -92,8 +92,24 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     const ran = await env.exec(command, options, context);
     if (!(ran.ok && ran.value.exitCode === 0) && !to.mounted) throw new Refusal(RIGHTS);
   };
+  const landed = async (
+    { into, seen, seat }: { into: string | null; seen: Seen; seat: Seat },
+    around: Around
+  ) => {
+    if (!into || `${into}/${seen.path}` !== seen.to) throw new Refusal(GONE);
+    const to = await picked(into, seat, around);
+    return { to, theirs: await checked(to, seen, around) };
+  };
   return {
     picked,
+    async remove(
+      from: { into: string | null; seen: Seen; seat: Seat },
+      around: Around
+    ): Promise<void> {
+      const { to } = await landed(from, around);
+      activity?.wrote(from.seen.to);
+      await to.client.fs.rm(from.seen.to);
+    },
     async homeOf(seat: Seat): Promise<Pick<Target, 'client' | 'home'>> {
       const cone = coneOf('', seat);
       return { client: await clientOf(cone), home: `/home/${cone}` };
@@ -109,15 +125,13 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
       around: Around,
       context: Context
     ): Promise<void> {
-      if (!into || `${into}/${seen.path}` !== seen.to) throw new Refusal(GONE);
-      const to = await picked(into, seat, around);
-      const theirs = await checked(to, seen, around);
+      const { to, theirs } = await landed({ into, seen, seat }, around);
       const { fs } = to.client;
       const made = `${dirname(seen.to)}/.slicc-${crypto.randomUUID()}`;
       await fs.mkdir(dirname(made));
       activity?.wrote(made);
       const write = async () => {
-        await checked(await picked(into, seat, around), seen, around);
+        await landed({ into, seen, seat }, around);
         context.abortSignal?.throwIfAborted();
         await fs.rename(made, seen.to);
       };
