@@ -1,11 +1,12 @@
 import { parentOf } from './script.ts';
 import type { Seen, Tree } from './trees.ts';
 
-export type Why = 'changed' | 'name' | 'way' | 'waits' | 'unsure';
+export type Why = 'changed' | 'name' | 'way' | 'unseen' | 'waits' | 'unsure';
 
 export type Step = { gone: string[]; cleared: string[]; write: string[] };
 
 export type Plan = {
+  restore: string[];
   steps: Step[];
   remove: string[];
   emptied: string[];
@@ -57,11 +58,20 @@ function wayOf(path: string, base: Tree, seen: Seen, going: ReadonlySet<string>)
   return seen.files.has(twin) ? removed(twin) : emptied(twin);
 }
 
-function sorted(base: Tree, made: Tree, seen: Seen, unfit: ReadonlySet<string>) {
-  const [write, remove, left] = [[] as string[], [] as string[], new Map<string, Why>()];
+export type Known = { unfit: ReadonlySet<string>; keeps: ReadonlySet<string> };
+
+export const unseenIn = (base: Tree, made: Tree): string[] =>
+  [...made.others].filter((path) => !base.others.has(path) && !base.files.has(path)).sort();
+
+function sorted(base: Tree, made: Tree, seen: Seen, { unfit, keeps }: Known) {
+  const [write, remove, thinned] = [[] as string[], [] as string[], [] as string[]];
+  const left = new Map<string, Why>(unseenIn(base, made).map((path) => [path, 'unseen']));
   for (const path of changedBy(base, made)) {
     const [was, now, there] = [base, made, seen].map((tree) => tree.files.get(path));
-    if (now === there) continue;
+    if (now === there) {
+      if (was !== undefined && now !== undefined && !keeps.has(path)) thinned.push(path);
+      continue;
+    }
     if (there !== was) left.set(path, 'changed');
     else if (now === undefined) {
       if (made.others.has(path)) left.set(path, 'way');
@@ -69,7 +79,7 @@ function sorted(base: Tree, made: Tree, seen: Seen, unfit: ReadonlySet<string>) 
     } else if (unfit.has(path)) left.set(path, 'name');
     else write.push(path);
   }
-  return { write, remove, left };
+  return { write, remove, thinned, left };
 }
 
 function emptiedBy(base: Tree, made: Tree, seen: Seen, going: ReadonlySet<string>): string[] {
@@ -87,13 +97,17 @@ function emptiedBy(base: Tree, made: Tree, seen: Seen, going: ReadonlySet<string
     .sort(deepest);
 }
 
-function stepsOf(ways: ReadonlyMap<string, Way>): Step[] {
-  const plain: Step = { gone: [], cleared: [], write: [] };
+function stepsOf(ways: ReadonlyMap<string, Way>, drops: (path: string) => boolean): Step[] {
+  const none = { gone: [], cleared: [] };
+  const [adding, dropping]: [Step, Step] = [
+    { ...none, write: [] },
+    { ...none, write: [] },
+  ];
   const steps: Step[] = [];
   for (const [path, way] of ways) {
     const taken = [...way.gone, ...way.cleared];
     if (!taken.length) {
-      plain.write.push(path);
+      (drops(path) ? dropping : adding).write.push(path);
       continue;
     }
     const shares = (step: Step) =>
@@ -107,55 +121,47 @@ function stepsOf(ways: ReadonlyMap<string, Way>): Step[] {
     }
     steps.push(joined);
   }
-  return plain.write.length ? [plain, ...steps] : steps;
+  return [adding, ...steps, dropping].filter(({ write }) => write.length);
 }
 
 function withheld(
-  base: Tree,
-  made: Tree,
   ways: Map<string, Way>,
   left: Map<string, Why>,
-  remove: readonly string[]
+  waiting: readonly string[],
+  drops: (path: string) => boolean
 ): void {
-  for (const path of remove) left.set(path, 'waits');
+  for (const path of waiting) left.set(path, 'waits');
   for (const [path, way] of ways)
-    if (way.gone.length || way.cleared.length) {
+    if (way.gone.length || way.cleared.length || drops(path)) {
       left.set(path, 'waits');
       ways.delete(path);
     }
-  for (let settled = false; !settled; ) {
-    const moved = new Set([...left.keys()].map((path) => made.files.get(path)));
-    const waits = [...ways.keys()].filter((path) => moved.has(base.files.get(path) ?? ''));
-    settled = !waits.length;
-    for (const path of waits) {
-      left.set(path, 'waits');
-      ways.delete(path);
-    }
-  }
 }
 
-export function planOf(
-  base: Tree,
-  made: Tree,
-  seen: Seen,
-  unfit: ReadonlySet<string> = new Set()
-): Plan {
-  const { write, remove, left } = sorted(base, made, seen, unfit);
+const NOTHING: Known = { unfit: new Set(), keeps: new Set() };
+
+export function planOf(base: Tree, made: Tree, seen: Seen, known: Known = NOTHING): Plan {
+  const { write, remove, thinned, left } = sorted(base, made, seen, known);
   const going = new Set(remove);
+  const drops = (path: string) => base.files.has(path) && !known.keeps.has(path);
   const ways = new Map<string, Way>();
   for (const path of write) {
     const way = wayOf(path, base, seen, going);
     if (way) ways.set(path, way);
     else left.set(path, 'way');
   }
-  if (left.size) withheld(base, made, ways, left, remove);
-  const steps = stepsOf(ways);
+  if (left.size) {
+    withheld(ways, left, [...remove, ...thinned], drops);
+    return { restore: thinned, steps: stepsOf(ways, drops), remove: [], emptied: [], left };
+  }
+  const steps = stepsOf(ways, drops);
   const first = new Set(steps.flatMap(({ gone }) => gone));
   const cleared = new Set(steps.flatMap((step) => step.cleared));
   return {
+    restore: [],
     steps,
-    remove: left.size ? [] : remove.filter((path) => !first.has(path)),
-    emptied: left.size ? [] : emptiedBy(base, made, seen, going).filter((dir) => !cleared.has(dir)),
+    remove: remove.filter((path) => !first.has(path)),
+    emptied: emptiedBy(base, made, seen, going).filter((dir) => !cleared.has(dir)),
     left,
   };
 }

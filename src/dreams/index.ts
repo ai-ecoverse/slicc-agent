@@ -157,7 +157,6 @@ export function setupDreams(
       const host = await ready;
       const minutes = (await settings(context)).idleMinutes;
       const cone = idleCone(host.agents.state(), conversationId, minutes);
-      await sweep(context);
       if (cone && first) await enqueue(cone, 'idle', context);
       else if (cone) await again([cone], context);
     },

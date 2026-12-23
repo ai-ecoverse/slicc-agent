@@ -213,10 +213,8 @@ async function finish(
   const kernel = (await deps.attached()).kernel;
   await restoreBundle(kernel, input, owner);
   const { outcome, kept, problem } = await landCopy(kernel, input, task.checkpoint.outcome);
-  if (problem) {
-    await tellAbout(await deps.attached(), job, landLick(job), context);
-    void deps.sweep(BACKGROUND_CONTEXT);
-  }
+  if (problem) await tellAbout(await deps.attached(), job, landLick(job), context);
+  if (input?.copy) void deps.sweep(BACKGROUND_CONTEXT);
   const dreamt = job.kind === 'memory' && outcome.state === 'done';
   const place = placeOf(host.home, job.cone) as Place;
   const after = dreamt ? await textHash(await memoryText(host, place, context)) : '';

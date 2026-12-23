@@ -8,6 +8,7 @@ import { look, REMEMBERED_MS, tree, treeIf } from './trees.ts';
 
 export const HIDDEN = '.slicc-dream-in-progress-';
 export const PENDING = `${COPIES}/hidden`;
+const LOCK = `${PENDING}.pid`;
 
 export type Place = Pick<Copy, 'live' | 'source' | 'owner'> & {
   name: string;
@@ -161,14 +162,14 @@ export async function sweepHidden(shell: Shell, context: Context): Promise<boole
   const lines = read.out.split('\n');
   for (let at = 0; at + 5 < lines.length; at += 6) {
     const [name = '', state, owner = '', source = '', live = '', saved = ''] = lines.slice(at);
-    const lock = `${PENDING}.pid`;
-    const place: Place = { name, source, live, saved, lock, ...(owner ? { owner } : {}) };
+    const place: Place = { name, source, live, saved, lock: LOCK, ...(owner ? { owner } : {}) };
     try {
       if (!(await isOpen(shell, place, context))) continue;
       if (state === 'settled') await removed(shell, place, context);
       else await settleHidden(shell, place, true, context);
     } catch {}
   }
-  const left = await run(shell, script, context).catch(() => undefined);
+  const after = `rm -f -- ${quote(LOCK)}\n${script}`;
+  const left = await run(shell, after, context).catch(() => undefined);
   return Boolean(left?.out);
 }

@@ -19,11 +19,12 @@ const REASONS: [Why, (live: string) => string][] = [
   ],
   ['unsure', () => "SLICC couldn't look whether these are written"],
   ['way', () => 'Not written, because something else is in the way'],
-  ['waits', () => 'So nothing was removed, and these are as before'],
+  ['unseen', () => "Links and hidden files aren't written"],
+  ['waits', () => 'So no old text was removed, and these are as before'],
 ];
 
 export function landedNote(live: string, result: Landed): string {
-  const { left, unseen, lost, gone, found, saved, stopped } = result;
+  const { left, lost, gone, found, saved, stopped } = result;
   const notes: string[] = [];
   if (stopped)
     notes.push(
@@ -40,9 +41,8 @@ export function landedNote(live: string, result: Landed): string {
     );
   if (found.length)
     notes.push(`Changed while they were removed, and kept in ${saved}/found: ${named(found)}.`);
-  if (saved && (stopped || lost.length))
+  if (saved && (stopped || lost.length || left.length))
     notes.push(`The files as they were before are in ${saved} for ${SAVED_DAYS} days.`);
-  if (unseen.length) notes.push(`Links and hidden files aren't written: ${named(unseen)}.`);
   if (stopped || lost.length || gone.length || left.length) notes.push(AGAIN);
   return notes.join(' ');
 }

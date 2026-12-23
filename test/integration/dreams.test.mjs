@@ -356,7 +356,7 @@ test("dreams: a mounted folder of the computer the owner lists is dreamt over as
   assert.match(seen.read, /old\\n/);
   assert.match(
     seen.listed,
-    /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\. Kept as changed in \/mnt\/kb\/wiki during the dream: both\.md\. Not written, because something else is in the way: mixed\. So nothing was removed, and these are as before: Case\.md, gone\.md, .*\. The next dream files these turns again\.$/m
+    /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\. Kept as changed in \/mnt\/kb\/wiki during the dream: both\.md\. Not written, because something else is in the way: mixed\. So no old text was removed, and these are as before: Case\.md, gone\.md, .*\. The files as they were before are in \S+ for 30 days\. The next dream files these turns again\.$/m
   );
   const [who] = /dream-[0-9a-f]{10}/.exec(seen.after) ?? [];
   assert.deepEqual(seen.after.trim().split('\n'), [
@@ -421,12 +421,9 @@ test('dreams: a file in a mounted folder saved after the write-back first read i
   );
   assert.match(
     seen.listed,
-    /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\. Kept as changed in \/mnt\/kb\/wiki during the dream: edited\.md, gone\.md, group\/x\.md, new\.md\. Not written, because something else is in the way: group\. The next dream files these turns again\.$/m
+    /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\. Kept as changed in \/mnt\/kb\/wiki during the dream: edited\.md, gone\.md, group\/x\.md, new\.md\. Not written, because something else is in the way: group\. So no old text was removed, and these are as before: fine\.md\. The files as they were before are in \S+ for 30 days\. The next dream files these turns again\.$/m
   );
-  assert.equal(
-    seen.after,
-    'edited.md fine.md gone.md group new.md\nlate\ndreamt\nlate\nlate\nlate\n'
-  );
+  assert.equal(seen.after, 'edited.md fine.md gone.md group new.md\nlate\nold\nlate\nlate\nlate\n');
 });
 
 test('dreams: a folder a linked machine shares gets what the dream added, edited, removed and replaced in its subfolders', async (t) => {
@@ -523,7 +520,7 @@ test('dreams: a folder in a mounted host folder that becomes a link to one outsi
   assert.equal(seen.outside, 'old.md\ntheirs\n');
   assert.match(
     seen.listed,
-    /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\. Not written, because something else is in the way: zone\/new\.md\. The next dream files these turns again\.$/m
+    /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\. Not written, because something else is in the way: zone\/new\.md\. (So no old text was removed, and these are as before: zone\/old\.md\. )?The files as they were before are in \S+ for 30 days\. The next dream files these turns again\.$/m
   );
 });
 
@@ -831,7 +828,7 @@ const WIKI = '#!/bin/bash\n[ "$*" = "config get root" ] && cat "$HOME/.config/wi
 
 const OWN_DREAM = ['id -un > who.txt', 'cat mine.md > copy.md', 'echo more >> roots.md'].join('; ');
 
-test("dreams: a root the cone names in its wiki config is refused unless it is the cone's own folder in its home, and then only what the cone owns is granted", async (t) => {
+test("dreams: a root the cone names in its wiki config is refused unless it is the cone's own folder in its home, and then only what the cone may change is changed", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -1042,7 +1039,7 @@ const bundles = (...roots) =>
     })}' > /etc/slicc/agent/settings.json`,
   ].join(' && ');
 
-test("dreams: with a copy of the bundle or without, a dream's bash runs as its own user even when it only reads, and what the cone alone can read comes from the read tool, over a connection that starts no process", async (t) => {
+test("dreams: for a bundle in the cone's home or elsewhere, a dream's bash runs as its own user even when it only reads, and what the cone alone can read comes from the read tool, over a connection that starts no process", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.goto('/');
@@ -1440,7 +1437,12 @@ test("dreams: a dream that was skipped because its programs can't be cut off fro
       await when([every(200)], () => tries() >= first + 4, 'four more tries');
       const quiet = await window.told(1);
       window.refuse();
-      await window.settled('done');
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -s /home/cone/kb/seen.md')).status === 0,
+        'the filed turns'
+      );
+      await window.settled();
       const turns = await window.turns();
       window.refuse('ENOSYS', given.add);
       await window.byHand();
@@ -1651,7 +1653,10 @@ test('dreams: dream.allow.tools lets a dream call codemode and MCP tools by name
   assert.match(one[1], /^Script failed[\s\S]*mcp__srv__write/);
   assert.match(one[2], /Tool mcp__srv__write is not available/);
   assert.match(one[3], /^Script failed[\s\S]*Refused: curl isn't allowed in a dream\./);
-  assert.match(one[4], /^Script failed[\s\S]*This dream writes only under \/srv\/kb\./);
+  assert.match(
+    one[4],
+    /^Script failed[\s\S]*This dream writes only under \/var\/lib\/\S+\/bundle\./
+  );
   assert.notEqual(seen.outside, 0);
   assert.match(two[0], /^Script completed[\s\S]*read ran[\s\S]*write ran/);
   assert.match(two[1], /write ran/);

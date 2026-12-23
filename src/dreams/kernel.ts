@@ -12,7 +12,7 @@ export const DREAM_UMASK = 0o002;
 export const DREAM_HOME_MODE = 0o700;
 export const SOURCES = 'sources';
 export const TEMP = 'tmp';
-export const SHARED_GROUPS = new Set(['root', 'sudo', 'users', 'nogroup', 'wheel', 'adm']);
+export const EVERYONE = 'users';
 
 export type Bundle = { root: string; key: string; user: string; home: string; agentId: string };
 
@@ -25,11 +25,7 @@ export interface DreamKernel {
   readonly root: Shell;
   readonly users: boolean;
   coneEnv(cone: string): Promise<Shell | undefined>;
-  user(
-    bundle: Bundle,
-    leaves: readonly string[],
-    cone: string
-  ): Promise<Pick<ExecutionEnv, 'createDir' | 'writeFile'>>;
+  user(bundle: Bundle, cone: string): Promise<Pick<ExecutionEnv, 'createDir' | 'writeFile'>>;
   open(bundle: Bundle, cone: string): Promise<void>;
   cut(bundle: Bundle): boolean;
   route(bundle: Bundle): Promise<EnvRoute>;
@@ -74,19 +70,7 @@ export function ancestors(root: string): string[] {
   return parts.slice(0, -1).map((_part, at) => `/${parts.slice(0, at + 1).join('/')}`);
 }
 
-export type Reach = { root: string; owner: string; groups: string[] } | { problem: string };
-
-type Stat = { type: string; owner: string; group: string; mode: number };
-
-function stats(text: string): Map<string, Stat> {
-  const found = new Map<string, Stat>();
-  for (const line of text.split('\n')) {
-    const [path, type, owner, group, mode, ...rest] = line.split('\t');
-    if (path && type && owner && group && mode && !rest.length)
-      found.set(path, { type, owner, group, mode: Number.parseInt(mode, 8) });
-  }
-  return found;
-}
+export type Reach = { root: string; owner: string } | { problem: string };
 
 export const SYSTEM_DIRS = [
   '/bin',
@@ -115,48 +99,16 @@ export function refused(root: string): string | null {
   return null;
 }
 
-export function reachOf(root: string, text: string, copied = false): Reach {
-  const wrong = refused(root);
-  if (wrong) return { problem: wrong };
-  const found = stats(text);
-  const top = found.get(root);
-  if (top?.type !== 'directory') return { problem: `${root} is not a directory` };
-  if (copied) return { root, owner: top.owner, groups: [] };
-  const groups = new Set<string>();
-  for (const dir of ancestors(root)) {
-    const stat = found.get(dir);
-    if (!stat) return { problem: `${dir} can't be read` };
-    if (stat.mode & 0o001) continue;
-    if (stat.mode & 0o010 && !SHARED_GROUPS.has(stat.group)) {
-      groups.add(stat.group);
-      continue;
-    }
-    return {
-      problem: `${dir} (${stat.owner}:${stat.group}, ${stat.mode.toString(8)}) lets nobody else through, so the dream's user can't reach ${root}`,
-    };
-  }
-  return { root, owner: top.owner, groups: [...groups].sort() };
-}
-
-export async function reach(
-  shell: Shell,
-  root: string,
-  context: Context,
-  copied: (canonical: string) => Promise<boolean> = async () => false
-): Promise<Reach> {
+export async function reach(shell: Shell, root: string, context: Context): Promise<Reach> {
   const real = await run(shell, `realpath -e -- ${quote(root)}`, context);
   const canonical = real.out.trim();
   if (real.code !== 0 || !canonical.startsWith('/')) return { problem: `${root} doesn't exist` };
-  const listed = await run(
-    shell,
-    `stat -c '%n\t%F\t%U\t%G\t%a' -- ${[canonical, ...ancestors(canonical)].map(quote).join(' ')}`,
-    context
-  );
-  return reachOf(canonical, listed.out, await copied(canonical));
-}
-
-export function grantScript(bundle: Bundle, root: string): string {
-  return `chgrp -hR -- ${quote(bundle.user)} ${quote(root)} && chmod -R g+rwX -- ${quote(root)}`;
+  const wrong = refused(canonical);
+  if (wrong) return { problem: wrong };
+  const { out } = await run(shell, `stat -c '%F\t%U' -- ${quote(canonical)}`, context);
+  const [type, owner] = out.trim().split('\t');
+  if (type !== 'directory' || !owner) return { problem: `${canonical} is not a directory` };
+  return { root: canonical, owner };
 }
 
 export function coneProblem(root: string, owner: string, cone: string): string | null {
@@ -164,13 +116,6 @@ export function coneProblem(root: string, owner: string, cone: string): string |
     return `${root} is outside cone ${cone}'s home: a bundle elsewhere must be one the owner lists in dream.bundles`;
   if (owner !== cone) return `${root} belongs to ${owner}, not to cone ${cone}`;
   return null;
-}
-
-export function coneGrantScripts(bundle: Bundle, root: string, cone: string) {
-  return {
-    root: `chown -hR --from=${quote(cone)} -- ${quote(`:${bundle.user}`)} ${quote(root)}`,
-    cone: `chmod -R g+rwX -- ${quote(root)} 2>/dev/null; exit 0`,
-  };
 }
 
 export function restoreScript(bundle: Bundle, root: string, owner: string): string {
@@ -238,6 +183,16 @@ export function dreamKernel(options: {
     const spec = { name, homeMode: DREAM_HOME_MODE, umask: DREAM_UMASK };
     await asked(users().users.add(spec));
   };
+  const leaveGroups = async ({ user }: Bundle) => {
+    const { groups } = users();
+    const all = await groups.list().catch((error: { code?: unknown }) => {
+      if (error.code === 'ENOSYS') return [];
+      throw error;
+    });
+    for (const { name, members } of all)
+      if (members.includes(user) && name !== user && name !== EVERYONE)
+        await groups.removeMember(name, user);
+  };
   const client = async (bundle: Bundle): Promise<KernelClient> =>
     asked(users().client(bundle.agentId, bundle.user));
   const reader = async (bundle: Bundle, cone: string): Promise<KernelClient> =>
@@ -254,10 +209,10 @@ export function dreamKernel(options: {
     root: options.root,
     users: pool !== undefined,
     coneEnv: async (cone) => (people ? people.envOfAgent(`cone:${cone}`) : options.root),
-    async user(bundle, leaves, cone) {
+    async user(bundle, cone) {
       cut.delete(bundle.key);
       await add(bundle);
-      for (const group of leaves) await users().groups.removeMember(group, bundle.user);
+      await leaveGroups(bundle);
       await users().drop(bundle.agentId);
       return new SliccKernelEnv(await both(bundle, cone), { cwd: bundle.home });
     },

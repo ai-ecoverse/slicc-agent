@@ -82,12 +82,14 @@ function fillScript(copy: From & Places): string {
 
 export function copyScript(bundle: Bundle, copy: From & Places): string {
   const [dir, base, at] = [copy.dir, copy.base, parentOf(copy.dir)].map(quote);
+  const [live, user] = [copy.live, bundle.user].map(quote);
   return [
     'set -e',
     'shopt -s dotglob nullglob',
     ...waited(copy),
     `(umask 022 && mkdir -p -- ${quote(COPIES)})`,
     claimed,
+    `[ "$(stat -c %G -- ${live})" != ${user} ] || chown -hR --from=:${user} -- ":$(id -gn -- ${quote(copy.owner)})" ${live}`,
     `rm -f -- ${quote(resultAt(copy))}`,
     dropped(copy),
     'umask 077',

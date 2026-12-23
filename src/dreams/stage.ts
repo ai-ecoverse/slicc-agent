@@ -6,26 +6,13 @@ import type { Line } from '../memory/extract.ts';
 import { MemoryOriginDoc } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import type { Place } from '../memory/store.ts';
-import {
-  type Copy,
-  copyOf,
-  type From,
-  type Mount,
-  makeCopy,
-  mounted,
-  removeCopy,
-  resultAt,
-} from './copy.ts';
+import { type Copy, copyOf, type From, makeCopy, mounted, removeCopy, resultAt } from './copy.ts';
 import { PENDING, sweepHidden } from './hidden.ts';
 import {
   type Bundle,
   bundleOf,
-  CommandFailed,
-  coneGrantScripts,
   coneProblem,
   type DreamKernel,
-  grantScript,
-  type Ran,
   reach,
   restoreScript,
   run,
@@ -75,24 +62,9 @@ async function sourcesOf(staging: Staging, context: Context): Promise<string[]> 
   return cleaned([await originsMarked(memory, place.scope, origins), transcriptOf(lines)]);
 }
 
-async function grant(
-  kernel: DreamKernel,
-  shell: Shell,
-  target: { bundle: Bundle; root: string; job: Job },
-  context: Context
-): Promise<Ran> {
-  const { bundle, root, job } = target;
-  if (job.chosen === 'owner') return run(kernel.root, grantScript(bundle, root), context);
-  const scripts = coneGrantScripts(bundle, root, job.cone);
-  const grouped = await run(kernel.root, scripts.root, context);
-  return grouped.code === 0 ? run(shell, scripts.cone, context) : grouped;
-}
-
 type Site = {
   bundle: Bundle;
-  shell: Shell;
-  reached: { root: string; owner: string; groups: string[] };
-  from: From | undefined;
+  from: From;
 };
 
 async function siteOf(
@@ -106,23 +78,17 @@ async function siteOf(
   if (!shell) return { problem: `cone ${job.name}'s environment can't be resolved` };
   if ((await mounted(kernel.root, bundle.root, context))?.empty)
     return { problem: `the folder of ${bundle.root} isn't open: insert it again in Files` };
-  const at: { mount: Mount | null } = { mount: null };
-  const reached = await reach(shell, bundle.root, context, async (canonical) => {
-    at.mount = await mounted(kernel.root, canonical, context);
-    return at.mount !== null;
-  });
-  const outside = at.mount;
+  const reached = await reach(shell, bundle.root, context);
   if ('problem' in reached) return reached;
   const theirs = owned ? null : coneProblem(reached.root, reached.owner, job.cone);
   if (theirs) return { problem: theirs };
+  const outside = await mounted(kernel.root, reached.root, context);
   if (outside && !owned)
     return {
       problem: `${reached.root} is a mounted folder outside SLICC: only the owner can have dreams write there, by listing it in dream.bundles`,
     };
-  const { root: live, owner, groups } = reached;
-  const from =
-    outside || groups.length ? { live, source: outside?.source ?? '', owner } : undefined;
-  return { bundle, shell, reached, from };
+  const { root: live, owner } = reached;
+  return { bundle, from: { live, source: outside?.source ?? '', owner } };
 }
 
 export async function unavailable(
@@ -139,12 +105,10 @@ export async function unavailable(
   }
 }
 
-async function undone(kernel: DreamKernel, job: Job, { bundle, reached, from }: Site) {
-  const copy = from && copyOf(bundle, from);
-  const real = copy?.dir ?? reached.root;
-  const input = { ...job, bundle, real, ...(copy ? { copy } : {}) };
-  await restoreBundle(kernel, input, reached.owner);
-  if (copy) await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
+async function undone(kernel: DreamKernel, job: Job, { bundle, from }: Site) {
+  const copy = copyOf(bundle, from);
+  await restoreBundle(kernel, { ...job, bundle, real: copy.dir, copy }, from.owner);
+  await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
 }
 
 export async function stageBundle(
@@ -155,20 +119,13 @@ export async function stageBundle(
   const { job } = staging;
   const site = await siteOf(kernel, job, context);
   if ('problem' in site) return site;
-  const { bundle, shell, reached, from } = site;
+  const { bundle, from } = site;
   try {
-    const env = await kernel.user(bundle, reached.groups, job.cone);
-    if (from) {
-      await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
-      await sweepHidden(kernel.root, BACKGROUND_CONTEXT);
-    }
-    const copy = from && (await makeCopy(kernel.root, bundle, from, context));
-    if (!copy) {
-      const granted = await grant(kernel, shell, { bundle, root: reached.root, job }, context);
-      if (granted.code !== 0)
-        throw new CommandFailed(`the dream's user couldn't be given ${reached.root}`, granted.err);
-    }
-    return await stageSources(staging, { bundle, env, reached, copy }, context);
+    const env = await kernel.user(bundle, job.cone);
+    await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
+    await sweepHidden(kernel.root, BACKGROUND_CONTEXT);
+    const copy = await makeCopy(kernel.root, bundle, from, context);
+    return await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);
   } catch (error) {
     await undone(kernel, job, site);
     throw error;
@@ -178,17 +135,16 @@ export async function stageBundle(
 type Target = {
   bundle: Bundle;
   env: Awaited<ReturnType<DreamKernel['user']>>;
-  reached: { root: string; owner: string };
-  copy: Copy | undefined;
+  owner: string;
+  copy: Copy;
 };
 
 async function stageSources(
   staging: Staging,
-  { bundle, env, reached, copy }: Target,
+  { bundle, env, owner, copy }: Target,
   context: Context
 ): Promise<Staged> {
   const { job } = staging;
-  const real = copy?.dir ?? reached.root;
   const [marked = '', turns = ''] = await sourcesOf(staging, context);
   const dir = `${bundle.home}/${SOURCES}`;
   const config = `${bundle.home}/.config/wiki`;
@@ -200,11 +156,11 @@ async function stageSources(
   );
   await written(env.createDir(config, { recursive: true }, context));
   await written(
-    env.writeFile(`${config}/config.json`, `${JSON.stringify({ root: real })}\n`, context)
+    env.writeFile(`${config}/config.json`, `${JSON.stringify({ root: copy.dir })}\n`, context)
   );
   return {
-    input: { ...job, from: staging.from, bundle, real, ...(copy ? { copy } : {}) },
-    owner: reached.owner,
+    input: { ...job, from: staging.from, bundle, real: copy.dir, copy },
+    owner,
   };
 }
 
