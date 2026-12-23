@@ -1,6 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ConversationId } from '@earendil-works/pi-durable';
+import { quote } from '../kernel/env.ts';
 import type { Line } from '../memory/extract.ts';
 import { MemoryOriginDoc } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
@@ -8,14 +9,14 @@ import type { Place } from '../memory/store.ts';
 import {
   type Copy,
   copyOf,
-  dropCopy,
   type From,
-  keptNote,
   type Mount,
   makeCopy,
   mounted,
-  writeBack,
+  removeCopy,
+  resultAt,
 } from './copy.ts';
+import { PENDING, sweepHidden } from './hidden.ts';
 import {
   type Bundle,
   bundleOf,
@@ -33,9 +34,12 @@ import {
   TEMP,
   Unavailable,
 } from './kernel.ts';
+import { AGAIN, landedNote } from './note.ts';
 import type { DreamInput, Job } from './prompts.ts';
+import { NotSaved, pruneSaved } from './saved.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
 import type { Outcome } from './state.ts';
+import { dropCopy, writeBack } from './write.ts';
 
 type Wrote = { ok: true } | { ok: false; error: { message: string } };
 
@@ -154,6 +158,10 @@ export async function stageBundle(
   const { bundle, shell, reached, from } = site;
   try {
     const env = await kernel.user(bundle, reached.groups, job.cone);
+    if (from) {
+      await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
+      await sweepHidden(kernel.root, BACKGROUND_CONTEXT);
+    }
     const copy = from && (await makeCopy(kernel.root, bundle, from, context));
     if (!copy) {
       const granted = await grant(kernel, shell, { bundle, root: reached.root, job }, context);
@@ -213,19 +221,58 @@ export async function restoreBundle(
   await kernel.drop(input.bundle, input.cone).catch(() => undefined);
 }
 
+export type Settled = { outcome: Outcome; kept: boolean; problem?: string };
+
+async function resultOf(
+  shell: Shell,
+  copy: Copy,
+  id: string,
+  context: Context
+): Promise<Settled | undefined> {
+  const read = await run(shell, `cat -- ${quote(resultAt(copy))} 2>/dev/null`, context);
+  try {
+    const known = JSON.parse(read.out) as { id: string; settled: Settled };
+    return known.id === id ? known.settled : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function keepResult(
+  shell: Shell,
+  copy: Copy,
+  id: string,
+  settled: Settled,
+  context: Context
+): Promise<void> {
+  const at = quote(resultAt(copy));
+  const text = quote(JSON.stringify({ id, settled }));
+  await run(shell, `printf '%s' ${text} > ${at}.part && mv -T -- ${at}.part ${at}`, context);
+}
+
+export async function tidyCopy(
+  kernel: DreamKernel | undefined,
+  input: DreamInput | undefined
+): Promise<void> {
+  if (!kernel || !input?.copy) return;
+  const script = `rm -f -- ${quote(resultAt(input.copy))}; rmdir --ignore-fail-on-non-empty -- ${quote(PENDING)}`;
+  await run(kernel.root, script, BACKGROUND_CONTEXT).catch(() => undefined);
+}
+
 export async function landCopy(
   kernel: DreamKernel | undefined,
   input: DreamInput | undefined,
   outcome: Outcome
-): Promise<{ outcome: Outcome; kept: boolean }> {
+): Promise<Settled> {
   const copy = input?.copy;
   if (!copy) return { outcome, kept: false };
   if (!kernel) return { outcome: unwritten(copy, outcome), kept: true };
-  const landed = await writtenBack(kernel, copy, outcome);
-  const settled = await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
-  if (!settled) return landed;
-  const note = [landed.outcome.note, settled].filter(Boolean).join(' ');
-  return { outcome: { ...landed.outcome, note }, kept: true };
+  const known = await resultOf(kernel.root, copy, input.id, BACKGROUND_CONTEXT);
+  const settled = known ?? (await landed(kernel.root, copy, outcome));
+  if (!known) await keepResult(kernel.root, copy, input.id, settled, BACKGROUND_CONTEXT);
+  await removeCopy(kernel.root, copy, BACKGROUND_CONTEXT);
+  await pruneSaved(kernel.root, BACKGROUND_CONTEXT);
+  return settled;
 }
 
 function unwritten(copy: Copy, outcome: Outcome): Outcome {
@@ -234,16 +281,25 @@ function unwritten(copy: Copy, outcome: Outcome): Outcome {
   return { state: 'failed', note };
 }
 
-async function writtenBack(kernel: DreamKernel, copy: Copy, outcome: Outcome) {
-  if (outcome.state !== 'done') return { outcome, kept: false };
+const noted = (state: Outcome['state'], ...notes: (string | null)[]): Outcome => ({
+  state,
+  note: notes.filter(Boolean).join(' ') || null,
+});
+
+async function landed(shell: Shell, copy: Copy, outcome: Outcome): Promise<Settled> {
   try {
-    const note = keptNote(copy.live, await writeBack(kernel.root, copy, BACKGROUND_CONTEXT));
-    if (!note) return { outcome, kept: false };
-    return {
-      outcome: { ...outcome, note: [outcome.note, note].filter(Boolean).join(' ') },
-      kept: true,
-    };
+    if (outcome.state !== 'done') {
+      const left = await dropCopy(shell, copy, BACKGROUND_CONTEXT);
+      return { outcome: noted(outcome.state, outcome.note, left), kept: left !== '' };
+    }
+    const result = await writeBack(shell, copy, BACKGROUND_CONTEXT);
+    const note = landedNote(copy.live, result);
+    if (result.stopped || result.lost.length || result.gone.length)
+      return { outcome: noted('failed', note), kept: true, problem: note };
+    return { outcome: noted('done', outcome.note, note), kept: result.left.length > 0 };
   } catch (error) {
-    return { outcome: { state: 'failed' as const, note: (error as Error).message }, kept: true };
+    const note = `the dream's changes weren't written to ${copy.live}: ${(error as Error).message}. ${AGAIN}`;
+    const state = error instanceof NotSaved ? 'skipped' : 'failed';
+    return { outcome: noted(state, note), kept: true, problem: note };
   }
 }

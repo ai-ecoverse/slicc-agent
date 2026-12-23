@@ -1,5 +1,5 @@
 import { type Dreams, dreamRequest } from '@ai-ecoverse/pi-durable-extras/dream';
-import type { Context } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import {
   type ConversationId,
   defineTask,
@@ -11,17 +11,19 @@ import {
   type Tx,
 } from '@earendil-works/pi-durable';
 import { distinctTaints } from '../guests/guard.ts';
+import type { LickEvent } from '../licks/licks.ts';
 import { textHash } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import { type Place, placeOf } from '../memory/store.ts';
 import { CommandFailed, UNAVAILABLE, Unavailable } from './kernel.ts';
 import type { DreamInput, Job } from './prompts.ts';
-import { landCopy, linesSince, restoreBundle, stageBundle } from './stage.ts';
+import { landCopy, linesSince, restoreBundle, stageBundle, tidyCopy } from './stage.ts';
 import {
   cutLick,
   type DreamAttach,
   DreamsDoc,
   type DreamsState,
+  landLick,
   marked,
   marksAt,
   type Outcome,
@@ -50,6 +52,7 @@ export type RunnerDeps = {
   ready: Promise<Host>;
   attached(): Promise<DreamAttach>;
   dreaming: Pick<Dreams<DreamInput & JsonObject>, 'start' | 'state'>;
+  sweep(context: Context): Promise<void>;
 };
 
 const background = (conversation: number) => ({
@@ -70,6 +73,12 @@ async function memoryText(host: Host, place: Place, context: Context): Promise<s
   return (await host.files.read(place.file, context))?.text ?? '';
 }
 
+async function tellAbout(attached: DreamAttach, job: Job, lick: LickEvent, context: Context) {
+  const marks = await marksAt(attached, [job.root as string], context);
+  const all = distinctTaints([...(job.marks ?? []), ...marks]);
+  await attached.licks?.deliver(marked(lick, all), context).catch(() => undefined);
+}
+
 async function skipped(
   deps: RunnerDeps,
   runtime: Runtime,
@@ -78,12 +87,8 @@ async function skipped(
   context: Context
 ) {
   const doc = await runtime.snapshot(DreamsDoc, context);
-  if (doc?.told[job.cone] !== UNAVAILABLE) {
-    const attached = await deps.attached();
-    const marks = await marksAt(attached, [job.root as string], context);
-    const lick = marked(cutLick(job), distinctTaints([...(job.marks ?? []), ...marks]));
-    await attached.licks?.deliver(lick, context).catch(() => undefined);
-  }
+  if (doc?.told[job.cone] !== UNAVAILABLE)
+    await tellAbout(await deps.attached(), job, cutLick(job), context);
   const outcome: Outcome = { state: 'skipped', note: UNAVAILABLE };
   return ahead(runtime, { phase: 'finish', outcome, ...kept, again: true }, context);
 }
@@ -119,13 +124,7 @@ async function prepareKb(
   if ('problem' in staged) {
     const command = 'error' in staged && staged.error instanceof CommandFailed && staged.error.what;
     const lick = problemLick(job, command || staged.problem, Boolean(command));
-    const marks = [
-      ...(job.marks ?? []),
-      ...(await marksAt(attached, [job.root as string], context)),
-    ];
-    await attached.licks
-      ?.deliver(marked(lick, distinctTaints(marks)), context)
-      .catch(() => undefined);
+    await tellAbout(attached, job, lick, context);
     return ending(runtime, { state: 'failed', note: staged.problem }, context);
   }
   return ahead(
@@ -213,12 +212,16 @@ async function finish(
   const { input, owner, memory, again } = task.checkpoint;
   const kernel = (await deps.attached()).kernel;
   await restoreBundle(kernel, input, owner);
-  const { outcome, kept } = await landCopy(kernel, input, task.checkpoint.outcome);
+  const { outcome, kept, problem } = await landCopy(kernel, input, task.checkpoint.outcome);
+  if (problem) {
+    await tellAbout(await deps.attached(), job, landLick(job), context);
+    void deps.sweep(BACKGROUND_CONTEXT);
+  }
   const dreamt = job.kind === 'memory' && outcome.state === 'done';
   const place = placeOf(host.home, job.cone) as Place;
   const after = dreamt ? await textHash(await memoryText(host, place, context)) : '';
   if (dreamt) await host.changed(context).catch(() => undefined);
-  return runtime.commit(async (tx) => {
+  await runtime.commit(async (tx) => {
     const doc = await tx.doc(DreamsDoc);
     if (doc.running?.task === Number(task.id)) doc.running = null;
     doc.last[targetOf(job)] = {
@@ -239,6 +242,7 @@ async function finish(
     await next(tx, doc);
     return { status: 'terminal', outcome: { status: 'completed', result: outcome } };
   }, context);
+  await tidyCopy(kernel, input);
 }
 
 export function dreamRunner(deps: RunnerDeps) {
@@ -278,7 +282,7 @@ export function dreamRunner(deps: RunnerDeps) {
         await restoreBundle(kernel, checkpoint.input, checkpoint.owner);
         outcome = (await landCopy(kernel, checkpoint.input, outcome)).outcome;
       }
-      return runtime.commit(async (tx) => {
+      await runtime.commit(async (tx) => {
         const doc = await tx.doc(DreamsDoc);
         if (doc.running?.task === Number(task.id)) doc.running = null;
         doc.last[targetOf(task.input)] = {
@@ -289,6 +293,8 @@ export function dreamRunner(deps: RunnerDeps) {
         await next(tx, doc);
         return { status: 'terminal', outcome: { status: 'aborted' } };
       }, context);
+      if (checkpoint.phase !== 'prepare')
+        await tidyCopy((await deps.attached()).kernel, checkpoint.input);
     },
   });
   return { runner, next };
