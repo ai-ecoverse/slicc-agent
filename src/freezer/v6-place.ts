@@ -400,7 +400,7 @@ function nextSteps(run: Run, mounts: readonly string[]): string[] {
       : []),
     ...(notes.crons.length
       ? [
-          `Turn crons on with sudo crontab -u <user> -e: remove the leading "# " from a job's two lines.`,
+          'To turn a cron on, thaw its conversation and ask Sliccy there to do it. By hand: run `sudo crontab -u <user> -l > crons.txt`, remove the leading "# " from the job\'s two lines in crons.txt, then run `sudo crontab -u <user> crons.txt`.',
         ]
       : []),
     ...(notes.webhooks.length
