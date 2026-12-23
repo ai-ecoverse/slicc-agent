@@ -37,17 +37,27 @@ const CALLS = [
 
 async function boot(
   page,
-  { steps = [], prepare = [], old, seats = ['Anna'], tools = 'user', packages = {} }
+  { steps = [], prepare = [], old, seats = ['Anna'], tools = 'user', packages = {}, extra = [] }
 ) {
   await page.goto('/');
   await staged(
     page,
     'the agent with kernel users',
-    async ({ steps, prepare, old, seats, tools, packages }) => {
+    async ({ steps, prepare, old, seats, tools, packages, extra }) => {
       const { bootKernel } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const { memoryFolder } = await import('/hostfs-memory.js');
-      const r = { calls: {}, ports: {}, connected: [], asked: [], sent: [], removed: [] };
+      const r = {
+        open: null,
+        broken: false,
+        tries: 0,
+        calls: {},
+        ports: {},
+        connected: [],
+        asked: [],
+        sent: [],
+        removed: [],
+      };
       const offline = (request, _owner, stamp, caller) => {
         const { user } = caller ?? stamp ?? {};
         r.sent.push([user, request.url]);
@@ -56,9 +66,15 @@ async function boot(
           code: 'EACCES',
         });
       };
+      r.media = [];
+      r.picked = await (await navigator.storage.getDirectory()).getDirectoryHandle('picked', {
+        create: true,
+      });
       const kernel = await bootKernel(packages, {
         users: 'enforce',
         hostfs: memoryFolder(),
+        requestDirectory: async () => r.picked,
+        onMountPending: (medium) => r.media.push(medium),
         network: { transport: { traits: {}, fetch: async (...args) => offline(...args) } },
         approve: async (request) => {
           r.asked.push(request.argv.join(' '));
@@ -80,6 +96,7 @@ async function boot(
         homeMode: 0o710,
         umask: 0o077,
       });
+      await r.root('mkdir -p /mnt/linked /mnt/picked; chown root:cone /mnt; chmod 750 /mnt');
       for (const script of prepare) await r.as('cone', script);
       const recorded = (port, calls) => {
         const { port1: near, port2: far } = new MessageChannel();
@@ -108,6 +125,10 @@ async function boot(
           if (!options?.user) return kernel.connect();
           const { agentId, ...rest } = options;
           r.connected.push(options);
+          if (r.open && options.user.startsWith('guest-'))
+            throw Object.assign(new Error(`${r.open} is open to guests, so none can work.`), {
+              code: 'ENOTSUP',
+            });
           const port = await kernel.connect({
             ...rest,
             tag: JSON.stringify({ kind: 'agent', agentId }),
@@ -119,7 +140,11 @@ async function boot(
         },
         users: {
           mode: kernel.users.mode,
-          list: () => kernel.users.list(),
+          list: async () => {
+            r.tries += Number(r.broken);
+            if (r.broken) throw new Error('the users can’t be read');
+            return kernel.users.list();
+          },
           add: async (spec) => {
             if (old === 'bios' && spec.name.startsWith('guest-'))
               throw Object.assign(new Error('refused'), { code: 'EPERM' });
@@ -131,13 +156,19 @@ async function boot(
           },
         },
         groups: kernel.groups,
-        ...(old === 'kernel' ? {} : { supports: (name) => kernel.supports(name) }),
+        ...(old === 'kernel'
+          ? {}
+          : {
+              supports: (name) =>
+                name === 'mounts-agents-only' ? old !== 'page' : kernel.supports(name),
+            }),
       };
-      const query = new URLSearchParams([
-        ['persist', '/session'],
-        ...steps.map((step) => ['step', JSON.stringify(step)]),
-      ]);
-      r.start = async () => {
+      r.start = async (script = steps) => {
+        const query = new URLSearchParams([
+          ['persist', '/session'],
+          ...extra,
+          ...script.map((step) => ['step', JSON.stringify(step)]),
+        ]);
         r.owner = await startTracked({
           worker: () => {
             r.worker = new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' });
@@ -269,7 +300,7 @@ async function boot(
       globalThis.r = r;
       for (const label of seats) await r.seat(label);
     },
-    { steps, prepare, old, seats, tools, packages }
+    { steps, prepare, old, seats, tools, packages, extra }
   );
 }
 
@@ -484,7 +515,8 @@ test('a seat also ends when it expires, when its cone is deleted, and at the nex
     const { id } = await r.local.control.createCone('Second', BACKGROUND_CONTEXT);
     await seat('Deleted', { agentId: id });
     await until(() => r.local.guests.value.length === 1, 'the seat');
-    await r.local.control.freeze(id, BACKGROUND_CONTEXT);
+    const frozen = await r.local.control.freeze(id, BACKGROUND_CONTEXT);
+    await r.local.control.discard(frozen.id, BACKGROUND_CONTEXT);
     await until(() => !r.local.guests.value.length, 'its seat to end');
     out.after = await root(`cat /var/lib/slicc/agent/guests/${deleted.slice(6)}.json`);
     await r.stop();
@@ -537,7 +569,6 @@ test("a guest's read of one of the owner's files asks a person with the path it 
     if (error) throw new Error(error);
     await r.seat('Anna');
     const { uid, gid } = (await kernel.users.list()).find(({ name }) => name === 'cone');
-    await root('mkdir -p /mnt/linked');
     await kernel.mount({
       type: 'hostfs',
       source: 'device/linked',
@@ -612,7 +643,15 @@ test("a guest's read of one of the owner's files asks a person with the path it 
   );
 });
 
-for (const old of ['kernel', 'bios'])
+const help = {
+  kernel: ['Reload SLICC.'],
+  bios: [],
+  page: [
+    "Reload SLICC. If that doesn't help, run `chgrp cone /mnt && chmod 750 /mnt` in the terminal and reload again.",
+  ],
+};
+
+for (const old of ['kernel', 'bios', 'page'])
   test(`an older ${old} runs nothing for a guest, and says what to do`, async (t) => {
     const page = await chrome.page(t);
     await boot(page, {
@@ -634,9 +673,18 @@ for (const old of ['kernel', 'bios'])
       await said('Owner done.');
       const out = { results: results(), ran: await root('ls /tmp/ran /home/cone/ran') };
       out.approvals = r.local.approvals.value.length;
+      out.notices = model.notices.list().map(({ body }) => body);
+      out.shared = JSON.stringify(r.local.views.value.cone);
       await r.stop();
       return out;
     });
+    assert.deepEqual(
+      seen.notices.map((body) =>
+        body.replace(' SLICC tries again when the guest needs a tool next.', '')
+      ),
+      help[old]
+    );
+    assert.doesNotMatch(seen.shared, /\/mnt|chmod/);
     for (const result of seen.results.slice(0, 3))
       assert.match(result, /can't run a guest's tools yet\. Reload SLICC/);
     assert.equal(seen.results[3], 'cone\n');
@@ -718,7 +766,8 @@ test('an owner without guests notices nothing: no user, file or connection is ma
 for (const [how, more, end] of [
   ['is revoked', {}, 'revoke'],
   ['expires', { expiresAt: 15_000 }, ''],
-  ['loses its cone', { agentId: 'cone-2' }, 'freeze'],
+  ['is revoked while the kernel users can’t be read', {}, 'broken'],
+  ['loses its cone', { agentId: 'cone-2' }, 'discard'],
 ])
   test(`once a seat ${how}, the connections it had open can't read, write or start anything, and its programs have ended`, async (t) => {
     const page = await chrome.page(t);
@@ -762,8 +811,14 @@ for (const [how, more, end] of [
           return answers;
         };
         const out = { results: results(cone), before: await both(), left: await running(user) };
-        if (end === 'revoke') await r.revoke('Anna');
-        if (end === 'freeze') await local.control.freeze(cone, BACKGROUND_CONTEXT);
+        r.broken = end === 'broken';
+        if (end === 'revoke' || end === 'broken') await r.revoke('Anna');
+        if (end === 'discard') {
+          const { id } = await local.control.freeze(cone, BACKGROUND_CONTEXT);
+          await until(async () => !(await running(user)).length, 'its programs to stop');
+          out.frozen = [local.guests.value.length, ...(await both())];
+          await local.control.discard(id, BACKGROUND_CONTEXT);
+        }
         await until(() => !local.guests.value.length, 'the end of the seat');
         await until(async () => !(await running(user)).length, 'its programs to end');
         await root(`rm -f /home/${user}/a.txt.*`);
@@ -781,7 +836,196 @@ for (const [how, more, end] of [
       { read: 'done', write: 'EROFS', start: 'EPERM' },
     ]);
     assert.deepEqual(seen.left, ['sleep 800']);
+    assert.deepEqual(seen.frozen, end === 'discard' ? [1, {}, {}] : undefined);
     assert.deepEqual(seen.after, [{}, {}]);
     assert.deepEqual(seen.running, []);
     assert.equal(seen.made, 'a.txt');
   });
+
+test("a guest's programs can neither list nor read a linked or picked folder, while the agent and its scoops can", async (t) => {
+  const page = await chrome.page(t);
+  const look = (dir) =>
+    `ls ${dir}; cat ${dir}/a.txt; cd ${dir}; ln -sfn ${dir} ~/way; cat ~/way/a.txt; echo x > ${dir}/new.txt`;
+  await boot(page, {
+    steps: [
+      bash(`${look('/mnt/linked')}; ${look('/mnt/picked')}; ls /mnt; echo end`),
+      answer('Guest done.'),
+      bash('cat /mnt/linked/a.txt /mnt/picked/a.txt; ls /mnt/linked /mnt/picked'),
+      answer('Owner done.'),
+    ],
+  });
+  const seen = await staged(page, 'folders of the computer', async () => {
+    const { ask, allow, said, results, kernel, model, as, media } = r;
+    const { uid, gid } = (await kernel.users.list()).find(({ name }) => name === 'cone');
+    const options = { uid: String(uid), gid: String(gid) };
+    await kernel.mount({ type: 'hostfs', source: 'device/a', target: '/mnt/linked', options });
+    await kernel.mount({
+      type: 'fsa',
+      source: 'none',
+      target: '/mnt/picked',
+      options: { ...options, umask: '000' },
+    });
+    for (const medium of media) await medium.insert?.(r.picked);
+    await as('cone', 'umask 022; for d in linked picked; do echo far > /mnt/$d/a.txt; done');
+    await kernel.users.add({ name: 'scoop-x', groups: ['cone'], homeGroup: 'cone', umask: 0o027 });
+    const out = { modes: await r.root('stat -c %a /mnt/linked/a.txt /mnt/picked/a.txt') };
+    await ask('Anna', 'Look.');
+    await allow();
+    await said('Guest done.');
+    await model.agent.send(model.agent.active(), 'And me?');
+    await said('Owner done.');
+    out.results = results();
+    out.scoop = await as('scoop-x', 'cat /mnt/linked/a.txt /mnt/picked/a.txt');
+    await r.stop();
+    return out;
+  });
+  assert.equal(seen.modes, '644\n666');
+  const [guest, owner] = seen.results;
+  assert.match(guest, /end\n$/);
+  assert.equal(guest.match(/Permission denied/g).length, 11, guest);
+  assert.doesNotMatch(guest, /^(far|a\.txt|linked|picked)$/m);
+  assert.equal(owner, 'far\nfar\n/mnt/linked:\na.txt\n\n/mnt/picked:\na.txt\n');
+  assert.equal(seen.scoop, 'far\nfar');
+});
+
+test('while a mounted folder is open to a guest, their tools are paused: only the owner sees which one, nothing runs, and the next call tries again', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [
+      bash('touch /tmp/ran; id -un'),
+      tool('read', { path: '/home/cone/a.txt' }),
+      answer('Paused.'),
+      bash('id -un'),
+      answer('Guest done.'),
+    ],
+  });
+  const seen = await staged(page, 'a folder open to guests', async () => {
+    const { ask, allow, said, until, results, model, root, userOf, local } = r;
+    const notices = () => model.notices.list().filter(({ id }) => id.startsWith('guest-paused:'));
+    const out = { user: await userOf('Anna') };
+    r.open = '/srv/photos';
+    await ask('Anna', 'Go.');
+    await said('Paused.');
+    await until(() => notices().length, 'the notice');
+    out.notices = notices();
+    model.notices.dismiss(out.notices[0].id);
+    out.dismissed = notices().length;
+    out.approvals = local.approvals.value.length;
+    out.ran = await root('ls /tmp/ran');
+    r.open = null;
+    await ask('Anna', 'Again.');
+    await allow();
+    await said('Guest done.');
+    await until(() => local.guests.value.every(({ paused }) => paused === undefined), 'the end');
+    out.results = results();
+    out.shared = JSON.stringify([local.views.value.cone, r.guests.Anna.transcript.value]);
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.notices, [
+    {
+      id: 'guest-paused:seat-Anna',
+      tone: 'warning',
+      title: 'Tools for the guest Anna are paused.',
+      body: '/srv/photos is open to guests, so none can work. SLICC tries again when the guest needs a tool next.',
+      actions: [],
+    },
+  ]);
+  assert.equal(seen.dismissed, 0);
+  assert.equal(seen.approvals, 0);
+  assert.match(seen.ran, /No such file/);
+  const paused = 'Tools for guests are paused. The owner can see why.';
+  for (const result of seen.results.slice(0, 2)) assert.ok(result.includes(paused), result);
+  assert.equal(seen.results[2], `${seen.user}\n`);
+  assert.match(seen.shared, /Tools for guests are paused/);
+  assert.doesNotMatch(seen.shared, /photos/);
+});
+
+test('a guest works on after their cone was frozen and thawed', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    extra: [['recall', '']],
+    steps: [
+      bash('echo kept > a.txt; sleep 900 > /dev/null 2>&1 & disown; echo started'),
+      answer('First.'),
+      bash('id -un; cat a.txt'),
+      answer('Second.'),
+    ],
+  });
+  const seen = await staged(page, 'a thawed cone', async () => {
+    const { ask, allow, said, until, results, running, userOf, local } = r;
+    const user = await userOf('Anna');
+    await ask('Anna', 'One.');
+    await allow();
+    await said('First.');
+    const out = { user, before: await running(user) };
+    const { id } = await local.control.freeze('cone', BACKGROUND_CONTEXT);
+    await until(async () => !(await running(user)).length, 'its programs to stop');
+    out.seats = local.guests.value.map(({ label }) => label);
+    await local.control.thaw(id, BACKGROUND_CONTEXT);
+    await until(() => local.views.value?.cone, 'the thawed cone');
+    await ask('Anna', 'Two.');
+    await allow();
+    await said('Second.');
+    out.results = results();
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.before, ['sleep 900']);
+  assert.deepEqual(seen.seats, ['Anna']);
+  assert.equal(seen.results.at(-1), `${seen.user}\nkept\n`);
+});
+
+test("a guest's run that a restart interrupts goes on over a new connection once SLICC has ended the guest's old programs, and its tools are refused while that fails", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [
+      bash('sleep 700 > /dev/null 2>&1 & disown; echo kept > a.txt; echo up'),
+      bash('sleep 600'),
+    ],
+  });
+  const next = [bash('id -un'), bash('id -un; cat a.txt'), answer('Guest done.')];
+  const seen = await staged(
+    page,
+    'an interrupted run',
+    async ({ next }) => {
+      const { ask, allow, said, until, results, running, userOf, start, connected } = r;
+      const user = await userOf('Anna');
+      await ask('Anna', 'Go.');
+      await allow();
+      await allow();
+      await until(async () => (await running(user)).includes('sleep 600'), 'the program');
+      const out = { user, before: await running(user) };
+      const since = connected.length;
+      const mine = () => connected.slice(since).filter((one) => one.user === user).length;
+      r.broken = true;
+      await r.owner.release();
+      r.guests = {};
+      await start(next);
+      await until(() => results().length === 3, 'the refused call');
+      Object.assign(out, {
+        refused: results().slice(1),
+        early: mine(),
+        still: await running(user),
+      });
+      out.notice = r.model.notices.list().find(({ id }) => id.startsWith('guest-paused:'))?.body;
+      r.broken = false;
+      await allow();
+      await said('Guest done.');
+      Object.assign(out, { went: results().at(-1), left: await running(user), late: mine() });
+      await r.stop();
+      return out;
+    },
+    { next }
+  );
+  assert.deepEqual(seen.before, ['sleep 700', 'sleep 600']);
+  const [interrupted, refused] = seen.refused;
+  assert.match(interrupted, /was interrupted/);
+  assert.match(refused, /Tools for guests are paused\. The owner can see why\./);
+  assert.doesNotMatch(refused, /users/);
+  assert.match(seen.notice, /^the users can’t be read /);
+  assert.equal(seen.early, 0);
+  assert.equal(seen.went, `${seen.user}\nkept\n`);
+  assert.deepEqual(seen.left, []);
+  assert.equal(seen.late, 1);
+});

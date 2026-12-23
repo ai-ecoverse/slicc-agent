@@ -68,6 +68,7 @@ export interface GuestSeat {
   gates: GuestGates;
   connected: boolean;
   pending: number;
+  paused?: string;
   alwaysTools: ShownAlwaysTool[];
   alwaysCaptures: AlwaysCapture[];
 }

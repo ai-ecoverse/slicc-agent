@@ -8,9 +8,18 @@ import type { SeatRecord } from './seats.ts';
 export const SEATS_DIR = '/var/lib/slicc/agent/guests';
 export const WORK: Limits = { sudo: false };
 export const READS: Limits = { readonly: true, spawn: false, sudo: false };
-export const NEEDED = ['connect-sudo-false', 'connect-spawn-false', 'connect-readonly'];
+const RELOAD = 'Reload SLICC.';
+export const NEEDED = {
+  'connect-sudo-false': RELOAD,
+  'connect-spawn-false': RELOAD,
+  'connect-readonly': RELOAD,
+  'mounts-agents-only': `${RELOAD} If that doesn't help, run \`chgrp cone /mnt && chmod 750 /mnt\` in the terminal and reload again.`,
+};
 export const NO_NETWORK = 'connect-network-false';
-export const OFFLINE = "Programs a guest starts can't go online in SLICC.";
+const OFFLINE = "Programs a guest starts can't go online in SLICC.";
+
+export const toolsText = (home: string, noServers: boolean): string =>
+  `Tools in this run work as a user of the guest's own, in ${home}. The owner's runs can't open that folder, so give results in your answer. \`read\` asks the owner each time it opens one of the owner's files. There is no sudo, browser, memory or scoop. ${OFFLINE.slice(0, -1)}${noServers ? ' or use local servers' : ''}, so nothing can be installed from npm or PyPI.`;
 
 const USER = 'guest-';
 const NAMED = /^guest-[0-9a-f]{10}$/;

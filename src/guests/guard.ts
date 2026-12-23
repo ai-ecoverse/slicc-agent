@@ -47,6 +47,7 @@ export const GATE_REASONS = {
     "This run has messages of two guests, so its tool calls don't run. Ask again in a new one.",
   outdated: "This SLICC can't run a guest's tools yet. Reload SLICC to update it.",
   tool: "This tool isn't available in a run a guest started.",
+  paused: 'Tools for guests are paused. The owner can see why.',
 } as const;
 
 export type GuestWork = Pick<GuestAccounts, 'active' | 'refusal' | 'asked' | 'file'>;

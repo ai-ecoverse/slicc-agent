@@ -249,7 +249,8 @@ Tools in a guest's run work as a kernel user of the guest's own, in an empty fol
 - **Your files:** they can't be changed. When the agent needs to read one for a guest, you are asked each time, with the path. Files in linked folders can't be read for a guest yet.
 - **The guest's files:** your own runs can't open them, so results come in the conversation.
 - **Not available:** the internet (so nothing can be installed from npm or PyPI), `sudo`, the browser, memory and scoops. MCP servers work, with your review.
-- **When the seat ends,** because you revoke it, it expires or its cone is deleted, the guest's run and programs stop. The folder stays.
+- **When the seat ends,** because you revoke it, it expires or its conversations are deleted for good, the guest's run and programs stop. The folder stays. Moving the cone to the Freezer stops them too, and the seat goes on after thawing; restarting the agent stops a guest's programs.
+- **Paused:** while a folder you mounted is open to the guest, their tools don't run. A notice only you see names the folder.
 
 This needs `users: 'enforce'` and a kernel and page that support it; otherwise a guest's tools are refused, and the message says to reload SLICC. Without kernel users, guests' tools work as the agent, with your review.
 

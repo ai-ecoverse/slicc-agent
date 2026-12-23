@@ -15,7 +15,7 @@ import { scrubbing, scrubExact, scrubHold, scrubValues } from '../secrets/scrub.
 import { WAITING } from '../secrets/vault.ts';
 import type { GuestPrincipal } from '../serving.ts';
 import { createState, type State } from '../state.ts';
-import type { GuestAccounts } from './accounts.ts';
+import type { GuestAccounts, Paused } from './accounts.ts';
 import {
   ASKED_KIND,
   GUEST_INPUT_KIND,
@@ -125,6 +125,17 @@ function prune(all: Record<string, SeatRecord>, at: number) {
 
 const conversationIn = (agents: GuestsOptions['agents'], record: SeatRecord) =>
   agents.state().cones[record.agentId]?.conversation;
+
+const newSeat = ({ id, label, agentId, expiresAt, gates }: GuestDraft, at: number): SeatRecord => ({
+  id,
+  label: cleanLabel(label),
+  agentId,
+  expiresAt,
+  gates: { messages: gates.messages, tools: gates.tools },
+  createdAt: at,
+  epoch: 1,
+  revoked: null,
+});
 
 function seated(
   { harness, agents }: Pick<GuestsOptions, 'harness' | 'agents'>,
@@ -381,7 +392,8 @@ function shownSeats(
   records: Record<string, SeatRecord>,
   links: ReadonlyMap<string, number>,
   at: number,
-  pendingOf: (id: string) => number
+  pendingOf: (id: string) => number,
+  paused: Paused = {}
 ): GuestSeat[] {
   return Object.values(records)
     .filter((record) => liveSeat(record, at))
@@ -395,6 +407,7 @@ function shownSeats(
       gates: { ...record.gates },
       connected: (links.get(record.id) ?? 0) > 0,
       pending: pendingOf(record.id),
+      ...(paused[record.id] === undefined ? {} : { paused: paused[record.id] }),
       alwaysTools: (record.alwaysTools ?? []).map(({ argumentsHash: _hash, ...rule }) => rule),
       alwaysCaptures: (record.alwaysCaptures ?? []).map((rule) => ({ ...rule })),
     }));
@@ -460,9 +473,14 @@ const revokedAt = (record: SeatRecord, at: number) =>
     alwaysCaptures: [],
   });
 
-const seatNames = ({ label, agentId }: Pick<GuestSeat, 'label' | 'agentId'>) => ({
+const seatNames = ({
   label,
   agentId,
+  paused,
+}: Pick<GuestSeat, 'label' | 'agentId' | 'paused'>) => ({
+  label,
+  agentId,
+  ...(paused === undefined ? {} : { paused }),
 });
 
 async function openedSeat(
@@ -491,6 +509,7 @@ function maskedSeat(seat: GuestSeat): GuestSeat {
     gates,
     label: WAITING,
     agentId: WAITING,
+    ...(seat.paused === undefined ? {} : { paused: WAITING }),
     alwaysTools: seat.alwaysTools.map(({ approval, at }) => ({
       approval,
       at,
@@ -618,10 +637,19 @@ async function settled(
   context: Context
 ): Promise<() => void> {
   const end = (id: string) => guests.revoke(id, context).then(() => undefined, warned);
+  const resting = new Set<string>();
   const coneless = () => {
-    const { cones } = agents.state();
-    for (const record of records())
-      if (liveSeat(record, now()) && !cones[record.agentId]) void end(record.id);
+    const { cones, frozen } = agents.state();
+    const kept = new Set(Object.values(frozen ?? {}).map(({ cone }) => cone));
+    for (const record of records()) {
+      if (!liveSeat(record, now())) continue;
+      if (cones[record.agentId]) resting.delete(record.id);
+      else if (!kept.has(record.agentId)) void end(record.id);
+      else if (!resting.has(record.id)) {
+        resting.add(record.id);
+        void accounts?.rest(record).catch(warned);
+      }
+    }
   };
   const off = agents.onChange(coneless);
   coneless();
@@ -645,7 +673,9 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const links = new Map<string, number>();
   const ended = new Set<(id: string) => void>();
   const gone = new Map<string, Promise<void>>();
-  const shown = () => shownSeats(records, links, now(), pendingIn(options.approvals, reviews));
+  const { accounts, approvals } = options;
+  const shown = () =>
+    shownSeats(records, links, now(), pendingIn(approvals, reviews), accounts?.paused.value);
   const { seats, panel, recount } = guestPanel(options.floor, shown, context);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const locked = keyedLine();
@@ -655,7 +685,9 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     if (going !== undefined) return going;
     const record = records[id] as SeatRecord;
     const withdrawn = locked(id, () => withdrawAll(options, record, now, using));
-    const cleaning = begun ? withdrawn.then(() => leave(options, record, context)) : withdrawn;
+    const left = () => leave(options, record, context);
+    const failed = (error: unknown) => left().then(() => Promise.reject(error));
+    const cleaning = begun ? withdrawn.then(left, failed) : withdrawn;
     gone.set(id, cleaning);
     for (const listener of [...ended]) listener(id);
     return cleaning;
@@ -689,7 +721,8 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
       const changed = change(doc.seats);
       return changed ? copy(changed) : undefined;
     }, context);
-  const offPending = options.approvals?.state.subscribe(recount);
+  const offPending = approvals?.state.subscribe(recount);
+  const offPaused = accounts?.paused.subscribe(recount);
   const offReviews = reviews.subscribe(recount);
   reviewsWatch.start(async (call) => {
     if (call.kind === 'value') reviews.replace(context, copy(call.value));
@@ -718,16 +751,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
       const others = Object.keys(records).filter((id) => id !== draft.id);
       if (await options.accounts?.taken(draft.id, others))
         return { seat: null, error: 'That guest seat already exists.' };
-      const record: SeatRecord = {
-        id: draft.id,
-        label: cleanLabel(draft.label),
-        agentId: draft.agentId,
-        expiresAt: draft.expiresAt,
-        gates: { messages: draft.gates.messages, tools: draft.gates.tools },
-        createdAt: at,
-        epoch: 1,
-        revoked: null,
-      };
+      const record = newSeat(draft, at);
       const kept = await seated(options, record, using);
       if (!kept) return { seat: null, error: 'That guest seat already exists.' };
       replaceSeats(records, kept);
@@ -789,6 +813,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
       for (const closed of [panel, shownReviews]) closed.close();
       if (timer) clearTimeout(timer);
       offPending?.();
+      offPaused?.();
       offReviews();
       void seatsWatch.stop();
       void reviewsWatch.stop();

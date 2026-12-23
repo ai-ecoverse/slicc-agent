@@ -38,7 +38,7 @@ export const agentSource = (kernel) => ({
   },
   users: kernel.users,
   groups: kernel.groups,
-  supports: (name) => kernel.supports(name),
+  supports: (name) => name === 'mounts-agents-only' || kernel.supports(name),
 });
 
 const MARK = 'slicc-taint:';

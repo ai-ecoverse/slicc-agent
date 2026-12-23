@@ -7,7 +7,14 @@ import {
   type Wrap,
   wrapTool,
 } from '@earendil-works/pi-durable';
-import { type ExecutionEnv, ExecutionError, err, FileError } from '@earendil-works/pi-durable/env';
+import {
+  type ExecutionEnv,
+  ExecutionError,
+  err,
+  FileError,
+  type FileErrorCode,
+  type Result,
+} from '@earendil-works/pi-durable/env';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { mountOf } from '../dreams/copy.ts';
 import { ancestors } from '../dreams/kernel.ts';
@@ -19,6 +26,8 @@ export const LINKED = "Files in a linked folder can't be read in a guest's run y
 export const MISSING = 'There is no such file, or it can’t be read.';
 const CHANGED = 'The path leads somewhere else now, so it was not read.';
 const OPEN = 'Others can change a folder on the way to it, so it was not read.';
+export const CLOSED =
+  "It can't be opened for a guest: the path has changed, others can change a folder on it, or the agent can't read it either.";
 const NOT_FILE = 'It is a folder or a special file, and only regular files can be read.';
 
 export type Asked = { path: string; real: string | null };
@@ -60,7 +69,8 @@ const NEUTRAL = new Set(['absolutePath', 'joinPath', 'cleanup']);
 function guarded(
   env: ExecutionEnv,
   refusal: (path: unknown) => string | undefined,
-  exec: string
+  exec: string,
+  answered: (answer: unknown) => unknown = (answer) => answer
 ): ExecutionEnv {
   return new Proxy(env, {
     get(target, key) {
@@ -71,7 +81,7 @@ function guarded(
       if (key === 'exec') return async () => err(new ExecutionError('spawn_error', exec));
       return (...args: unknown[]) => {
         const why = refusal(args[0]);
-        if (why === undefined) return own(...args);
+        if (why === undefined) return answered(own(...args));
         return Promise.resolve(err(new FileError('permission_denied', why)));
       };
     },
@@ -81,8 +91,19 @@ function guarded(
 export const refusing = (env: ExecutionEnv, why: string): ExecutionEnv =>
   guarded(env, () => why, why);
 
+const SAID: Partial<Record<FileErrorCode, string>> = {
+  permission_denied: CLOSED,
+  not_supported: LINKED,
+};
+
+async function clearly(answer: unknown): Promise<unknown> {
+  const result = (await answer) as Result<unknown, FileError>;
+  const said = result.ok ? undefined : SAID[result.error.code];
+  return result.ok || !said ? result : err(new FileError(result.error.code, said));
+}
+
 export const onlyFile = (env: ExecutionEnv, path: string): ExecutionEnv =>
-  guarded(env, (asked) => (asked === path ? undefined : CHANGED), CHANGED);
+  guarded(env, (asked) => (asked === path ? undefined : CHANGED), CHANGED, clearly);
 
 export type FileMemo = Asked & { seat: string } & JsonObject;
 

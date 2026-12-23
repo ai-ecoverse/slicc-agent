@@ -1,4 +1,4 @@
-import type { Context } from '@earendil-works/chord/context';
+import { awaitWithContext, BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { ConversationId, Harness } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search';
@@ -7,8 +7,9 @@ import { mcpTool } from '../dreams/allow.ts';
 import type { UsersMode } from '../kernel/accounts.ts';
 import type { KernelClient } from '../kernel/client.ts';
 import { type EnvRoute, type EnvTargetLike, SliccKernelEnv } from '../kernel/env.ts';
-import type { Limits, UserClient, UserClients } from '../kernel/users.ts';
+import type { KernelUser, Limits, UserClient, UserClients } from '../kernel/users.ts';
 import type { Scrub } from '../secrets/scrub.ts';
+import { createState, type State } from '../state.ts';
 import {
   type Account,
   accountNamed,
@@ -17,15 +18,15 @@ import {
   isGuest,
   NEEDED,
   NO_NETWORK,
-  OFFLINE,
   READS,
   readSeat,
   rooted,
   specOf,
+  toolsText,
   WORK,
   writeSeat,
 } from './account.ts';
-import { leftBehind } from './clean-up.ts';
+import { leftBehind, stopPrograms } from './clean-up.ts';
 import {
   type Asked,
   isLinked,
@@ -49,14 +50,18 @@ export type Route = (
 
 type Seat = Pick<SeatRecord, 'id' | 'agentId' | 'expiresAt'>;
 
+export type Paused = Readonly<Record<string, string>>;
+
 export interface GuestAccounts {
   readonly active: boolean;
+  readonly paused: State<Paused>;
   environment(owners: Route, guests: (route: EnvRoute) => Route): Route;
   refusal(seat: Seat, tool: string, context: Context): Promise<string | undefined>;
   asked(seat: Seat, path: unknown, context: Context): Promise<Asked | { why: string } | undefined>;
   file: OpenFile;
   told(seat: Seat): Promise<string | undefined>;
   taken(seat: string, others: readonly string[]): Promise<boolean>;
+  rest(seat: Seat): Promise<void>;
   ending(seat: Seat, context: Context): Promise<void>;
   ended(seat: Seat, context: Context): Promise<void>;
   begin(seats: readonly SeatRecord[], context: Context): Promise<string[]>;
@@ -80,12 +85,82 @@ const OLD = new Set(['EPERM', 'ENOSYS']);
 
 class Refused extends Error {}
 
-function reasonOf(error: unknown): string {
+function reasonOf(error: unknown): string | undefined {
   const { code, message } = error as { code?: string; message: string };
   if (error instanceof Refused) return message;
   if (code === 'ESTALE') return GATE_REASONS.ended;
-  if (code && OLD.has(code)) return GATE_REASONS.outdated;
-  return `SLICC couldn't do this for a guest: ${message}`;
+  return code && OLD.has(code) ? GATE_REASONS.outdated : undefined;
+}
+
+function pausing() {
+  const paused = createState<Paused>({});
+  const pause = (id: string, why?: string) => {
+    if (paused.value[id] === why) return;
+    const { [id]: _, ...others } = paused.value;
+    paused.replace(BACKGROUND_CONTEXT, why === undefined ? others : { ...others, [id]: why });
+  };
+  const why = (id: string, error: unknown): string => {
+    const reason = reasonOf(error);
+    if (reason === undefined) pause(id, (error as Error).message);
+    return reason ?? GATE_REASONS.paused;
+  };
+  return { paused, pause, why };
+}
+
+async function sameKey(seat: string, others: readonly string[]): Promise<boolean> {
+  const { key } = await accountOf(seat);
+  const keys = await Promise.all(others.map(async (other) => (await accountOf(other)).key));
+  return keys.includes(key);
+}
+
+async function restore(
+  root: SliccKernelEnv,
+  seats: readonly SeatRecord[],
+  at: number,
+  context: Context
+): Promise<{ kept: Set<string>; closing: string[] }> {
+  const closing: string[] = [];
+  const kept = new Set<string>();
+  for (const seat of seats) {
+    const account = await accountOf(seat.id);
+    const live = liveSeat(seat, at);
+    const file = await readSeat(root, account, context);
+    const past = file !== undefined && over(file, at);
+    const { agentId: cone, expiresAt } = seat;
+    if (live && !past) {
+      kept.add(account.user);
+      if (!file) await writeSeat(root, account, { cone, expiresAt }, context);
+    } else if (live) closing.push(seat.id);
+    else if (file && !past) await writeSeat(root, account, { ...ENDED, cone }, context);
+  }
+  return { kept, closing };
+}
+
+type Starting = (seats: readonly SeatRecord[], context: Context) => Promise<string[]>;
+
+function onceStarted(start: Starting, seats: (context: Context) => Promise<SeatRecord[]>) {
+  const tried = Promise.withResolvers<void>();
+  let started = false;
+  let again: Promise<unknown> | undefined;
+  const run: Starting = async (records, context) => {
+    const ids = await start(records, context);
+    started = true;
+    return ids;
+  };
+  return {
+    begin: (records: readonly SeatRecord[], context: Context) =>
+      run(records, context).finally(tried.resolve),
+    async begun(context: Context) {
+      await awaitWithContext(tried.promise, context);
+      if (started) return;
+      again ??= seats(BACKGROUND_CONTEXT)
+        .then((records) => run(records, BACKGROUND_CONTEXT))
+        .finally(() => {
+          again = undefined;
+        });
+      await awaitWithContext(again, context);
+    },
+  };
 }
 
 export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
@@ -95,10 +170,16 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const users = pool as UserClients;
   const ready = new Map<string, Promise<void>>();
   const gone = new Set<string>();
+  const rests = new Map<string, Promise<unknown>>();
+  const { paused, pause, why: whyNot } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
   const mounts = (context: Context) => rooted(root, 'cat /proc/mounts', context);
   const prepare = async (seat: Seat, account: Account, context: Context) => {
-    for (const name of NEEDED) if (!(await has(name))) throw new Refused(GATE_REASONS.outdated);
+    for (const [name, help] of Object.entries(NEEDED)) {
+      if (await has(name)) continue;
+      pause(seat.id, help);
+      throw new Refused(GATE_REASONS.outdated);
+    }
     const kept = await readSeat(root, account, context);
     if (kept && over(kept, now())) throw new Refused(GATE_REASONS.ended);
     if (!kept)
@@ -106,6 +187,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     await users.users.add(specOf(account));
   };
   const prepared = async (seat: Seat, context: Context): Promise<Account> => {
+    await begun(context);
     const account = await accountOf(seat.id);
     if (gone.has(account.key)) throw new Refused(GATE_REASONS.ended);
     const known = ready.get(account.key) ?? prepare(seat, account, context);
@@ -122,8 +204,10 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     open: (account: Account) => [string, string, Limits]
   ): Promise<{ account: Account; client: UserClient }> => {
     const account = await prepared(seat, context);
+    await rests.get(account.key);
     const [agentId, user, limits] = open(account);
     const made = await users.client(agentId, user, limits);
+    pause(seat.id);
     if (!gone.has(account.key)) return { account, client: made };
     await users.drop(agentId);
     throw new Refused(GATE_REASONS.ended);
@@ -132,27 +216,37 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     connected(seat, context, ({ work: id, user }) => [id, user, WORK]);
   const reads = (seat: Seat, context: Context) =>
     connected(seat, context, ({ reads: id }) => [id, seat.agentId, READS]);
-  const leave = async (names: ReadonlySet<string>, context: Context) => {
-    const listed = await users.users.list();
-    const leaving = listed.filter(({ name }) => names.has(name));
-    for (const { name } of leaving) {
-      const { work, reads } = accountNamed(name);
-      await users.drop(work);
-      await users.drop(reads);
-    }
+  const closed = ({ work: id, reads: other }: Account) =>
+    Promise.allSettled([users.drop(id), users.drop(other)]);
+  const named = async ({ user }: Account) =>
+    (await users.users.list()).filter(({ name }) => name === user);
+  const leave = async (leaving: readonly KernelUser[], context: Context) => {
     const run = (script: string, using: Context) => rooted(root, script, using);
     await leftBehind({ client, run }, leaving, context);
   };
   const seatsIn = async (context: Context) =>
     (await (await options.harness).snapshot(GuestsDoc, context))?.seats ?? {};
+  const { begin, begun } = onceStarted(
+    async (seats, context) => {
+      const { kept, closing } = await restore(root, seats, now(), context);
+      const guests = (await users.users.list()).filter(({ name }) => isGuest(name));
+      if (guests.length) await stopPrograms(client, new Set(guests.map(({ uid }) => uid)));
+      const left = guests.filter(({ name }) => !kept.has(name));
+      for (const { name } of left) gone.add(accountNamed(name).key);
+      await leave(left, context);
+      return closing;
+    },
+    async (context) => Object.values(await seatsIn(context))
+  );
   return {
     active,
-    environment: (owners, guests) => async (target, context) => {
-      if (!active || target.conversationId === undefined || !context)
-        return owners(target, context);
+    paused,
+    environment: (owners, guests) => async (target, given) => {
+      if (!active || target.conversationId === undefined) return owners(target, given);
+      const context = given ?? BACKGROUND_CONTEXT;
       const id = target.conversationId as ConversationId;
       const taints = await runTaints(await options.harness, id, context);
-      const own = await owners(target, context);
+      const own = await owners(target, given);
       if (!taints.length) return own;
       const seats = await seatsIn(context);
       const found = workOf(
@@ -166,12 +260,15 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
         const route = { client: theirs, home, cwd: home, tmp: `${home}/tmp` };
         return await guests({ ...route, instructions: own.cwd })(target, context);
       } catch (error) {
-        return refusing(own, reasonOf(error));
+        return refusing(own, whyNot(found.seat.id, error));
       }
     },
     refusal: async (seat, tool, context) => {
       if (!TOOLS.has(tool) && !mcpTool(tool)) return GATE_REASONS.tool;
-      return work(seat, context).then(() => undefined, reasonOf);
+      return work(seat, context).then(
+        () => undefined,
+        (error: unknown) => whyNot(seat.id, error)
+      );
     },
     async asked(seat, raw, context) {
       try {
@@ -182,7 +279,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
         const { client: reader } = await reads(seat, context);
         return { path, real: await realOf(reader.fs, path) };
       } catch (error) {
-        return { why: reasonOf(error) };
+        return { why: whyNot(seat.id, error) };
       }
     },
     async file({ seat: id, real }, context) {
@@ -198,21 +295,30 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
         const env = new SliccKernelEnv(reader, { cwd: account.home, scrub: options.scrub });
         return { env: onlyFile(env, real), path: real };
       } catch (error) {
-        return { why: reasonOf(error) };
+        return { why: whyNot(id, error) };
       }
     },
     async told(seat) {
       if (!active) return undefined;
-      for (const name of NEEDED) if (!(await has(name))) return undefined;
+      for (const name of Object.keys(NEEDED)) if (!(await has(name))) return undefined;
       const { home } = await accountOf(seat.id);
-      const local = (await has(NO_NETWORK)) ? ' or use local servers' : '';
-      return `Tools in this run work as a user of the guest's own, in ${home}. The owner's runs can't open that folder, so give results in your answer. \`read\` asks the owner each time it opens one of the owner's files. There is no sudo, browser, memory or scoop. ${OFFLINE.slice(0, -1)}${local}, so nothing can be installed from npm or PyPI.`;
+      return toolsText(home, await has(NO_NETWORK));
     },
     async taken(seat, others) {
-      if (!active) return false;
-      const { key } = await accountOf(seat);
-      const keys = await Promise.all(others.map(async (other) => (await accountOf(other)).key));
-      return keys.includes(key);
+      return active && sameKey(seat, others);
+    },
+    async rest(seat) {
+      if (!active) return;
+      const account = await accountOf(seat.id);
+      const resting = closed(account).then(async () => {
+        const own = await named(account);
+        if (own.length) await stopPrograms(client, new Set(own.map(({ uid }) => uid)));
+      });
+      rests.set(
+        account.key,
+        resting.catch(() => undefined)
+      );
+      await resting;
     },
     async ending(seat, context) {
       if (!active) return;
@@ -225,35 +331,10 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       const account = await accountOf(seat.id);
       gone.add(account.key);
       await ready.get(account.key)?.catch(() => undefined);
-      await leave(new Set([account.user]), context);
+      await closed(account);
+      pause(seat.id);
+      await leave(await named(account), context);
     },
-    async begin(seats, context) {
-      if (!active) return [];
-      const closing: string[] = [];
-      const kept = new Set<string>();
-      for (const seat of seats) {
-        const account = await accountOf(seat.id);
-        const live = liveSeat(seat, now());
-        const file = await readSeat(root, account, context);
-        const past = file !== undefined && over(file, now());
-        if (live && !past) {
-          kept.add(account.user);
-          if (!file)
-            await writeSeat(
-              root,
-              account,
-              { cone: seat.agentId, expiresAt: seat.expiresAt },
-              context
-            );
-        } else if (live) closing.push(seat.id);
-        else if (file && !past)
-          await writeSeat(root, account, { ...ENDED, cone: seat.agentId }, context);
-      }
-      const listed = await users.users.list();
-      const left = listed.filter(({ name }) => isGuest(name) && !kept.has(name));
-      for (const { name } of left) gone.add(accountNamed(name).key);
-      await leave(new Set(left.map(({ name }) => name)), context);
-      return closing;
-    },
+    begin: async (seats, context) => (active ? begin(seats, context) : []),
   };
 }
