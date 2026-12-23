@@ -66,6 +66,8 @@ export interface GuestAccounts extends Omit<Opening, 'quieted'> {
   describe(copies: Described): void;
   taken(seat: string, others: readonly string[]): Promise<boolean>;
   rest(seat: Seat): Promise<void>;
+  aside<T>(seat: Pick<Seat, 'id'>, work: () => Promise<T>): Promise<T>;
+  busy(seat: Pick<Seat, 'id'>): boolean;
   ending(seat: Seat, context: Context): Promise<void>;
   ended(seat: Seat, context: Context): Promise<void>;
   begin(seats: readonly SeatRecord[], context: Context): Promise<string[]>;
@@ -113,6 +115,31 @@ function pausing() {
     return reason ?? GATE_REASONS.paused;
   };
   return { paused, pause, why };
+}
+
+function settingAside(
+  rests: Map<string, Promise<unknown>>,
+  stop: (account: Account) => Promise<unknown>
+): Pick<GuestAccounts, 'aside' | 'busy'> {
+  const waiting = new Map<string, number>();
+  const count = (id: string, by: number) => waiting.set(id, (waiting.get(id) ?? 0) + by);
+  return {
+    busy: ({ id }) => (waiting.get(id) ?? 0) > 0,
+    async aside(seat, work) {
+      count(seat.id, 1);
+      const account = await accountOf(seat.id);
+      const before = Promise.resolve(rests.get(account.key));
+      const going = before
+        .then(() => stop(account))
+        .then(work)
+        .finally(() => count(seat.id, -1));
+      rests.set(
+        account.key,
+        going.catch(() => undefined)
+      );
+      return going;
+    },
+  };
 }
 
 function describing() {
@@ -231,7 +258,11 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   };
   const connect = async (seat: Seat, open: Opened): Promise<Connected> => {
     const account = await prepared(seat);
-    await rests.get(account.key);
+    let known: Promise<unknown> | undefined;
+    while (known !== rests.get(account.key)) {
+      known = rests.get(account.key);
+      await known;
+    }
     const [agentId, user, limits] = open(account);
     const made = await users.client(agentId, user, limits);
     pause(seat.id);
@@ -249,6 +280,11 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     Promise.allSettled([users.drop(id), users.drop(other)]);
   const named = async ({ user }: Account) =>
     (await users.users.list()).filter(({ name }) => name === user);
+  const apart = settingAside(rests, async (account) => {
+    await closed(account);
+    const own = await named(account);
+    if (own.length) await stopPrograms(client, ownedBy(own), BACKGROUND_CONTEXT);
+  });
   const leave = async (leaving: readonly KernelUser[], context: Context) => {
     const run = (script: string, using: Context) => rooted(root, script, using);
     await leftBehind({ client, run }, leaving, context);
@@ -349,19 +385,8 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     async taken(seat, others) {
       return active && sameKey(seat, others);
     },
-    async rest(seat) {
-      if (!active) return;
-      const account = await accountOf(seat.id);
-      const resting = closed(account).then(async () => {
-        const own = await named(account);
-        if (own.length) await stopPrograms(client, ownedBy(own), BACKGROUND_CONTEXT);
-      });
-      rests.set(
-        account.key,
-        resting.catch(() => undefined)
-      );
-      await resting;
-    },
+    ...apart,
+    rest: (seat) => (active ? apart.aside(seat, async () => undefined) : Promise.resolve()),
     async ending(seat, context) {
       if (!active) return;
       const account = await accountOf(seat.id);

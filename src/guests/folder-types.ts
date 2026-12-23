@@ -5,6 +5,7 @@ import type { State } from '../state.ts';
 import type { Blocked } from './compare.ts';
 import type { Why } from './listing.ts';
 import type { Look } from './names.ts';
+import type { More } from './policy.ts';
 import type { Suspect } from './suspects.ts';
 
 export type GuestChange = {
@@ -14,6 +15,9 @@ export type GuestChange = {
   version: string;
   look: Look;
   blocked?: Blocked;
+  movedTo?: string;
+  movedFrom?: string;
+  arrived?: true;
   handle?: string;
 };
 
@@ -26,8 +30,9 @@ export type GuestFolder = {
   progress?: { done: number; total: number };
   note?: string;
   until?: number;
+  leaving?: true;
   changes: GuestChange[];
-  more?: { steers: number; runs: number; rest: number };
+  more?: More;
 };
 
 export type Looked = {
@@ -56,7 +61,12 @@ export type FolderPreview = {
 
 export type GuestFoldersState = { folders: GuestFolder[] };
 
-export type GuestFolderRecord = { into: string | null; settled: string[] };
+export type GuestFolderRecord = {
+  into: string | null;
+  settled: string[];
+  noticed?: number;
+  emptied?: number;
+};
 
 export type CopyRecord = {
   id: string;
@@ -70,6 +80,9 @@ export type CopyRecord = {
   missed: string[];
   settled: string[];
   failed?: string;
+  taken?: number;
+  stored?: true;
+  noticed?: number;
 };
 
 export const GuestFoldersDoc = defineDoc<{
@@ -106,6 +119,7 @@ export interface GuestFolders {
     folder: { preview: string; secrets?: readonly string[] },
     context: Context
   ): Promise<void>;
+  takeBack(id: string, context: Context): Promise<void>;
   close(): void;
 }
 
@@ -117,7 +131,11 @@ export const CHANGED = 'It has changed since you opened it. Open it again.';
 export const THEIRS = 'Your file there has changed since you opened this one. Open it again.';
 export const ALONE =
   "Files that steer Sliccy, can run or can't be shown are accepted one by one. Open each of them first.";
+export const MIXED =
+  'Deleting is accepted on its own, so nothing was changed. Accept the other files first, then the deleted ones.';
 export const GONE = "It isn't in the list any more, or it has changed. Open it again.";
+
+export const LOST = "SLICC can't read its list of this copy any more.";
 
 export const said = (error: unknown): string => {
   if (error instanceof Refusal) return error.message;

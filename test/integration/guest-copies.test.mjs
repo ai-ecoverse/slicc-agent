@@ -29,13 +29,13 @@ const COMMIT =
 
 async function boot(
   page,
-  { owner, packages = {}, vault = [], names = 'exact', steps = [], guests = [] }
+  { owner, packages = {}, vault = [], names = 'exact', steps = [], guests = [], now = 0 }
 ) {
   await page.goto('/');
   await staged(
     page,
     'an owner with a folder',
-    async ({ owner, packages, vault, names, steps, guests }) => {
+    async ({ owner, packages, vault, names, steps, guests, now }) => {
       const { agentSource, bootKernel } = await import('/kernel.js');
       const { memoryFolder } = await import('/hostfs-memory.js');
       await import('/dist-test/page.js');
@@ -43,7 +43,7 @@ async function boot(
       const linked = memoryFolder({ names });
       const kernel = await bootKernel(packages, { users: 'enforce', hostfs: linked });
       const person = JSON.stringify({ kind: 'user', where: 'terminal:1' });
-      const r = { kernel, linked };
+      const r = { kernel, linked, now };
       r.as = async (user, command) => {
         const options = user === 'root' ? {} : { user, tag: person };
         const ran = await kernel.run(['bash', '-c', command], options);
@@ -59,21 +59,46 @@ async function boot(
         options: { uid: String(uid), gid: String(gid) },
       });
       r.prepared = await r.as('cone', `set -e; ${owner}`);
+      const transfersIn = ({ port }) => (port instanceof MessagePort ? [port] : []);
+      const limited = (source) => ({
+        ...source,
+        connect: async (options) => {
+          const port = await source.connect(options);
+          const { port1: near, port2: far } = new MessageChannel();
+          near.addEventListener('message', async ({ data }) => {
+            const { id, op, method, args } = data;
+            const guests = options?.user?.startsWith('guest-') === true;
+            const full = guests && method === 'writeFile' && r.full?.(...args);
+            const wrong = op === 'fs' && r.broken?.(method, args[0]);
+            const code = full ? 'EDQUOT' : wrong && (await wrong);
+            if (code) near.postMessage({ id, error: code, code });
+            else port.postMessage(data, transfersIn(data));
+          });
+          port.addEventListener('message', ({ data }) => near.postMessage(data, transfersIn(data)));
+          near.addEventListener('close', () => port.close());
+          port.addEventListener('close', () => near.close());
+          near.start();
+          port.start();
+          return far;
+        },
+      });
       r.start = async () => {
         const query = new URLSearchParams([
           ['persist', '/session'],
           ['novault', ''],
+          ...(r.now ? [['now', String(r.now)]] : []),
         ]);
         r.owner = await startTracked({
           worker: () => {
-            const worker = new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' });
+            const name = r.now ? 'clock-main-worker' : 'main-worker';
+            const worker = new Worker(`/dist-test/${name}.js?${query}`, { type: 'module' });
             r.worker = worker;
             r.vault = fakeVault(vault);
             worker.postMessage({ vault: r.vault.port, scrub: r.vault.pair }, [r.vault.port]);
             r.vault.welcome({ scrub: r.vault.pair, locked: r.locked === true });
             return worker;
           },
-          kernel: agentSource(kernel),
+          kernel: limited(agentSource(kernel)),
         });
         r.local = await r.owner.connect();
         r.model = createAgentModel(r.local);
@@ -139,7 +164,7 @@ async function boot(
       for (const label of guests) await r.seat(label);
       globalThis.r = r;
     },
-    { owner, packages, vault, names, steps, guests }
+    { owner, packages, vault, names, steps, guests, now }
   );
 }
 
@@ -462,8 +487,8 @@ test('when SLICC is closed in the middle of copying, it goes on at the next star
   assert.equal(lines.length, 8);
   assert.deepEqual(seen.shown, [
     ['120.txt', 'modified', null, true],
-    ['130.txt', 'deleted', null, true],
     ['300.txt', 'modified', null, true],
+    ['130.txt', 'deleted', null, true],
   ]);
 });
 
@@ -486,6 +511,10 @@ test('the owner sees what a guest changed, added and deleted in a copy, hidden f
     const { id } = await ready('Anna', path);
     const out = {};
     const again = () => port.discard(id, []);
+    const moved = () =>
+      copy('Anna', path).changes.flatMap(({ path, movedTo, movedFrom, arrived }) =>
+        movedTo || movedFrom ? [[path, movedTo ?? null, movedFrom ?? null, arrived ?? false]] : []
+      );
     const row = (name) => copy('Anna', path).changes.find((one) => one.path === name);
     const item = (name) => ({ path: name, handle: row(name).handle });
     await as(
@@ -514,12 +543,16 @@ test('the owner sees what a guest changed, added and deleted in a copy, hidden f
     out.back = await port.accept(id, [back]);
     await as(user, 'rm ~/site/docs/moved.md');
     await again();
-    out.done = await port.accept(
-      id,
-      ['docs/changed.md', 'docs/dropped.md', 'docs/moved.md', 'docs/here.md', 'docs/new.md'].map(
-        item
-      )
-    );
+    const edited = ['docs/changed.md', 'docs/here.md', 'docs/new.md'].map(item);
+    const deleted = ['docs/dropped.md', 'docs/moved.md'].map(item);
+    const site = 'cd ~/site; cat docs/*; ls -A . docs';
+    const before = await as('cone', site);
+    out.mixed = await port.accept(id, [...edited, ...deleted]).catch((error) => error.message);
+    out.untouched = (await as('cone', site)) === before;
+    out.moves = [moved()];
+    out.done = [await port.accept(id, edited)];
+    out.moves.push(moved());
+    out.done.push(await port.accept(id, deleted));
     out.steers = await port.accept(id, [
       { path: 'CLAUDE.md', handle: out.looks['CLAUDE.md'].handle },
     ]);
@@ -530,14 +563,16 @@ test('the owner sees what a guest changed, added and deleted in a copy, hidden f
     await as('cone', 'echo own >> ~/site/docs/changed.md');
     await again();
     out.conflict = row('docs/changed.md').blocked;
-    await local.control.guestRevoke('seat-Anna', BACKGROUND_CONTEXT);
-    await until(() => copy('Anna', path)?.state === 'kept', 'the kept copy');
-    out.kept = await port.accept(id, [item('docs/dropped.md')]);
-    out.last = await as('cone', 'cat ~/site/docs/dropped.md');
-    out.theirs = await as('root', `ls -A /home/${user}/site`);
-    await as('root', `mv /home/${user}/site /home/${user}/site2`);
+    await as(user, 'mv ~/site ~/elsewhere');
     await again();
     out.gone = [copy('Anna', path).note, copy('Anna', path).changes];
+    await as(user, 'mv ~/elsewhere ~/site');
+    await local.control.guestRevoke('seat-Anna', BACKGROUND_CONTEXT);
+    await until(async () => !(await as('root', `ls /home/${user}`)).includes('site'), 'the end');
+    await until(() => row('docs/dropped.md')?.handle, 'what is kept');
+    out.kept = await port.accept(id, [item('docs/dropped.md')]);
+    out.last = await as('cone', 'cat ~/site/docs/dropped.md');
+    out.left = shown(copy('Anna', path)).map(([name]) => name);
     await r.stop();
     return out;
   });
@@ -548,12 +583,12 @@ test('the owner sees what a guest changed, added and deleted in a copy, hidden f
     ['.hidden', 'added', null, false],
     ['docs/both.md', 'modified', 'owner-changed', false],
     ['docs/changed.md', 'modified', null, true],
-    ['docs/dropped.md', 'deleted', null, true],
-    ['docs/gone.md', 'deleted', 'owner-changed', false],
     ['docs/here.md', 'added', null, true],
-    ['docs/moved.md', 'deleted', null, true],
     ['docs/new.md', 'added', null, true],
     ['link', 'added', 'link', false],
+    ['docs/dropped.md', 'deleted', null, true],
+    ['docs/gone.md', 'deleted', 'owner-changed', false],
+    ['docs/moved.md', 'deleted', null, true],
   ]);
   assert.deepEqual(seen.own, ['other/own.txt']);
   assert.match(seen.place, /copy of your folder/);
@@ -570,7 +605,17 @@ test('the owner sees what a guest changed, added and deleted in a copy, hidden f
     ['CLAUDE.md', 'rule\n', null, true],
   ]);
   assert.match(seen.back.failed[0].why, /changed since you opened it/);
-  assert.deepEqual([seen.done, seen.steers], [{ failed: [] }, { failed: [] }]);
+  assert.match(seen.mixed, /Deleting is accepted on its own, so nothing was changed/);
+  assert.ok(seen.untouched);
+  assert.deepEqual(seen.moves, [
+    [
+      ['docs/here.md', null, 'docs/moved.md', false],
+      ['docs/moved.md', 'docs/here.md', null, false],
+    ],
+    [['docs/moved.md', 'docs/here.md', null, true]],
+  ]);
+  assert.deepEqual(seen.done, [{ failed: [] }, { failed: [] }]);
+  assert.deepEqual(seen.steers, { failed: [] });
   assert.deepEqual(seen.files.split('\n'), [
     '.:',
     '.env',
@@ -599,7 +644,14 @@ test('the owner sees what a guest changed, added and deleted in a copy, hidden f
   assert.equal(seen.conflict, 'owner-changed');
   assert.deepEqual(seen.kept, { failed: [] });
   assert.equal(seen.last, 'back');
-  assert.match(seen.theirs, /AGENTS\.md/);
+  assert.deepEqual(seen.left, [
+    'AGENTS.md',
+    '.env',
+    '.hidden',
+    'docs/both.md',
+    'docs/changed.md',
+    'docs/gone.md',
+  ]);
   assert.match(seen.gone[0], /isn't there any more/);
   assert.deepEqual(seen.gone[1], []);
 });
@@ -678,4 +730,426 @@ test('without a guest nothing is copied, listed or written', async (t) => {
   assert.match(seen.refused, /seat has ended/);
   assert.deepEqual(seen.list, []);
   assert.equal(seen.files.split('\n').filter((line) => /No such file/.test(line)).length, 2);
+});
+
+test("the owner takes a copy back: the guest's programs stop, the copy goes away, what the guest changed stays for the owner to take over, and the guest's other files and runs go on", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir -p ~/site/docs /mnt/linked/big; cd ~/site; for f in a b c d; do echo "$f" > docs/$f.md; done; for i in {100..349}; do echo $i > /mnt/linked/big/$i.txt; done',
+  });
+  const seen = await staged(page, 'taking back', async () => {
+    const { port, as, give, ready, userOf, until, copy, shown, kernel } = r;
+    const path = '/home/cone/site';
+    const user = await userOf('Anna');
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    const out = {};
+    await as(
+      user,
+      'echo own > ~/own.txt; cd ~/site; echo x >> docs/a.md; rm docs/b.md; echo new > new.sh; ln -s /etc x'
+    );
+    const running = kernel.run(
+      ['bash', '-c', 'cd ~/site; while :; do echo x >> docs/d.md; sleep 0.1; done'],
+      { user }
+    );
+    await until(async () => (await as(user, 'cat ~/site/docs/d.md')).includes('x'), 'the program');
+    await port.takeBack(id);
+    await until(() => copy('Anna', path)?.changes.length, 'what is kept');
+    out.ended = (await running).status !== 0;
+    out.kept = copy('Anna', path);
+    out.shown = shown(out.kept);
+    out.home = await as(user, 'ls ~; cat ~/own.txt; id -un');
+    out.twice = await port.takeBack(id).catch((error) => error.message);
+    const item = (name) => ({
+      path: name,
+      handle: r.copy('Anna', path).changes.find((one) => one.path === name).handle,
+    });
+    out.looked = (await port.look(id, 'docs/a.md')).after;
+    out.done = [await port.accept(id, [item('docs/a.md')])];
+    out.done.push(await port.accept(id, [item('docs/b.md')]));
+    out.files = await as('cone', 'cd ~/site; ls docs; cat docs/a.md');
+    await give('Anna', path);
+    await until(
+      () => port.list().some((one) => one.path === path && one.state === 'ready'),
+      'the next copy'
+    );
+    out.again = await as(user, 'ls ~ ~/site/docs');
+    await as(user, 'mv ~/site ~/elsewhere; echo notes > ~/site');
+    const failed = await until(async () => {
+      await port.discard(id, []);
+      return port.list().find((one) => one.path === path && one.state === 'failed');
+    }, 'the copy that was moved');
+    await port.takeBack(failed.id);
+    await until(() => !port.list().some((one) => one.id === failed.id), 'the moved copy to go');
+    out.instead = await as(user, 'cat ~/site ~/elsewhere/docs/a.md');
+    const big = '/mnt/linked/big';
+    const { handle } = await port.preview('cone', big);
+    const held = r.linked.hold('250.txt');
+    await port.add('seat-Anna', { preview: handle });
+    await held.reached;
+    await until(() => copy('Anna', big)?.progress?.done === 100, 'the first 100');
+    await as(
+      user,
+      'cd ~/big; echo mine > 101.txt; printf "#!/bin/bash\\necho mine\\n" > go; chmod +x go; ln -s /etc way'
+    );
+    const other = kernel.run(
+      ['bash', '-c', 'while [ ! -e ~/stop ]; do echo x >> ~/log; sleep 0.1; done'],
+      { user }
+    );
+    await until(async () => (await as(user, 'cat ~/log')).includes('x'), 'the other program');
+    await port.takeBack(copy('Anna', big).id);
+    held.go();
+    await until(() => copy('Anna', big)?.changes.length, 'what the cancelled copy keeps');
+    out.cancelled = shown(copy('Anna', big));
+    const go = await port.look(copy('Anna', big).id, 'go');
+    out.go = [go.after, go.executable];
+    out.left = await as(user, 'touch ~/stop; ls -d ~/big ~/.slicc*');
+    out.other = (await other).status;
+    out.stored = (await as('root', 'ls /var/lib/slicc/agent/copies')).split('\n').length;
+    await r.stop();
+    return out;
+  });
+  assert.ok(seen.ended);
+  assert.deepEqual([seen.kept.state, seen.kept.seat.ended], ['kept', null]);
+  assert.ok(seen.kept.until > Date.now() + 6 * 24 * 60 * 60 * 1000);
+  assert.deepEqual(seen.shown, [
+    ['new.sh', 'added', null, false],
+    ['docs/a.md', 'modified', null, true],
+    ['docs/d.md', 'modified', null, true],
+    ['docs/b.md', 'deleted', null, true],
+  ]);
+  assert.match(seen.home, /^own\.txt\nown\nguest-/);
+  assert.match(seen.twice, /isn't with the guest any more/);
+  assert.equal(seen.looked, 'a\nx\n');
+  assert.deepEqual(seen.done, [{ failed: [] }, { failed: [] }]);
+  assert.equal(seen.files, 'a.md\nc.md\nd.md\na\nx');
+  assert.match(seen.again, /own\.txt\nsite\n[\s\S]*a\.md\nc\.md\nd\.md$/);
+  assert.equal(seen.instead, 'notes\na\nx');
+  assert.deepEqual(seen.cancelled, [
+    ['go', 'added', null, false],
+    ['101.txt', 'modified', null, true],
+  ]);
+  assert.deepEqual(seen.go, ['#!/bin/bash\necho mine\n', { before: false, after: true }]);
+  assert.equal(seen.left.split('\n').filter((line) => line.includes('No such file')).length, 2);
+  assert.equal(seen.other, 0);
+  assert.equal(seen.stored, 4);
+});
+
+test("when a guest's seat ends, their changes stay for 7 days; the owner is told a day before anything nobody decided about is deleted, also when SLICC was closed that day, and nothing of the owner's is touched", async (t) => {
+  const page = await chrome.page(t);
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2030, 0, 1);
+  await boot(page, {
+    now,
+    guests: ['Anna', 'Ben'],
+    owner: 'mkdir ~/site; for f in a b c; do echo $f > ~/site/$f.md; done',
+  });
+  const seen = await staged(
+    page,
+    'the 7 days',
+    async ({ now, DAY }) => {
+      const { port, as, give, ready, userOf, until, copy, local, start, stop, model } = r;
+      const clock = new BroadcastChannel('slicc-test-clock');
+      const path = '/home/cone/site';
+      const users = [await userOf('Anna'), await userOf('Ben')];
+      const files = () =>
+        as(
+          'root',
+          `ls -A /home/${users[0]}/ | while read f; do case $f in .c*|.l*) ;; *) echo $f;; esac; done; ls /var/lib/slicc/agent/copies; ls -d /home/${users[1]}/own.txt`
+        );
+      const out = {};
+      await give('Anna', path);
+      await give('Ben', path);
+      await ready('Anna', path);
+      await ready('Ben', path);
+      await as(
+        users[0],
+        'echo x >> ~/site/a.md; rm ~/site/b.md; echo own > ~/own.txt; echo own > ~/.hidden'
+      );
+      await as(users[1], 'echo own > ~/own.txt');
+      const deleted = new Set();
+      const off = port.on('folders', () => {
+        for (const { path: name, status } of copy('Anna', path)?.changes ?? [])
+          if (status === 'deleted') deleted.add(name);
+      });
+      await local.control.guestRevoke('seat-Anna', BACKGROUND_CONTEXT);
+      await until(() => copy('Anna', path)?.changes.length === 2, 'what is kept');
+      await until(
+        async () => !(await as('root', `ls /home/${users[0]}`)).includes('site'),
+        'the copy to go'
+      );
+      off();
+      out.deleted = [...deleted];
+      out.kept = r.shown(copy('Anna', path));
+      out.until = copy('Anna', path).until - now;
+      const { id } = copy('Anna', path);
+      const { handle } = copy('Anna', path).changes.find((one) => one.path === 'a.md');
+      out.done = await port.accept(id, [{ path: 'a.md', handle }]);
+      const notices = () =>
+        r.model.notices.list().filter((one) => one.id.startsWith('guest-files:'));
+      const pass = async (days) => {
+        clock.postMessage({ now: now + days * DAY });
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      };
+      await pass(5.5);
+      out.early = [notices(), await files()];
+      await pass(6.5);
+      await until(() => notices().length, 'the notice');
+      out.notice = notices();
+      out.told = await files();
+      await stop();
+      r.now = now + 9 * DAY;
+      await start();
+      await until(() => port.list, 'the list');
+      await until(async () => !(await files()).includes('own.txt\n'), 'the files to go');
+      out.after = await files();
+      await until(
+        () => !r.port.list().some((one) => one.seat.id === 'seat-Anna'),
+        'the list without them'
+      );
+      await r.local.control.guestRevoke('seat-Ben', BACKGROUND_CONTEXT);
+      await until(() => !r.copy('Ben', path), 'the unchanged copy to go');
+      await r.stop();
+      r.now = now + 30 * DAY;
+      await r.start();
+      await until(() => notices().length, 'the late notice');
+      out.late = [notices()[0].title, await files()];
+      clock.postMessage({ now: now + 31.5 * DAY });
+      await until(async () => (await files()).includes('No such file'), 'the last files to go');
+      out.users = (await r.kernel.users.list()).filter(({ name }) => users.includes(name)).length;
+      out.site = await as('cone', 'cat ~/site/*');
+      await r.stop();
+      return out;
+    },
+    { now, DAY }
+  );
+  assert.deepEqual(seen.deleted, ['b.md']);
+  assert.deepEqual(seen.kept, [
+    ['a.md', 'modified', null, true],
+    ['b.md', 'deleted', null, true],
+  ]);
+  assert.ok(seen.until >= 7 * DAY && seen.until < 7.1 * DAY);
+  assert.deepEqual(seen.done, { failed: [] });
+  assert.deepEqual(seen.early[0], []);
+  assert.match(seen.early[1], /^\.hidden\nown\.txt\n(?:[0-9a-f-]{36}(?:\.json)?\n){3}\//);
+  assert.equal(seen.notice.length, 1);
+  assert.match(seen.notice[0].title, /Files from the guest Anna will be deleted soon/);
+  assert.match(
+    seen.notice[0].body,
+    /^You haven't accepted or discarded 2 files\. Open Guest files/
+  );
+  assert.equal(seen.told, seen.early[1]);
+  assert.ok(!seen.after.includes('hidden'), seen.after);
+  assert.match(seen.late[0], /the guest Ben/);
+  assert.match(seen.late[1], /own\.txt$/);
+  assert.equal(seen.users, 2);
+  assert.equal(seen.site, 'a\nx\nb\nc');
+});
+
+test('only what is known to be deleted by the guest can be deleted for the owner: a file that a kept copy lost, or that the guest brought back after the owner looked, stays', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna', 'Ben'],
+    owner: 'mkdir ~/site; for f in a b c d; do echo $f > ~/site/$f.md; done',
+  });
+  const seen = await staged(page, 'missing files', async () => {
+    const { port, as, give, ready, userOf, until, copy, local, shown } = r;
+    const path = '/home/cone/site';
+    const out = {};
+    const ids = {};
+    for (const label of ['Anna', 'Ben']) {
+      await give(label, path);
+      ids[label] = (await ready(label, path)).id;
+    }
+    const row = (label, name) => copy(label, path).changes.find((one) => one.path === name);
+    const item = (label, name) => ({ path: name, handle: row(label, name).handle });
+    const anna = await userOf('Anna');
+    await as(anna, 'cd ~/site; echo x >> a.md; rm b.md; cp c.md ~/c.md; rm c.md');
+    await as(await userOf('Ben'), 'rm ~/site/d.md');
+    await port.discard(ids.Anna, []);
+    const old = ['a.md', 'c.md'].map((name) => item('Anna', name));
+    await as(anna, 'mv ~/c.md ~/site/c.md');
+    for (const label of ['Anna', 'Ben'])
+      await local.control.guestRevoke(`seat-${label}`, BACKGROUND_CONTEXT);
+    await until(() => copy('Anna', path)?.changes.length === 2, "what is kept of Anna's");
+    await until(() => copy('Ben', path)?.changes.length === 1, "what is kept of Ben's");
+    out.kept = [shown(copy('Anna', path)), shown(copy('Ben', path))];
+    await as('root', `rm /var/lib/slicc/agent/copies/${ids.Anna}/a.md`);
+    await port.discard(ids.Anna, []);
+    out.lost = shown(copy('Anna', path));
+    out.old = [];
+    for (const one of old) out.old.push((await port.accept(ids.Anna, [one])).failed.length);
+    out.files = await as('cone', 'ls ~/site');
+    out.done = [
+      await port.accept(ids.Anna, [item('Anna', 'b.md')]),
+      await port.accept(ids.Ben, [item('Ben', 'd.md')]),
+    ];
+    out.left = await as('cone', 'ls ~/site');
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.kept, [
+    [
+      ['a.md', 'modified', null, true],
+      ['b.md', 'deleted', null, true],
+    ],
+    [['d.md', 'deleted', null, true]],
+  ]);
+  assert.deepEqual(seen.lost, [['b.md', 'deleted', null, true]]);
+  assert.deepEqual(seen.old, [1, 1]);
+  assert.equal(seen.files, 'a.md\nb.md\nc.md\nd.md');
+  assert.deepEqual(seen.done, [{ failed: [] }, { failed: [] }]);
+  assert.equal(seen.left, 'a.md\nc.md');
+});
+
+test("when the guest's storage is full, copying stops for good instead of trying again: what is there stays, the owner reads how much is missing and what they can do, and can take the copy back", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir ~/site; cd ~/site; for i in {100..249}; do echo $i > $i.txt; done; truncate -s 3000000 240.txt',
+  });
+  const seen = await staged(page, 'a full storage', async () => {
+    const { port, as, give, userOf, until, copy } = r;
+    const path = '/home/cone/site';
+    const out = {};
+    let tries = 0;
+    r.full = (_at, bytes) => bytes.length > 2_000_000 && ++tries > 0;
+    await give('Anna', path);
+    await until(() => copy('Anna', path)?.state === 'failed', 'the end of copying');
+    out.copy = copy('Anna', path);
+    const user = await userOf('Anna');
+    out.files = await as(user, 'ls ~/site | wc -l; ls -d ~/.slicc*');
+    await as(user, 'rm ~/site/100.txt');
+    await port.discard(out.copy.id, []);
+    out.deleted = [
+      copy('Anna', path).changes.find((one) => one.path === '100.txt'),
+      await port.look(out.copy.id, '100.txt'),
+    ].map((one) => 'handle' in one);
+    out.tries = tries;
+    await port.takeBack(out.copy.id);
+    await until(() => copy('Anna', path)?.state === 'kept', 'the copy taken back');
+    await until(() => copy('Anna', path)?.changes.length, 'what is kept');
+    out.left = await as(user, 'ls ~');
+    out.owners = await as('cone', 'ls ~/site | wc -l');
+    await r.stop();
+    return out;
+  });
+  assert.match(
+    seen.copy.note,
+    /storage is full, so copying stopped: 3 MB more are needed\. Take back another copy/
+  );
+  assert.equal(seen.files.split('\n')[0], '100');
+  assert.match(seen.files, /No such file/);
+  assert.equal(seen.tries, 1);
+  assert.deepEqual(seen.deleted, [false, false]);
+  assert.equal(seen.left, '');
+  assert.equal(seen.owners, '150');
+});
+
+test("a file or folder of the guest's that can't be read for a moment is never taken for one that isn't there: nothing is removed until everything that changed is kept, also when a file changes at the last moment", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    now: Date.UTC(2030, 0, 1),
+    guests: ['Anna', 'Ben'],
+    owner: 'mkdir -p ~/site/docs; cd ~/site; for f in a b docs/c docs/d; do echo $f > $f.md; done',
+  });
+  const seen = await staged(page, 'files that cannot be read once', async () => {
+    const { port, as, give, ready, userOf, until, copy, shown, local } = r;
+    const clock = new BroadcastChannel('slicc-test-clock');
+    const path = '/home/cone/site';
+    const out = {};
+    const ids = {};
+    const users = {};
+    let at = r.now;
+    const later = () => {
+      at += 600_000;
+      clock.postMessage({ now: at });
+    };
+    for (const label of ['Anna', 'Ben']) {
+      users[label] = await userOf(label);
+      await give(label, path);
+      ids[label] = (await ready(label, path)).id;
+      await as(
+        users[label],
+        'cd ~/site; echo x >> a.md; echo x >> docs/c.md; echo new > docs/e.md'
+      );
+    }
+    const once = async (label, wanted, code, change) => {
+      const site = `/home/${users[label]}/site`;
+      let hit = false;
+      r.broken = (method, at) => {
+        if (hit || !wanted(method, at, site)) return undefined;
+        hit = true;
+        return code;
+      };
+      await change();
+      await until(() => hit, `the error for ${label}`);
+      return site;
+    };
+    const site = await once(
+      'Anna',
+      (method, at, site) => method === 'readdir' && at === `${site}/docs`,
+      'EIO',
+      () => port.takeBack(ids.Anna)
+    );
+    await until(() => /can't be read/.test(copy('Anna', path)?.note), 'the reason');
+    out.waiting = [copy('Anna', path).state, copy('Anna', path).changes];
+    out.there = await as('root', `cd ${site}; ls . docs`);
+    let writes = 0;
+    r.broken = (method, at) => {
+      if (method === 'readFile' && at === `${site}/docs/c.md`) return 'EIO';
+      if (method === 'rename' && at === `${site}/a.md`) writes += 1;
+      return undefined;
+    };
+    later();
+    await until(() => copy('Anna', path)?.changes.length === 3, "what is kept of Anna's");
+    r.broken = undefined;
+    out.anna = shown(copy('Anna', path));
+    out.gone = await as('root', `ls ${site}`);
+    out.writes = writes;
+    out.accepted = await port.accept(ids.Anna, [
+      {
+        path: 'docs/c.md',
+        handle: copy('Anna', path).changes.find((one) => one.path === 'docs/c.md').handle,
+      },
+    ]);
+    const other = `/home/${users.Ben}/site`;
+    let walks = 0;
+    r.broken = (method, at) => {
+      if (method !== 'readdir' || at !== other || ++walks !== 2) return undefined;
+      return as('root', `echo late > ${other}/b.md; chown ${users.Ben} ${other}/b.md`).then(
+        () => undefined
+      );
+    };
+    await local.control.guestRevoke('seat-Ben', BACKGROUND_CONTEXT);
+    await until(() => /changed meanwhile/.test(copy('Ben', path)?.note), 'the second look');
+    out.still = await as('root', `ls ${other}`);
+    later();
+    await until(() => copy('Ben', path)?.changes.length === 3, "what is kept of Ben's");
+    out.ben = shown(copy('Ben', path)).map(([name]) => name);
+    out.last = await as(
+      'root',
+      `ls ${other}; cd /var/lib/slicc/agent/copies/${ids.Ben}; cat docs/c.md a.md`
+    );
+    out.owners = await as('cone', 'cd ~/site; cat a.md b.md docs/c.md docs/d.md');
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.waiting, ['kept', []]);
+  assert.equal(seen.there, '.:\na.md\nb.md\ndocs\n\ndocs:\nc.md\nd.md\ne.md');
+  assert.deepEqual(seen.anna, [
+    ['a.md', 'modified', null, true],
+    ['docs/c.md', 'modified', null, true],
+    ['docs/e.md', 'added', null, true],
+  ]);
+  assert.match(seen.gone, /No such file/);
+  assert.equal(seen.writes, 1);
+  assert.deepEqual(seen.accepted, { failed: [] });
+  assert.equal(seen.still, 'b.md\ndocs');
+  assert.deepEqual(seen.ben, ['a.md', 'b.md', 'docs/e.md']);
+  assert.match(seen.last, /^docs\/c\nx\na\nx\n.*No such file/);
+  assert.equal(seen.owners, 'a\nb\ndocs/c\nx\ndocs/d');
 });

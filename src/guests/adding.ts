@@ -51,7 +51,7 @@ export function adder(options: AddingOptions) {
     if (seat.agentId !== seen.agentId) throw new Refusal(OTHER);
     const { path, links } = seen;
     const own = (await copies(context)).filter((copy) => copy.seat === id);
-    const has = own.filter(({ failed }) => failed === undefined);
+    const has = own.filter(({ failed, taken }) => failed === undefined && taken === undefined);
     if (has.some((copy) => within(copy.path, path) || within(path, copy.path)))
       throw new Refusal(HAS_IT);
     const files: Approved[] = [
@@ -70,7 +70,7 @@ export function adder(options: AddingOptions) {
       name: await freeName(
         to,
         basename(path),
-        own.map(({ name }) => name)
+        own.filter(({ stored }) => !stored).map(({ name }) => name)
       ),
       mounted: isLinked(path, mounts),
       at: Date.now(),

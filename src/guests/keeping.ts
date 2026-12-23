@@ -1,0 +1,118 @@
+import type { Context } from '@earendil-works/chord/context';
+import type { KernelClient, KernelFs } from '../kernel/client.ts';
+import { quote } from '../kernel/env.ts';
+import { dirname } from '../kernel/paths.ts';
+import { each, type Found, type Read, readGuests, walked } from './compare.ts';
+import { type CopyRecord, equal, Refusal, type Was } from './folder-types.ts';
+import type { Opened } from './opening.ts';
+import { type Plan, type Plans, type Rooted, storeOf } from './plans.ts';
+import { goneFrom } from './rows.ts';
+import { baseOf, HALFWAY, isFolder } from './spots.ts';
+
+const ALL = { listed: () => true, most: Number.POSITIVE_INFINITY };
+
+export interface KeepingOptions {
+  plans: Pick<Plans, 'read' | 'write'>;
+  root: Pick<Rooted, 'run'> & { fs: Pick<Rooted['fs'], 'mkdir' | 'writeFile' | 'readdir'> };
+  start(client: KernelClient, argv: string[], context: Context): Promise<void>;
+}
+
+type Keeping = {
+  source: Opened;
+  store: string;
+  root: KeepingOptions['root'];
+  known: Map<string, NonNullable<Was>>;
+  programs: string[];
+};
+
+const UNREAD =
+  "Some of this guest's files can't be read right now, so none was removed. SLICC tries again.";
+const NEWER =
+  "Some of this guest's files changed meanwhile, so none was removed. SLICC tries again.";
+
+const unread = ({ blocked }: Pick<Found, 'blocked'>): boolean => blocked === 'unreadable';
+
+async function changedAt(
+  source: Opened,
+  one: Pick<Found, 'path' | 'blocked'>,
+  was: Was | undefined
+): Promise<Read | 'moved' | null> {
+  const file = one.blocked ? { blocked: one.blocked } : await readGuests(source, one.path);
+  if (!file) return null;
+  if (!('blocked' in file)) return was && equal(file, was) ? null : file;
+  if (unread(file) && !source.kept) throw new Refusal(UNREAD);
+  return source.kept && (unread(file) || file.blocked === 'large') ? 'moved' : null;
+}
+
+async function carry({ source, store, root, known, programs }: Keeping, one: Found): Promise<void> {
+  const { fs, home, kept } = source;
+  const { path } = one;
+  const file = await changedAt(source, one, known.get(path));
+  if (!file) return;
+  const end = `${store}/${path}`;
+  await root.fs.mkdir(dirname(end));
+  if (kept || file === 'moved') return fs.rename(`${home}/${path}`, end);
+  await root.fs.writeFile(end, file.bytes);
+  known.set(path, { sha: file.sha, executable: file.executable });
+  if (file.executable) programs.push(end);
+}
+
+async function looked(source: Opened): Promise<Found[]> {
+  const { found } = await walked(source, ALL);
+  if (found.some(unread)) throw new Refusal(UNREAD);
+  return found;
+}
+
+async function owned(
+  root: Pick<Rooted, 'run'>,
+  { store, programs, uid }: { store: string; programs: readonly string[]; uid: number },
+  context: Context
+): Promise<void> {
+  const lines = programs.map((path) => `chmod 700 -- ${quote(path)}`);
+  await root.run([`chown -hR ${uid} -- ${store}`, ...lines].join(' &&\n'), context);
+}
+
+const filled = async (fs: Pick<KernelFs, 'readdir'>, dir: string): Promise<boolean> =>
+  (await fs.readdir(dir)).length > 0;
+
+export async function keep(
+  copy: CopyRecord,
+  from: Opened,
+  { plans, root, start }: KeepingOptions,
+  context: Context
+): Promise<boolean> {
+  const source = { ...from, home: `${from.home}/${copy.name}` };
+  const store = storeOf(copy.id);
+  const plan: Plan = (await plans.read(copy.id)) ?? { files: [], links: [] };
+  const base = baseOf(plan, copy);
+  const known = new Map<string, NonNullable<Was>>(
+    baseOf(plan, { ...copy, done: copy.total }).files
+  );
+  const there = await isFolder(source);
+  if (there && !from.kept)
+    await start(from.client, ['chmod', '-R', 'u+rwX', '--', source.home], context);
+  const found = there ? await looked(source) : [];
+  const gone = plan.gone ?? (there ? goneFrom(base, found) : []);
+  if (!plan.gone) await plans.write(copy.id, { ...plan, gone }, context);
+  await root.fs.mkdir(store);
+  const keeping: Keeping = { source, store, root, known, programs: [] };
+  await each(found, async (one) => {
+    context.abortSignal?.throwIfAborted();
+    await carry(keeping, one);
+  });
+  const any = await filled(root.fs, store);
+  if (any && !from.kept)
+    await owned(root, { store, programs: keeping.programs, uid: from.uid }, context);
+  for (const one of there ? await looked(source) : []) {
+    context.abortSignal?.throwIfAborted();
+    if (await changedAt(source, one, known.get(one.path))) throw new Refusal(NEWER);
+  }
+  const left = [...(there ? [source.home] : []), `${from.home}/${HALFWAY}`];
+  if (from.kept) await root.run(`rm -rf -- ${left.map(quote).join(' ')}`, context);
+  else {
+    const links = found.filter(({ blocked }) => blocked === 'link');
+    await each(links, ({ path }) => from.fs.rm(`${source.home}/${path}`, { force: true }));
+    await start(from.client, ['rm', '-rf', '--', ...left], context);
+  }
+  return gone.length > 0 || any;
+}
