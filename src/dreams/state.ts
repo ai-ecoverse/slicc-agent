@@ -10,6 +10,7 @@ import type { EnvTargetLike } from '../kernel/env.ts';
 import type { LickEvent } from '../licks/licks.ts';
 import { type DreamKernel, UNAVAILABLE } from './kernel.ts';
 import type { DreamKind, Job } from './prompts.ts';
+import type { Kept } from './write.ts';
 
 export type Outcome = {
   state: 'done' | 'unanswered' | 'skipped' | 'failed' | 'aborted';
@@ -33,6 +34,7 @@ export type DreamsState = {
   cursors: Record<string, Cursor>;
   memory: Record<string, string>;
   told: Record<string, string>;
+  left?: Record<string, Kept[]>;
   last: Record<string, Last>;
 };
 
@@ -98,6 +100,24 @@ export function waits(doc: Readonly<DreamsState> | undefined, cone: string): boo
   );
 }
 
+export const LEFT_KEPT = 20;
+
+const toldAt = (job: Job, kind: string) => (kind === UNAVAILABLE ? job.cone : targetOf(job));
+
+export function noteLeft(doc: DreamsState, job: Job, left: Kept[] | undefined): void {
+  const { [targetOf(job)]: _, ...others } = doc.left ?? {};
+  doc.left = left ? { ...others, [targetOf(job)]: left.slice(0, LEFT_KEPT) } : others;
+}
+
+export function wasTold(doc: Readonly<DreamsState> | undefined, job: Job, kind: string): boolean {
+  return (doc?.told[toldAt(job, kind)] ?? '').split('\n').includes(kind);
+}
+
+export function noteTold(doc: DreamsState, job: Job, kind: string): void {
+  const at = toldAt(job, kind);
+  if (!wasTold(doc, job, kind)) doc.told[at] = [doc.told[at], kind].filter(Boolean).join('\n');
+}
+
 export function offReason(kernel: DreamKernel | undefined): string | null {
   if (!kernel?.users) return 'this SLICC runs without kernel users';
   if (kernel.mode !== 'enforce') return `kernel users are '${kernel.mode}', not 'enforce'`;
@@ -141,7 +161,7 @@ export function problemLick(job: Job, problem: string, more = false): LickEvent 
     body: `Cone ${job.name}'s dream into ${root} was skipped.${details} The rules are in the slicc-agent README, "Dreams".`,
     target: `cone:${job.cone}`,
     severity: 'warn',
-    eventId: `dreams\n${job.cone}\n${job.root}\n${problem}`,
+    eventId: `dreams\n${job.cone}\n${job.id}`,
   };
 }
 

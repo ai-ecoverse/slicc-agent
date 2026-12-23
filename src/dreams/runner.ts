@@ -15,7 +15,7 @@ import type { LickEvent } from '../licks/licks.ts';
 import { textHash } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import { type Place, placeOf } from '../memory/store.ts';
-import { CommandFailed, UNAVAILABLE, Unavailable } from './kernel.ts';
+import { CommandFailed, kindOf, UNAVAILABLE, Unavailable } from './kernel.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { landCopy, linesSince, restoreBundle, stageBundle, tidyCopy } from './stage.ts';
 import {
@@ -26,10 +26,13 @@ import {
   landLick,
   marked,
   marksAt,
+  noteLeft,
+  noteTold,
   type Outcome,
   offReason,
   problemLick,
   targetOf,
+  wasTold,
 } from './state.ts';
 
 export const DREAM_RUN = 'slicc.dream-run';
@@ -44,6 +47,7 @@ export type RunState =
       owner?: string;
       memory?: string;
       again?: true;
+      told?: string;
     };
 
 type Runtime = TaskRuntime<Job, RunState, Outcome, object>;
@@ -66,14 +70,21 @@ type Next = (tx: Tx, doc: DreamsState) => Promise<void>;
 const ahead = (runtime: Runtime, checkpoint: RunState, context: Context) =>
   runtime.commit(() => ({ status: 'running' as const, checkpoint }), context);
 
-const ending = (runtime: Runtime, outcome: Outcome, context: Context) =>
-  ahead(runtime, { phase: 'finish', outcome }, context);
+const ending = (runtime: Runtime, outcome: Outcome, context: Context, told?: string) =>
+  ahead(runtime, { phase: 'finish', outcome, ...(told ? { told } : {}) }, context);
 
 async function memoryText(host: Host, place: Place, context: Context): Promise<string> {
   return (await host.files.read(place.file, context))?.text ?? '';
 }
 
-async function tellAbout(attached: DreamAttach, job: Job, lick: LickEvent, context: Context) {
+async function tellOnce(
+  deps: RunnerDeps,
+  runtime: Runtime,
+  { job, kind, lick }: { job: Job; kind: string; lick: LickEvent },
+  context: Context
+) {
+  if (wasTold(await runtime.snapshot(DreamsDoc, context), job, kind)) return;
+  const attached = await deps.attached();
   const marks = await marksAt(attached, [job.root as string], context);
   const all = distinctTaints([...(job.marks ?? []), ...marks]);
   await attached.licks?.deliver(marked(lick, all), context).catch(() => undefined);
@@ -86,9 +97,7 @@ async function skipped(
   kept: { input?: DreamInput; owner?: string },
   context: Context
 ) {
-  const doc = await runtime.snapshot(DreamsDoc, context);
-  if (doc?.told[job.cone] !== UNAVAILABLE)
-    await tellAbout(await deps.attached(), job, cutLick(job), context);
+  await tellOnce(deps, runtime, { job, kind: UNAVAILABLE, lick: cutLick(job) }, context);
   const outcome: Outcome = { state: 'skipped', note: UNAVAILABLE };
   return ahead(runtime, { phase: 'finish', outcome, ...kept, again: true }, context);
 }
@@ -108,7 +117,9 @@ async function prepareKb(
       { state: 'skipped', note: `knowledge-base dreams don't run: ${off}` },
       context
     );
-  const cursor = (await runtime.snapshot(DreamsDoc, context))?.cursors[targetOf(job)];
+  const doc = await runtime.snapshot(DreamsDoc, context);
+  const cursor = doc?.cursors[targetOf(job)];
+  const left = doc?.left?.[targetOf(job)];
   const from = cursor?.conversation === job.conversation ? cursor.tail : 0;
   const lines = await linesSince(staging.host, job, from, context);
   const same = cursor ? cursor.memory === hash : !memory.trim();
@@ -118,18 +129,23 @@ async function prepareKb(
     attached.kernel as NonNullable<DreamAttach['kernel']>,
     { ...staging, from, lines },
     context
-  ).catch((error: Error) => ({ problem: error.message, error }));
+  ).catch((error: Error) => ({ problem: error.message, kind: kindOf(error), error }));
   if ('error' in staged && staged.error instanceof Unavailable)
     return skipped(deps, runtime, job, {}, context);
   if ('problem' in staged) {
     const command = 'error' in staged && staged.error instanceof CommandFailed && staged.error.what;
     const lick = problemLick(job, command || staged.problem, Boolean(command));
-    await tellAbout(attached, job, lick, context);
-    return ending(runtime, { state: 'failed', note: staged.problem }, context);
+    await tellOnce(deps, runtime, { job, kind: staged.kind, lick }, context);
+    return ending(runtime, { state: 'failed', note: staged.problem }, context, staged.kind);
   }
   return ahead(
     runtime,
-    { phase: 'dream', input: staged.input, owner: staged.owner, memory: hash },
+    {
+      phase: 'dream',
+      input: { ...staged.input, ...(left ? { left } : {}) },
+      owner: staged.owner,
+      memory: hash,
+    },
     context
   );
 }
@@ -209,11 +225,11 @@ async function finish(
 ) {
   const host = await deps.ready;
   const job = task.input;
-  const { input, owner, memory, again } = task.checkpoint;
+  const { input, owner, memory, again, told } = task.checkpoint;
   const kernel = (await deps.attached()).kernel;
   await restoreBundle(kernel, input, owner);
-  const { outcome, kept, problem } = await landCopy(kernel, input, task.checkpoint.outcome);
-  if (problem) await tellAbout(await deps.attached(), job, landLick(job), context);
+  const { outcome, kept, problem, left } = await landCopy(kernel, input, task.checkpoint.outcome);
+  if (problem) await tellOnce(deps, runtime, { job, kind: problem, lick: landLick(job) }, context);
   if (input?.copy) void deps.sweep(BACKGROUND_CONTEXT);
   const dreamt = job.kind === 'memory' && outcome.state === 'done';
   const place = placeOf(host.home, job.cone) as Place;
@@ -228,8 +244,12 @@ async function finish(
       ...outcome,
       ...(again ? { again: job.by } : {}),
     };
-    if (again) doc.told[job.cone] = UNAVAILABLE;
+    if (again) noteTold(doc, job, UNAVAILABLE);
     else if (input?.bundle) delete doc.told[job.cone];
+    const kind = problem ?? told;
+    if (kind) noteTold(doc, job, kind);
+    else if (outcome.state === 'done') delete doc.told[targetOf(job)];
+    if (outcome.state === 'done') noteLeft(doc, job, left);
     if (dreamt) doc.memory[job.cone] = after;
     if (job.kind === 'kb' && outcome.state === 'done' && !kept)
       doc.cursors[targetOf(job)] = {

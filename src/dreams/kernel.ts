@@ -70,7 +70,9 @@ export function ancestors(root: string): string[] {
   return parts.slice(0, -1).map((_part, at) => `/${parts.slice(0, at + 1).join('/')}`);
 }
 
-export type Reach = { root: string; owner: string } | { problem: string };
+export type Problem = { problem: string; kind: string };
+
+export type Reach = { root: string; owner: string } | Problem;
 
 export const SYSTEM_DIRS = [
   '/bin',
@@ -102,12 +104,14 @@ export function refused(root: string): string | null {
 export async function reach(shell: Shell, root: string, context: Context): Promise<Reach> {
   const real = await run(shell, `realpath -e -- ${quote(root)}`, context);
   const canonical = real.out.trim();
-  if (real.code !== 0 || !canonical.startsWith('/')) return { problem: `${root} doesn't exist` };
+  if (real.code !== 0 || !canonical.startsWith('/'))
+    return { problem: `${root} doesn't exist`, kind: 'missing' };
   const wrong = refused(canonical);
-  if (wrong) return { problem: wrong };
+  if (wrong) return { problem: wrong, kind: 'place' };
   const { out } = await run(shell, `stat -c '%F\t%U' -- ${quote(canonical)}`, context);
   const [type, owner] = out.trim().split('\t');
-  if (type !== 'directory' || !owner) return { problem: `${canonical} is not a directory` };
+  if (type !== 'directory' || !owner)
+    return { problem: `${canonical} is not a directory`, kind: 'no folder' };
   return { root: canonical, owner };
 }
 
@@ -134,6 +138,12 @@ export async function wikiFiles(shell: Shell | undefined, context: Context): Pro
   const asked = 'printf "%s\\n" ~/.config/wiki/config.json; command -v wiki';
   const found = await run(shell, asked, context).catch(() => undefined);
   return (found?.out ?? '').split('\n').filter((path) => path.startsWith('/'));
+}
+
+export function kindOf(error: Error): string {
+  if (error instanceof CommandFailed) return 'command';
+  const { code } = error as { code?: unknown };
+  return typeof code === 'string' ? code : 'error';
 }
 
 export class CommandFailed extends Error {

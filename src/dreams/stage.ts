@@ -13,6 +13,7 @@ import {
   bundleOf,
   coneProblem,
   type DreamKernel,
+  type Problem,
   reach,
   restoreScript,
   run,
@@ -26,7 +27,7 @@ import type { DreamInput, Job } from './prompts.ts';
 import { NotSaved, pruneSaved } from './saved.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
 import type { Outcome } from './state.ts';
-import { dropCopy, writeBack } from './write.ts';
+import { dropCopy, type Kept, writeBack } from './write.ts';
 
 type Wrote = { ok: true } | { ok: false; error: { message: string } };
 
@@ -35,7 +36,7 @@ export async function written(result: Promise<Wrote>): Promise<void> {
   if (!done.ok) throw new Error(done.error.message);
 }
 
-export type Staged = { input: DreamInput; owner: string } | { problem: string };
+export type Staged = { input: DreamInput; owner: string } | Problem;
 
 export type Staging = {
   job: Job;
@@ -71,21 +72,26 @@ async function siteOf(
   kernel: DreamKernel,
   job: Pick<Job, 'cone' | 'name' | 'root' | 'chosen'>,
   context: Context
-): Promise<Site | { problem: string }> {
+): Promise<Site | Problem> {
   const bundle = await bundleOf(job.root as string);
   const owned = job.chosen === 'owner';
   const shell = owned ? kernel.root : await kernel.coneEnv(job.cone);
-  if (!shell) return { problem: `cone ${job.name}'s environment can't be resolved` };
+  if (!shell)
+    return { problem: `cone ${job.name}'s environment can't be resolved`, kind: 'no cone' };
   if ((await mounted(kernel.root, bundle.root, context))?.empty)
-    return { problem: `the folder of ${bundle.root} isn't open: insert it again in Files` };
+    return {
+      problem: `the folder of ${bundle.root} isn't open: insert it again in Files`,
+      kind: 'closed',
+    };
   const reached = await reach(shell, bundle.root, context);
   if ('problem' in reached) return reached;
   const theirs = owned ? null : coneProblem(reached.root, reached.owner, job.cone);
-  if (theirs) return { problem: theirs };
+  if (theirs) return { problem: theirs, kind: 'not its own' };
   const outside = await mounted(kernel.root, reached.root, context);
   if (outside && !owned)
     return {
       problem: `${reached.root} is a mounted folder outside SLICC: only the owner can have dreams write there, by listing it in dream.bundles`,
+      kind: 'mounted',
     };
   const { root: live, owner } = reached;
   return { bundle, from: { live, source: outside?.source ?? '', owner } };
@@ -177,7 +183,12 @@ export async function restoreBundle(
   await kernel.drop(input.bundle, input.cone).catch(() => undefined);
 }
 
-export type Settled = { outcome: Outcome; kept: boolean; problem?: string };
+export type Settled = {
+  outcome: Outcome;
+  kept: boolean;
+  problem?: 'saving' | 'writing';
+  left?: Kept[];
+};
 
 async function resultOf(
   shell: Shell,
@@ -251,11 +262,17 @@ async function landed(shell: Shell, copy: Copy, outcome: Outcome): Promise<Settl
     const result = await writeBack(shell, copy, BACKGROUND_CONTEXT);
     const note = landedNote(copy.live, result);
     if (result.stopped || result.lost.length || result.gone.length)
-      return { outcome: noted('failed', note), kept: true, problem: note };
-    return { outcome: noted('done', outcome.note, note), kept: result.left.length > 0 };
+      return { outcome: noted('failed', note), kept: true, problem: 'writing' };
+    const { left } = result;
+    return {
+      outcome: noted('done', outcome.note, note),
+      kept: left.length > 0,
+      ...(left.length ? { left } : {}),
+    };
   } catch (error) {
     const note = `the dream's changes weren't written to ${copy.live}: ${(error as Error).message}. ${AGAIN}`;
-    const state = error instanceof NotSaved ? 'skipped' : 'failed';
-    return { outcome: noted(state, note), kept: true, problem: note };
+    return error instanceof NotSaved
+      ? { outcome: noted('skipped', note), kept: true, problem: 'saving' }
+      : { outcome: noted('failed', note), kept: true, problem: 'writing' };
   }
 }

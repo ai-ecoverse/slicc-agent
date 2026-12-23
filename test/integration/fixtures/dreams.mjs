@@ -47,7 +47,8 @@ export const helpers = () => {
     if (!name?.startsWith('dream')) return;
     const code = window.codes[`${call} ${name}`];
     window.asked.push(`${call} ${name} ${code ?? 'ok'}`);
-    if (code) throw Object.assign(new Error(`${call} was refused`), { code });
+    const more = window.varying ? ` (${window.asked.length}, ${crypto.randomUUID()})` : '';
+    if (code) throw Object.assign(new Error(`${call} was refused${more}`), { code });
   };
   window.boot = async (steps, users, prepare, extra = []) => {
     const { bootKernel } = await import('/kernel.js');

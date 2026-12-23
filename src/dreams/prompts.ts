@@ -1,11 +1,14 @@
 import { dreamPrompt, okfDreamPrompt } from '@ai-ecoverse/pi-durable-extras/dream';
 import type { ModelRef } from '@earendil-works/pi-durable';
+import { plain } from '../files/tell.ts';
 import type { InheritedTaint } from '../guests/guard.ts';
 import { listed } from '../ran/shown.ts';
 import { type Allow, allowedText, allowOf, extraText, toolAllowed } from './allow.ts';
 import type { Copy } from './copy.ts';
 import type { Bundle } from './kernel.ts';
 import { SOURCES } from './kernel.ts';
+import type { Why } from './plan.ts';
+import type { Kept } from './write.ts';
 
 export type DreamKind = 'memory' | 'kb';
 
@@ -32,6 +35,7 @@ export type DreamInput = Job & {
   bundle?: Bundle;
   real?: string;
   copy?: Copy;
+  left?: Kept[];
 };
 
 export function quiet(minutes: number): string {
@@ -85,6 +89,23 @@ function lookText(input: DreamInput, root: string): string {
   return `${own} Elsewhere, as far as cone ${input.name} can read, you can ${listed(ways)}.`;
 }
 
+const LEFT: Partial<Record<Why, string>> = {
+  name: "the folder can't hold a file of that name, or not beside one with almost the same name: use another name",
+  unseen: 'links and hidden files are never written: use a file whose name has no dot in front',
+  way: 'something else is in the way: use another name',
+  changed: 'somebody else changed it meanwhile: read it again first',
+};
+
+function leftText(left: readonly Kept[] = []): string {
+  const told = Object.entries(LEFT).flatMap(([why, text]) => {
+    const paths = left.filter((one) => one.why === why).map(({ path }) => plain(path));
+    return paths.length ? [`${paths.join(', ')} (${text})`] : [];
+  });
+  return told.length
+    ? ` The last dream couldn't write everything back, and nothing old was removed therefore: ${told.join('; ')}.`
+    : '';
+}
+
 export function kbPrompt(input: DreamInput): string {
   const root = input.real ?? input.root ?? '';
   const sources = `${input.bundle?.home}/${SOURCES}`;
@@ -99,7 +120,7 @@ export function kbPrompt(input: DreamInput): string {
     about: `an OKF bundle that cone ${input.name} files what it learns into`,
     root,
     sources: 'the two source files',
-    detail: `${input.copy ? `${root} is a copy of ${input.copy.live}, and what you change in it is written back there when you are done. ` : ''}${sources}/MEMORY.md is cone ${input.name}'s memory, each entry with an origin line (owner, agent, guest, mixed or unknown), and ${sources}/transcript.md is its turns ${turns}, redacted, each line starting with User:, Agent:, Guest: or Event:. Both are read-only, and both are deleted after this dream.`,
+    detail: `${input.copy ? `${root} is a copy of ${input.copy.live}, and what you change in it is written back there when you are done. ` : ''}${sources}/MEMORY.md is cone ${input.name}'s memory, each entry with an origin line (owner, agent, guest, mixed or unknown), and ${sources}/transcript.md is its turns ${turns}, redacted, each line starting with User:, Agent:, Guest: or Event:. Both are read-only, and both are deleted after this dream.${leftText(input.left)}`,
     cite: `an entry in \`sources\` with \`id\`, \`resource\` and \`title\`: \`{ id: memory-${day}, resource: slicc:cone/${input.cone}/memory, title: "Memory of cone ${input.name}, ${day}" }\` for the memory, and \`{ id: turns-${day}, resource: slicc:cone/${input.cone}/turns/${from + 1}-${input.tail}, title: "Turns of cone ${input.name}, ${day}" }\` for the turns`,
     untrusted:
       'transcript lines labelled Guest or Event and memory entries whose origin is guest or mixed',
