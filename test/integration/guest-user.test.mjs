@@ -419,6 +419,7 @@ test("a guest's programs have no sudo, crontab, SLICC commands or internet, also
   assert.deepEqual(seen.sent, [[seen.user, 'https://example.com/a']]);
   assert.match(seen.results[3], /isn't available in a run a guest started/);
   assert.match(seen.told[0], new RegExp(`in /home/${seen.user}\\..*no sudo, browser, memory`));
+  assert.match(seen.told[0], /the owner can look at its files and take them over/);
   assert.match(seen.told[0], /can't go online in SLICC, so nothing can be installed from npm/);
   assert.equal(seen.shown, 'Try it.');
   assert.deepEqual(
