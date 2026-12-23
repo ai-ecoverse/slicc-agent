@@ -581,7 +581,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
       remote,
       pages,
       inventory: inventory.state,
-      guest: guestOpener(guests, agent.agents, mounted.views, context),
+      guest: guestOpener(guests, agent, mounted.views, context),
       ...serving,
       runs: runs.serve,
     },
@@ -641,7 +641,9 @@ interface Served {
   remote: Omit<AgentRemote, 'decide'>;
   pages: Pages;
   inventory: State<InventoryState>;
-  guest?: (principal: GuestPrincipal) => { value: AgentGuest; dispose(): void } | undefined;
+  guest?: (
+    principal: GuestPrincipal
+  ) => Promise<{ value: AgentGuest; dispose(): void } | undefined>;
   decide: (by: Decider) => AgentControl['decide'];
   runs: (runner: Runner) => Pick<AgentControl, 'approvalRun' | 'approvalRunStop'>;
   owners?: Attendance;
@@ -752,7 +754,7 @@ function facetOf(serving: Served) {
       const guest = principal.guest;
       const seat = self.open(
         async () => {
-          const opening = serving.guest?.(guest);
+          const opening = await serving.guest?.(guest);
           if (!opening) throw broken(forbidden(CLOSED_TO_GUESTS));
           return opening;
         },

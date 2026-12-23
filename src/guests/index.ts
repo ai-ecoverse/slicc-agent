@@ -48,6 +48,7 @@ import {
   type SeatRecord,
   seatIn,
 } from './seats.ts';
+import { startAt, startNow } from './start.ts';
 
 export type GuestOpened = { seat: GuestSeat; error: null } | { seat: null; error: string };
 
@@ -108,12 +109,20 @@ function prune(all: Record<string, SeatRecord>, at: number) {
   }
 }
 
-function seated(harness: GuestsOptions['harness'], record: SeatRecord, using: Context) {
+const conversationIn = (agents: GuestsOptions['agents'], record: SeatRecord) =>
+  agents.state().cones[record.agentId]?.conversation;
+
+function seated(
+  { harness, agents }: Pick<GuestsOptions, 'harness' | 'agents'>,
+  record: SeatRecord,
+  using: Context
+) {
   return harness.commit(async (tx) => {
+    const start = await startNow(tx, conversationIn(agents, record));
     const doc = await tx.doc(GuestsDoc);
     if (seatIn(doc.seats, record.id)) return null;
     prune(doc.seats, record.createdAt);
-    doc.seats[record.id] = copy(record);
+    doc.seats[record.id] = copy({ ...record, start });
     (await tx.doc(FileTrustDoc)).guests ??= record.createdAt;
     return copy(doc.seats);
   }, using);
@@ -327,20 +336,24 @@ function shownSeats(
 }
 
 function openedSeats(
-  harness: GuestsOptions['harness'],
+  { harness, agents }: Pick<GuestsOptions, 'harness' | 'agents'>,
+  at: number,
   using: Context
 ): Promise<Record<string, SeatRecord>> {
   return harness.commit(async (tx) => {
     await tx.doc(GuestReviewsDoc);
     const seats = (await tx.doc(GuestsDoc)).seats;
+    for (const record of Object.values(seats))
+      if (!record.start && liveSeat(record, at))
+        record.start = await startAt(tx, conversationIn(agents, record), record.createdAt);
     return Object.assign(Object.create(null), copy(seats));
   }, using);
 }
 
-async function loadSeats(harness: GuestsOptions['harness'], context: Context) {
-  const records = await openedSeats(harness, context);
+async function loadSeats(options: GuestsOptions, at: number, context: Context) {
+  const records = await openedSeats(options, at, context);
   const migration = withCancel(context);
-  void migrateRules(harness, records, migration.context).catch(() => undefined);
+  void migrateRules(options.harness, records, migration.context).catch(() => undefined);
   return { records, stopMigration: migration.cancel };
 }
 
@@ -537,7 +550,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const now = options.now ?? Date.now;
   const context = options.context ?? BACKGROUND_CONTEXT;
   const guestPolicy = () => options.policy?.current().guests ?? DEFAULT_GUEST_POLICY;
-  const { records, stopMigration } = await loadSeats(harness, context);
+  const { records, stopMigration } = await loadSeats(options, now(), context);
   const seatsWatch = await harness.watchDoc(GuestsDoc, context);
   if (!seatsWatch) throw new Error('guests document is missing');
   const reviewsWatch = await harness.watchDoc(GuestReviewsDoc, context);
@@ -635,7 +648,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
         epoch: 1,
         revoked: null,
       };
-      const kept = await seated(harness, record, using);
+      const kept = await seated(options, record, using);
       if (!kept) return { seat: null, error: 'That guest seat already exists.' };
       replaceSeats(records, kept);
       publish();

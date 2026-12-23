@@ -483,6 +483,7 @@ export interface GuestShown {
   label: string;
   agentId: string;
   name: string;
+  createdAt?: number;
   expiresAt: number | null;
   gates: GuestGates;
 }

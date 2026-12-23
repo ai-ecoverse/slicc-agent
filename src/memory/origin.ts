@@ -89,7 +89,7 @@ export function legacyText(said: string): string {
   return skill && end > 0 && (!after || after.startsWith('\n\n')) ? `/skill:${skill[1]}` : '';
 }
 
-async function newestEntry(tx: Tx): Promise<number> {
+export async function newestEntry(tx: Tx): Promise<number> {
   let newest = 0;
   let cursor: Cursor | undefined;
   do {

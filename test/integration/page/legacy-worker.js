@@ -38,6 +38,9 @@ async function seed() {
   const agent = await openAgent({ models, model, storage });
   await agent.cone().configure({ extensions: COPIED, tools: TOOLS }, ctx);
   await agent.prompt('First.');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const between = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
   await agent.prompt('Second.');
   for (const text of said) await agent.prompt(text);
   const kept = await agent.agents.createCone('kept', ctx);
@@ -48,7 +51,7 @@ async function seed() {
   );
   for (const seat of params.getAll('seat').map((spec) => JSON.parse(spec)))
     await agent.harness.commit(async (tx) => {
-      (await tx.doc(GuestsDoc)).seats[seat.id] = seat;
+      (await tx.doc(GuestsDoc)).seats[seat.id] = { createdAt: between, ...seat };
     }, ctx);
   for (const { id, entry } of params.getAll('taint-tag').map((spec) => JSON.parse(spec)))
     await agent.harness.commit(async (tx) => {
