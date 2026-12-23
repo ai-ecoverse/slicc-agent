@@ -47,6 +47,7 @@ import { shownImports } from './freezer/shown.ts';
 import { IDLE, type ImportProgress } from './freezer/v6.ts';
 import type { GuestAccounts } from './guests/accounts.ts';
 import { captureGate } from './guests/capture.ts';
+import type { GuestFolders } from './guests/folder-types.ts';
 import { createGuests, type Guests } from './guests/index.ts';
 import type { ScoopReviewHost } from './guests/scoop.ts';
 import { admitGuest, guestOpener, limited } from './guests/serve.ts';
@@ -68,6 +69,7 @@ import type { VaultState } from './secrets/vault.ts';
 import {
   AgentControl,
   type AgentGuest,
+  AgentGuestFoldersService,
   AgentGuestService,
   AgentInventoryService,
   AgentPagesService,
@@ -342,6 +344,7 @@ export type HostOptions = {
   freezer?: FreezerRuntime;
   changes?: ChangesRuntime;
   guestAccounts?: GuestAccounts;
+  guestFolders?: GuestFolders | undefined;
   mcp?: Pick<McpRuntime, 'close'>;
   users?: UserClients;
   monitor?: Pick<MonitorOptions, 'kernel' | 'groups' | 'users'>;
@@ -585,6 +588,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
       remote,
       pages,
       inventory: inventory.state,
+      ...(options.guestFolders ? { folders: options.guestFolders } : {}),
       guest: guestOpener(guests, agent, mounted.views, context),
       ...serving,
       runs: runs.serve,
@@ -604,6 +608,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
       offGuests();
       await host.close(context);
       guests.dispose();
+      options.guestFolders?.close();
       await pages.dispose();
       await monitor.dispose();
       await remote.dispose();
@@ -645,6 +650,7 @@ interface Served {
   remote: Omit<AgentRemote, 'decide'>;
   pages: Pages;
   inventory: State<InventoryState>;
+  folders?: GuestFolders;
   guest?: (
     principal: GuestPrincipal
   ) => Promise<{ value: AgentGuest; dispose(): void } | undefined>;
@@ -780,6 +786,15 @@ function facetOf(serving: Served) {
       if (!granted.has('listing')) return {};
       return { inventory: () => self.follow(following(() => serving.inventory)) };
     });
+    const folders = serving.folders;
+    if (folders)
+      serve(AgentGuestFoldersService, (_params, _principal, { granted }, self) => {
+        if (!granted.has('folders')) return {};
+        return {
+          guestFolders: () => self.follow(following(() => folders.state)),
+          ...served(() => folders, methodsOf(AgentGuestFoldersService, granted)),
+        };
+      });
     serve(AgentSudoService, (_params, _principal, { granted }, self) => {
       if (!granted.has('sudo')) return {};
       const sudo = serving.sudo;

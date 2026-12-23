@@ -42,7 +42,8 @@ export interface Trust extends SkillTrust, PlaceTrust {
     path: string,
     bytes: Uint8Array,
     tag: string | undefined,
-    write: () => Promise<void>
+    write: () => Promise<void>,
+    seen?: boolean
   ): Promise<void>;
   close(): void;
 }
@@ -69,7 +70,7 @@ function recordAt(doc: Readonly<FileTrust>, path: string): { key: string; rel: s
   return key ? { key, rel: path.slice(key.length + 1) } : { key: path, rel: '' };
 }
 
-function queue() {
+export function queue() {
   let line: Promise<unknown> = Promise.resolve();
   return <T>(work: () => Promise<T>): Promise<T> => {
     const next = line.then(work, work);
@@ -259,13 +260,14 @@ export async function createTrust(options: TrustOptions, context: Context): Prom
     },
     ...skillTrust({ look, decide, now, spans, unsure }),
     ...placeTrust({ look, byTime, now, doc: read, spans }),
-    async writing(path, bytes, tag, write) {
+    async writing(path, bytes, tag, write, seen = false) {
       const real = await fs.realpath(path).catch(() => path);
       if (!watched(path) && !watched(real)) return write();
       await lookAround();
       const sha = await shaOf(bytes);
       await serial(async () => {
-        const kept = await carried(real, bytes).catch(async () =>
+        const old = seen ? undefined : carried(real, bytes);
+        const kept = await old?.catch(async () =>
           (await read(BACKGROUND_CONTEXT)).spans.length ? null : undefined
         );
         const { guests } = await read(BACKGROUND_CONTEXT);

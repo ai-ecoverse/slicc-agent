@@ -80,7 +80,7 @@ type Fs = Pick<KernelFs, 'lstat' | 'stat' | 'readFile' | 'readdir' | 'realpath'>
 
 type Kept = Times & { size: number; sha: string };
 
-const same = (a: Times & { size: number }, b: Times & { size: number }): boolean =>
+export const same = (a: Times & { size: number }, b: Times & { size: number }): boolean =>
   a.changed !== undefined &&
   a.changed === b.changed &&
   a.modified === b.modified &&

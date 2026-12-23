@@ -16,6 +16,7 @@ import type { SendAttachment, ShownAttachment } from './attachments.ts';
 import type { ChangesView } from './changes/git.ts';
 import type { FrozenCone } from './freezer/index.ts';
 import type { ImportProgress, ImportResult } from './freezer/v6.ts';
+import type { GuestFolders, GuestFoldersState } from './guests/folder-types.ts';
 import type { GuestOpened, Proposed, ProposeRequest } from './guests/index.ts';
 import type { Leftovers } from './guests/leftovers.ts';
 import type { GuestDraft, GuestGates, GuestSeat, ShownAlwaysTool } from './guests/seats.ts';
@@ -797,6 +798,25 @@ export const AgentInventoryService: Contract = contract(
   { since: 2 }
 );
 
+export type AgentGuestFolders = Omit<GuestFolders, 'state' | 'close'> & {
+  readonly guestFolders: State<GuestFoldersState>;
+};
+
+export const GUEST_FOLDER_METHODS = keys<Omit<AgentGuestFolders, 'guestFolders'>>({
+  open: true,
+  place: true,
+  look: true,
+  accept: true,
+  discard: true,
+});
+
+export const AgentGuestFoldersService: Contract = contract('slicc.agent.guest-folders', {
+  state: ['guestFolders'],
+  methods: GUEST_FOLDER_METHODS,
+  ticks: { folders: { gives: ['guestFolders', ...GUEST_FOLDER_METHODS] } },
+  seats: { owner: ['folders'], control: ['folders'], view: [] },
+});
+
 export const CONTRACTS: readonly Contract[] = [
   AgentControl,
   AgentTranscript,
@@ -806,6 +826,7 @@ export const CONTRACTS: readonly Contract[] = [
   AgentGuestService,
   AgentInventoryService,
   AgentSudoService,
+  AgentGuestFoldersService,
 ];
 
 export const helloOf = (server?: string): Hello => ({
