@@ -687,6 +687,7 @@ export interface SettingsState {
   moved?: { kind: 'model' | 'mcp'; label: string }[];
   labels?: Record<string, string>;
   toolIntents?: boolean;
+  guestsFromInvite?: boolean;
 }
 
 export interface AgentSettings {

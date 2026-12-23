@@ -131,7 +131,7 @@ const NO_SERVERS = {
 };
 
 export const noSettings: AgentSettings = {
-  state: createState({ models: [], accounts: [] }),
+  state: createState({ models: [], accounts: [], guestsFromInvite: true }),
   connect: async () => {
     throw new Error('this agent has no accounts');
   },

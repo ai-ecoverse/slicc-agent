@@ -46,6 +46,10 @@ export class GuestAdapter extends Emitter<GuestEvents> implements GuestPort {
     };
   }
 
+  fromInvite(): boolean {
+    return this.#connection.settings?.state.value?.guestsFromInvite === true;
+  }
+
   unavailable(): string | null {
     const connection = this.#connection;
     if (connection.guest || !connection.guests) return NOT_OWNER_DEVICE;
