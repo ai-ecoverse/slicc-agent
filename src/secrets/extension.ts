@@ -1,5 +1,7 @@
+import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import {
+  type ConversationId,
   defineExtension,
   type Extension,
   GenerationTask,
@@ -192,11 +194,13 @@ export function shellGrants(names: Pick<Names, 'state'>) {
 export function secretsExtension(deps: {
   names: Pick<Names, 'state' | 'settled'>;
   vault: Pick<Vault, 'ready' | 'texts'>;
+  dreams?: (conversationId: ConversationId, context: Context) => Promise<boolean>;
 }): Extension {
   return defineExtension({
     name: SECRETS,
     sections: [
-      section('secrets', async () => {
+      section('secrets', async ({ conversationId }, context) => {
+        if (await deps.dreams?.(conversationId, context)) return undefined;
         await deps.names.settled();
         return renderSecrets(deps.names.state.value);
       }),

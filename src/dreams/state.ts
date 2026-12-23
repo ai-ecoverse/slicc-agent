@@ -145,6 +145,20 @@ export function problemLick(job: Job, problem: string, more = false): LickEvent 
   };
 }
 
+export function landLick(job: Job): LickEvent {
+  const root = plain(job.root as string);
+  return {
+    channel: 'fswatch',
+    source: `dreams:${root}`,
+    title: `A dream couldn't write all its changes: ${root}`,
+    text: `Cone ${job.name}'s dream into ${root} couldn't write all its changes.`,
+    body: '`memory dreams` says what happened and where the files are as they were before. The next dream files the same turns.',
+    target: `cone:${job.cone}`,
+    severity: 'warn',
+    eventId: `dreams\n${job.cone}\n${job.id}\nwritten`,
+  };
+}
+
 function shownTarget(job: Pick<Job, 'kind' | 'root'>): string {
   return job.kind === 'memory' ? 'memory' : `kb ${job.root}`;
 }

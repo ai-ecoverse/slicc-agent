@@ -16,6 +16,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { type AgentsState, ranked } from '../agents.ts';
+import { systemTimer } from '../clock.ts';
 import type { EnvRoute, EnvTargetLike } from '../kernel/env.ts';
 import { McpAllowDoc } from '../mcp/allow.ts';
 import type { Host } from '../memory/prompt.ts';
@@ -24,10 +25,12 @@ import { USAGE } from '../memory/runtime.ts';
 import { allowOf, mcpAllowOf, toolAllowed } from './allow.ts';
 import { DREAM_ENV, dreamWraps } from './env.ts';
 import { dreamFiles } from './files.ts';
+import { sweepHidden } from './hidden.ts';
 import { dreamPin } from './pin.ts';
 import { type DreamInput, type DreamKind, promptOf } from './prompts.ts';
 import { enqueuer } from './queue.ts';
 import { dreamRunner } from './runner.ts';
+import { savedRows } from './saved.ts';
 import { DEFAULT_DREAM_IDLE_MINUTES, dreamSettings } from './settings.ts';
 import {
   CONE_CALLER,
@@ -43,6 +46,7 @@ export const DREAM = 'slicc.dream';
 export const DREAM_IDLE = 'slicc.dream-idle';
 export const MEMORY_TURNS = 40;
 export const KB_TURNS = 150;
+export const SWEEP_MS = 5 * 60_000;
 export const CODING = ['bash', 'read', 'write', 'edit'];
 
 export type DreamOf = { cone: string; kind: DreamKind };
@@ -126,7 +130,14 @@ export function setupDreams(
       return made.id;
     },
   });
-  const { runner, next } = dreamRunner({ ready, attached: () => bound, dreaming });
+  let cancel: () => void = () => undefined;
+  const sweep = async (context: Context): Promise<void> => {
+    const { kernel } = await bound;
+    cancel();
+    if (kernel?.users && (await sweepHidden(kernel.root, context)))
+      cancel = systemTimer(() => void sweep(context), SWEEP_MS);
+  };
+  const { runner, next } = dreamRunner({ ready, attached: () => bound, dreaming, sweep });
   const enqueue = enqueuer({ ready, attached: () => bound, settings, next });
 
   const again = async (cones: readonly string[], context: Context) => {
@@ -204,7 +215,12 @@ export function setupDreams(
   ): Promise<{ code: number; out: string }> => {
     const host = await ready;
     if (argv[0] === 'dreams')
-      return { code: 0, out: listed(await host.harness.snapshot(DreamsDoc, context)) };
+      return {
+        code: 0,
+        out:
+          listed(await host.harness.snapshot(DreamsDoc, context)) +
+          (await savedRows((await bound).kernel?.root, context)),
+      };
     const flags = argv.slice(1);
     if (flags.some((flag) => flag !== '--all')) return { code: 2, out: USAGE };
     const cones = flags.length ? ranked(host.agents.state()) : [coneOf(host, caller)];
@@ -226,6 +242,7 @@ export function setupDreams(
     dreamOf,
     route,
     async retry(context: Context) {
+      await sweep(context);
       await again(ranked((await ready).agents.state()), context);
     },
     attach(value: DreamAttach) {
