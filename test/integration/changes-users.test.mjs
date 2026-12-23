@@ -34,9 +34,10 @@ async function boot(page, { packages, prepare = [] }) {
         create: true,
       });
       const media = [];
+      const linked = memoryFolder();
       const kernel = await bootKernel(packages, {
         users: 'enforce',
-        hostfs: memoryFolder(),
+        hostfs: linked,
         requestDirectory: async () => picked,
         onMountPending: (medium) => media.push(medium),
       });
@@ -107,7 +108,19 @@ async function boot(page, { packages, prepare = [] }) {
         });
         for (const medium of media.splice(0)) await medium.insert(picked);
       };
-      globalThis.r = { kernel, owner, local, model, sh, listed, until, accept, revert, mount };
+      globalThis.r = {
+        kernel,
+        owner,
+        local,
+        model,
+        sh,
+        listed,
+        until,
+        accept,
+        revert,
+        mount,
+        linked,
+      };
       for (const [at, script] of prepare.entries()) {
         stage(`preparing ${at + 1} of ${prepare.length}`);
         await sh('cone', script);
@@ -235,6 +248,62 @@ test('changes with kernel users: repos in a folder shared by a linked computer a
   ];
   assertActed(await actOn(page, places), places);
   await page.evaluate(() => globalThis.r.owner.release());
+});
+
+test('changes with kernel users: a repo that appears, or comes back with its linked computer, while another one is read is listed', async (t) => {
+  const page = await chrome.page(t);
+  const git = fakeGit.replace(
+    '  status) ',
+    '  status) if [ "$root" = /mnt/slow/repo ] && [ -e /tmp/hold ]; then touch /tmp/held; while [ -e /tmp/hold ]; do sleep 0.1; done; fi; '
+  );
+  assert.notEqual(git, fakeGit);
+  await boot(page, {
+    packages: {},
+    prepare: [
+      `mkdir -p ~/.local/share/pnpm/bin; cat > ~/.local/share/pnpm/bin/git << 'END'\n${git}\nEND\nchmod 755 ~/.local/share/pnpm/bin/git`,
+    ],
+  });
+  const seen = await staged(page, 'repos that move during a scan', async () => {
+    const { sh, listed, until, revert, mount, linked, owner } = globalThis.r;
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 2000));
+    const exists = async (path) => (await sh('root', `ls -d ${path} 2>&1`)) === path;
+    const make = (repo) =>
+      sh(
+        'cone',
+        `mkdir -p ${repo}/.git/index-files; cd ${repo}; echo one > .git/index-files/a.txt; echo two > a.txt; echo ' M a.txt' > .git/status`
+      );
+    const paths = () => listed().map(({ path }) => path);
+    const lists = (count) => until(() => paths().length === count, `${count} changes`);
+    const during = async (work) => {
+      await sh('cone', 'rm -f /tmp/held; touch /tmp/hold; date > /mnt/slow/repo/a.txt');
+      await until(() => exists('/tmp/held'), 'a scan to wait');
+      await work();
+      await pause();
+      await sh('cone', 'rm /tmp/hold');
+    };
+    await mount('hostfs', '/mnt/linked');
+    await sh('root', 'mkdir -p /mnt/slow /mnt/new; chown cone: /mnt/slow /mnt/new');
+    await make('/mnt/linked/repo');
+    await make('/mnt/slow/repo');
+    await lists(2);
+    await during(() => make('/mnt/new/repo'));
+    await lists(3);
+    const out = { appeared: paths() };
+    linked.leave();
+    await lists(2);
+    await during(async () => {
+      linked.comeBack();
+      await until(() => exists('/mnt/linked/repo/a.txt'), 'the linked computer');
+    });
+    await lists(3);
+    out.back = paths();
+    out.reverted = await revert('/mnt/linked/repo/a.txt');
+    out.text = await sh('cone', 'cat /mnt/linked/repo/a.txt');
+    await owner.release();
+    return out;
+  });
+  const all = ['linked', 'new', 'slow'].map((name) => `/mnt/${name}/repo/a.txt`);
+  assert.deepEqual(seen, { appeared: all, back: all, reverted: null, text: 'one' });
 });
 
 const HOOKS = 'for hook in post-index-change post-checkout; do cp ~/run/$name $to/$hook; done';
