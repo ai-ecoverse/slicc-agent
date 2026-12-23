@@ -323,7 +323,7 @@ export async function execute(
         onStderr: (bytes) => errors.push(bytes),
       },
       join,
-      tracer ? trace?.tag : undefined
+      trace?.tag
     );
   } catch (error) {
     tracer?.close();
