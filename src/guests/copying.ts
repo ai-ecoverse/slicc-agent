@@ -224,9 +224,7 @@ export function copying(options: CopyingOptions) {
     await options.settled();
     const work = async () => {
       const from = await taking(copy, cancelled);
-      const remove = (client: KernelClient, paths: readonly string[], using: Context) =>
-        started(client, ['rm', '-rf', '--', ...paths], using);
-      const given = { plans, root: options.root, remove };
+      const given = { plans, root: options.root, start: started };
       const any = await within(STEP_MS, life, async (using) =>
         from ? keep(copy, from, given, using) : false
       );

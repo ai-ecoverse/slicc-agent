@@ -59,19 +59,22 @@ async function boot(
         options: { uid: String(uid), gid: String(gid) },
       });
       r.prepared = await r.as('cone', `set -e; ${owner}`);
+      const transfersIn = ({ port }) => (port instanceof MessagePort ? [port] : []);
       const limited = (source) => ({
         ...source,
         connect: async (options) => {
           const port = await source.connect(options);
-          if (!options?.user?.startsWith('guest-')) return port;
           const { port1: near, port2: far } = new MessageChannel();
-          near.addEventListener('message', ({ data }) => {
+          near.addEventListener('message', async ({ data }) => {
             const { id, op, method, args } = data;
-            const full = op === 'fs' && method === 'writeFile' && r.full?.(...args);
-            if (full) near.postMessage({ id, error: 'Disk quota exceeded', code: 'EDQUOT' });
-            else port.postMessage(data);
+            const guests = options?.user?.startsWith('guest-') === true;
+            const full = guests && method === 'writeFile' && r.full?.(...args);
+            const wrong = op === 'fs' && r.broken?.(method, args[0]);
+            const code = full ? 'EDQUOT' : wrong && (await wrong);
+            if (code) near.postMessage({ id, error: code, code });
+            else port.postMessage(data, transfersIn(data));
           });
-          port.addEventListener('message', ({ data }) => near.postMessage(data));
+          port.addEventListener('message', ({ data }) => near.postMessage(data, transfersIn(data)));
           near.addEventListener('close', () => port.close());
           port.addEventListener('close', () => near.close());
           near.start();
@@ -773,13 +776,14 @@ test("the owner takes a copy back: the guest's programs stop, the copy goes away
       'the next copy'
     );
     out.again = await as(user, 'ls ~ ~/site/docs');
-    await as(user, 'mv ~/site ~/elsewhere');
+    await as(user, 'mv ~/site ~/elsewhere; echo notes > ~/site');
     const failed = await until(async () => {
       await port.discard(id, []);
       return port.list().find((one) => one.path === path && one.state === 'failed');
     }, 'the copy that was moved');
     await port.takeBack(failed.id);
     await until(() => !port.list().some((one) => one.id === failed.id), 'the moved copy to go');
+    out.instead = await as(user, 'cat ~/site ~/elsewhere/docs/a.md');
     const big = '/mnt/linked/big';
     const { handle } = await port.preview('cone', big);
     const held = r.linked.hold('250.txt');
@@ -822,6 +826,7 @@ test("the owner takes a copy back: the guest's programs stop, the copy goes away
   assert.deepEqual(seen.done, [{ failed: [] }, { failed: [] }]);
   assert.equal(seen.files, 'a.md\nc.md\nd.md\na\nx');
   assert.match(seen.again, /own\.txt\nsite\n[\s\S]*a\.md\nc\.md\nd\.md$/);
+  assert.equal(seen.instead, 'notes\na\nx');
   assert.deepEqual(seen.cancelled, [
     ['go', 'added', null, false],
     ['101.txt', 'modified', null, true],
@@ -1042,4 +1047,109 @@ test("when the guest's storage is full, copying stops for good instead of trying
   assert.deepEqual(seen.deleted, [false, false]);
   assert.equal(seen.left, '');
   assert.equal(seen.owners, '150');
+});
+
+test("a file or folder of the guest's that can't be read for a moment is never taken for one that isn't there: nothing is removed until everything that changed is kept, also when a file changes at the last moment", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    now: Date.UTC(2030, 0, 1),
+    guests: ['Anna', 'Ben'],
+    owner: 'mkdir -p ~/site/docs; cd ~/site; for f in a b docs/c docs/d; do echo $f > $f.md; done',
+  });
+  const seen = await staged(page, 'files that cannot be read once', async () => {
+    const { port, as, give, ready, userOf, until, copy, shown, local } = r;
+    const clock = new BroadcastChannel('slicc-test-clock');
+    const path = '/home/cone/site';
+    const out = {};
+    const ids = {};
+    const users = {};
+    let at = r.now;
+    const later = () => {
+      at += 600_000;
+      clock.postMessage({ now: at });
+    };
+    for (const label of ['Anna', 'Ben']) {
+      users[label] = await userOf(label);
+      await give(label, path);
+      ids[label] = (await ready(label, path)).id;
+      await as(
+        users[label],
+        'cd ~/site; echo x >> a.md; echo x >> docs/c.md; echo new > docs/e.md'
+      );
+    }
+    const once = async (label, wanted, code, change) => {
+      const site = `/home/${users[label]}/site`;
+      let hit = false;
+      r.broken = (method, at) => {
+        if (hit || !wanted(method, at, site)) return undefined;
+        hit = true;
+        return code;
+      };
+      await change();
+      await until(() => hit, `the error for ${label}`);
+      return site;
+    };
+    const site = await once(
+      'Anna',
+      (method, at, site) => method === 'readdir' && at === `${site}/docs`,
+      'EIO',
+      () => port.takeBack(ids.Anna)
+    );
+    await until(() => /can't be read/.test(copy('Anna', path)?.note), 'the reason');
+    out.waiting = [copy('Anna', path).state, copy('Anna', path).changes];
+    out.there = await as('root', `cd ${site}; ls . docs`);
+    let writes = 0;
+    r.broken = (method, at) => {
+      if (method === 'readFile' && at === `${site}/docs/c.md`) return 'EIO';
+      if (method === 'rename' && at === `${site}/a.md`) writes += 1;
+      return undefined;
+    };
+    later();
+    await until(() => copy('Anna', path)?.changes.length === 3, "what is kept of Anna's");
+    r.broken = undefined;
+    out.anna = shown(copy('Anna', path));
+    out.gone = await as('root', `ls ${site}`);
+    out.writes = writes;
+    out.accepted = await port.accept(ids.Anna, [
+      {
+        path: 'docs/c.md',
+        handle: copy('Anna', path).changes.find((one) => one.path === 'docs/c.md').handle,
+      },
+    ]);
+    const other = `/home/${users.Ben}/site`;
+    let walks = 0;
+    r.broken = (method, at) => {
+      if (method !== 'readdir' || at !== other || ++walks !== 2) return undefined;
+      return as('root', `echo late > ${other}/b.md; chown ${users.Ben} ${other}/b.md`).then(
+        () => undefined
+      );
+    };
+    await local.control.guestRevoke('seat-Ben', BACKGROUND_CONTEXT);
+    await until(() => /changed meanwhile/.test(copy('Ben', path)?.note), 'the second look');
+    out.still = await as('root', `ls ${other}`);
+    later();
+    await until(() => copy('Ben', path)?.changes.length === 3, "what is kept of Ben's");
+    out.ben = shown(copy('Ben', path)).map(([name]) => name);
+    out.last = await as(
+      'root',
+      `ls ${other}; cd /var/lib/slicc/agent/copies/${ids.Ben}; cat docs/c.md a.md`
+    );
+    out.owners = await as('cone', 'cd ~/site; cat a.md b.md docs/c.md docs/d.md');
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.waiting, ['kept', []]);
+  assert.equal(seen.there, '.:\na.md\nb.md\ndocs\n\ndocs:\nc.md\nd.md\ne.md');
+  assert.deepEqual(seen.anna, [
+    ['a.md', 'modified', null, true],
+    ['docs/c.md', 'modified', null, true],
+    ['docs/e.md', 'added', null, true],
+  ]);
+  assert.match(seen.gone, /No such file/);
+  assert.equal(seen.writes, 1);
+  assert.deepEqual(seen.accepted, { failed: [] });
+  assert.equal(seen.still, 'b.md\ndocs');
+  assert.deepEqual(seen.ben, ['a.md', 'b.md', 'docs/e.md']);
+  assert.match(seen.last, /^docs\/c\nx\na\nx\n.*No such file/);
+  assert.equal(seen.owners, 'a\nb\ndocs/c\nx\ndocs/d');
 });
