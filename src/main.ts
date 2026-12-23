@@ -778,7 +778,7 @@ export async function start(
   licks.licks.triage(lickTriage(models));
   const scoops = setupScoops(registry, licks.licks, [...coding, ...chosen.tools, ...memory.tools]);
   const skills = setupSkills(registry, licks.licks);
-  registry.install(secretsExtension({ names, vault }));
+  registry.install(secretsExtension({ names, vault, dreams: memory.dreams }));
   const titles = setupTitles(registry, models, home, at, () => opened);
   const parts = kernelParts(client);
   const model = options.model ?? (await ready.defaultModel());

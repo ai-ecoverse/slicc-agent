@@ -1522,7 +1522,7 @@ SHELLY = { provider = "seven", value = "${SHELLY}" }
 
 const GRANTED = 'shell-granted-value-0081';
 
-test("dreams: with a secret granted to every bash, a dream's commands run although the vault refuses the dream, and don't see the secret, while the cone's do", async (t) => {
+test("dreams: with a secret granted to every bash, a dream's commands run although the vault refuses the dream, and don't see the secret, while the cone's do, and only the cone's prompt is about secrets", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
   await page.init(cuts);
@@ -1554,8 +1554,13 @@ test("dreams: with a secret granted to every bash, a dream's commands run althou
       await window.byHand();
       const secret = async (path) => (await window.sh(`cat ${path}/secret.txt`)).stdout;
       const [cone, dream] = [await secret('/home/cone'), await secret('/home/cone/kb')];
+      const told = (await window.requests()).map(({ messages }) => [
+        JSON.stringify(messages).includes('you were asked to dream') ? 'dream' : 'cone',
+        messages.some((message) => message.sections?.secrets) ? 'told' : 'not told',
+      ]);
+      const prompts = [...new Set(told.map((one) => one.join(' ')))].sort();
       await window.owner.release();
-      return { cone, dream, refused };
+      return { cone, dream, refused, prompts };
     },
     {
       steps: [look, { answer: 'Noted.' }, look, { answer: 'Filed.' }],
@@ -1569,6 +1574,7 @@ test("dreams: with a secret granted to every bash, a dream's commands run althou
     cone: `${GRANTED}\n`,
     dream: 'none\n',
     refused: [],
+    prompts: ['cone told', 'dream not told'],
   });
 });
 

@@ -32,6 +32,7 @@ export interface MemorySetup {
   extension: Extension;
   tools: readonly ToolRegistration[];
   extract(conversation: number, tail: number, context: Context, cone?: string): Promise<boolean>;
+  dreams(conversationId: number, context: Context): Promise<boolean>;
   route(people: Routes | undefined): (target: EnvTargetLike) => Promise<EnvRoute | undefined>;
   attach(
     options: MemoryAttach & { dreams?: DreamAttach },
@@ -74,6 +75,8 @@ export function setupMemory(registry: Registry): MemorySetup {
     extension,
     tools: [tool],
     extract: schedule,
+    dreams: async (conversationId, context) =>
+      (await dreaming.dreamOf(conversationId, context)) !== undefined,
     route: (people) => dreaming.route(routed(people)),
     async attach({ dreams, ...options }, context) {
       const runtime = await attachMemory(
