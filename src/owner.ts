@@ -24,6 +24,7 @@ export interface PortOptions {
   pages?: boolean;
   guest?: { id: string; label: string };
   device?: string;
+  guestFiles?: boolean;
 }
 
 export interface AgentOwner {
@@ -133,7 +134,9 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
       ? { guest: { id: String(portOptions.guest.id), label: String(portOptions.guest.label) } }
       : {};
     const device = portOptions.device ? { device: portOptions.device } : {};
-    ready.postMessage({ connect: port2, ...readOnly, ...pages, ...guest, ...device }, [port2]);
+    const guestFiles = portOptions.guestFiles === true ? { guestFiles: true } : {};
+    const given = { ...readOnly, ...pages, ...guest, ...device, ...guestFiles };
+    ready.postMessage({ connect: port2, ...given }, [port2]);
     return port1;
   };
   return {

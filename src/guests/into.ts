@@ -1,10 +1,11 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { Agents } from '../agents.ts';
-import { run } from '../changes/git.ts';
+import { PATH } from '../changes/repo.ts';
 import type { Trust } from '../files/trust.ts';
 import type { Activity } from '../kernel/activity.ts';
 import type { KernelClient } from '../kernel/client.ts';
 import { SliccKernelEnv } from '../kernel/env.ts';
+import type { TaggedExecOptions } from '../kernel/exec.ts';
 import { dirname, resolve } from '../kernel/paths.ts';
 import { CLEAN_TAG } from '../kernel/sightings.ts';
 import {
@@ -86,8 +87,9 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     if (((await to.client.fs.lstat(made)).mode ?? 0) % 0o10000 === wanted) return;
     const env = new SliccKernelEnv(to.client, { cwd: '/' });
     const command = ['chmod', wanted.toString(8), '--', made];
-    const { code } = await run(env, command, '/', context, { tag: cleanTag() });
-    if (code !== 0 && !to.mounted) throw new Refusal(RIGHTS);
+    const options: TaggedExecOptions = { env: { PATH }, tag: cleanTag() };
+    const ran = await env.exec(command, options, context);
+    if (!(ran.ok && ran.value.exitCode === 0) && !to.mounted) throw new Refusal(RIGHTS);
   };
   return {
     picked,

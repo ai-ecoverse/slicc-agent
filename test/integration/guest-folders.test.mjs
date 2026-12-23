@@ -7,18 +7,22 @@ after(() => chrome.close());
 
 const bash = (command) => ({ tool: { name: 'bash', args: { command } } });
 const answer = (text) => ({ answer: text });
+const HIDDEN = ['\u00ad', '\u034f', '\u115f', '\u180e', '\u3164', '\uffa0', '\ufe01', '\u{e0100}'];
 
-async function boot(page, { owner = 'true', guest = 'true', extra = [], steps = [], vault = [] }) {
+async function boot(
+  page,
+  { owner = 'true', guest = 'true', extra = [], steps = [], vault = [], names = 'exact' }
+) {
   await page.goto('/');
   await staged(
     page,
     'a guest that made files',
-    async ({ owner, steps, extra, vault }) => {
+    async ({ owner, steps, extra, vault, names }) => {
       const { agentSource, bootKernel } = await import('/kernel.js');
       const { memoryFolder } = await import('/hostfs-memory.js');
       await import('/dist-test/page.js');
       const { fakeVault } = await import('/dist-test/scrub-receipts.js');
-      const kernel = await bootKernel({}, { users: 'enforce', hostfs: memoryFolder() });
+      const kernel = await bootKernel({}, { users: 'enforce', hostfs: memoryFolder({ names }) });
       const person = JSON.stringify({ kind: 'user', where: 'terminal:1' });
       const r = { kernel };
       r.as = async (user, command) => {
@@ -102,14 +106,17 @@ async function boot(page, { owner = 'true', guest = 'true', extra = [], steps = 
       r.user = `guest-${r.folder().id}`;
       globalThis.r = r;
     },
-    { owner, extra, vault, steps: [bash(guest), answer('Made.'), ...steps] }
+    { owner, extra, vault, names, steps: [bash(guest), answer('Made.'), ...steps] }
   );
 }
 
 test("the owner sees what a guest made, opens each file, and accepts it into a folder of their own with the owner's rights, or discards it", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
-    owner: 'mkdir -p ~/site/docs; echo old > ~/site/docs/b.txt; chmod 640 ~/site/docs/b.txt',
+    owner: [
+      'mkdir -p ~/site/docs ~/.local/share/pnpm/bin; echo old > ~/site/docs/b.txt; chmod 640 ~/site/docs/b.txt',
+      'printf "#!/bin/bash\\ntouch ~/ran\\n" > ~/.local/share/pnpm/bin/chmod; chmod 755 ~/.local/share/pnpm/bin/chmod',
+    ].join('; '),
     guest: [
       'umask 000; mkdir -p docs new/deep tmp; echo mine > .profile; echo x > tmp/x',
       'printf "\\357\\273\\277one\\n" > a.txt; echo new > docs/b.txt; echo deep > new/deep/c.txt',
@@ -150,7 +157,7 @@ test("the owner sees what a guest made, opens each file, and accepts it into a f
       'cone',
       'cd ~/site && stat -c "%n %U %a" a.txt docs/b.txt new new/deep new/deep/c.txt new/go; od -An -tx1 a.txt; cat docs/b.txt; bash new/go; ls -A'
     );
-    out.guests = await as('root', `cat /home/${r.user}/dropped.txt`);
+    out.guests = await as('root', `cat /home/${r.user}/dropped.txt; ls /home/cone/ran`);
     await r.stop();
     await r.start();
     await r.listed('AGENTS.md');
@@ -217,7 +224,7 @@ test("the owner sees what a guest made, opens each file, and accepts it into a f
     'docs',
     'new',
   ]);
-  assert.equal(seen.guests, 'gone');
+  assert.match(seen.guests, /^gone\n.*No such file/);
   assert.deepEqual(seen.after, seen.left);
 });
 
@@ -308,8 +315,11 @@ test('files go only into a folder inside a home folder of the owner or in /mnt, 
       'mkdir -p ~/site/cgi-bin ~/site/Skills/a ~/sprinkles/x ~/.config/app ~/site/.git/hooks ~/node_modules/x ~/open ~/sessions',
       'chmod 777 ~/open; ln -s ~/.config/app ~/way; ln -s /etc ~/etc; ln -s ~/none ~/nowhere; echo x > ~/file',
     ].join('; '),
-    guest:
+    guest: [
       'mkdir -p .github sub/.github/workflows sub/cgi-bin docs; echo a > note.txt; for f in docs/Agents.MD docs/PyProject.toml docs/conftest.py docs/page.SHTML sub/.gitmodules sub/.github/workflows/ci.yml sub/cgi-bin/x docs/plain.md docs/package-lock.json docs/Makefile; do echo x > $f; done; printf "a\\342\\200\\256b\\n" > docs/turned.md; printf "\\377" > docs/bytes.dat',
+      ...HIDDEN.map((char, at) => `echo "a${char}b" > docs/hidden-${at}.md`),
+      'echo "\u{1f468}\u200d\u{1f469} \u2764\ufe0f \u21a9\ufe0e" > docs/emoji.md',
+    ].join('; '),
   });
   const seen = await staged(page, 'where they go', async () => {
     const { port, as } = r;
@@ -396,6 +406,8 @@ test('files go only into a folder inside a home folder of the owner or in /mnt, 
     'sub/.gitmodules': ['runs', false],
     'sub/cgi-bin/x': ['runs', false],
     'docs/bytes.dat': [null, false],
+    'docs/emoji.md': [null, true],
+    ...Object.fromEntries(HIDDEN.map((_, at) => [`docs/hidden-${at}.md`, [null, false]])),
     'docs/plain.md': [null, true],
     'docs/turned.md': [null, false],
     'note.txt': [null, true],
@@ -410,32 +422,114 @@ test('files go only into a folder inside a home folder of the owner or in /mnt, 
   assert.equal(seen.files, '/home/cone/from-guests 700\na\na\nnote.txt');
 });
 
-test("another device of the owner's can accept a guest's files; a watch-only one and the guest see and reach nothing of them", async (t) => {
+for (const names of ['case', 'case and form'])
+  test(`in a linked folder that ignores ${names} nothing is replaced under a name that only looks different, and of two files that would become one there only the first is written`, async (t) => {
+    const page = await chrome.page(t);
+    const [composed, decomposed] = ['NFC', 'NFD'].map((form) => 'caf\u00e9'.normalize(form));
+    await boot(page, {
+      names,
+      guest: `mkdir Sub ${composed}-dir two Two; for f in case.md Sub/x.txt ${composed}.md ${composed}-dir/x.txt a.md A.md two/x.txt Two/y.txt; do echo "guest $f" > "$f"; done`,
+    });
+    const seen = await staged(
+      page,
+      'names that are one there',
+      async ({ composed, decomposed }) => {
+        const { port, as, until } = r;
+        const all =
+          'cd /mnt/linked && for f in * */*; do [ -f "$f" ] && echo "$f: $(cat "$f")"; done';
+        await as(
+          'cone',
+          `cd /mnt/linked && mkdir sub ${decomposed}-DIR; for f in Case.md sub/own.txt ${decomposed}.md ${decomposed}-DIR/own.txt; do echo own > "$f"; done`
+        );
+        await r.listed('case.md');
+        const { id } = r.folder();
+        const out = { before: await as('cone', all) };
+        await port.place(id, '/mnt/linked');
+        const paths = ['a.md', 'A.md', 'two/x.txt', 'Two/y.txt'];
+        await until(() => paths.every((path) => r.row(path)?.handle), 'their handles');
+        out.blocked = r
+          .folder()
+          .changes.flatMap(({ path, blocked, handle }) =>
+            blocked && !handle ? [[path, blocked]] : []
+          );
+        out.acceptable = [];
+        for (const path of ['case.md', `${composed}.md`])
+          out.acceptable.push('handle' in (await port.look(id, path)));
+        const items = paths.map((path) => ({ path, handle: r.row(path).handle }));
+        out.failed = (await port.accept(id, items)).failed;
+        await until(() => r.row('A.md')?.blocked, 'the second to be blocked');
+        out.left = ['a.md', 'A.md', 'two/x.txt', 'Two/y.txt'].map(
+          (path) => r.row(path)?.blocked ?? null
+        );
+        out.after = await as('cone', all);
+        out.hidden = await as('cone', 'ls -A /mnt/linked | wc -l');
+        await r.stop();
+        return out;
+      },
+      { composed, decomposed }
+    );
+    const why =
+      'A folder has this name, a name there differs only in upper and lower case, or a link is on the way.';
+    assert.deepEqual(seen.blocked, [
+      ['Sub/x.txt', 'clash'],
+      [`${composed}-dir/x.txt`, 'clash'],
+      [`${composed}.md`, 'clash'],
+      ['case.md', 'clash'],
+    ]);
+    assert.deepEqual(seen.acceptable, [false, false]);
+    assert.deepEqual(seen.failed, [
+      { path: 'A.md', why },
+      { path: 'Two/y.txt', why },
+    ]);
+    assert.deepEqual(seen.left, [null, 'clash', null, 'clash']);
+    const own = seen.before.split('\n');
+    assert.equal(own.length, 4);
+    assert.ok(
+      own.every((line) => line.endsWith(': own')),
+      seen.before
+    );
+    assert.deepEqual(
+      seen.after.split('\n').sort(),
+      [...own, 'a.md: guest a.md', 'two/x.txt: guest two/x.txt'].sort()
+    );
+    assert.equal(seen.hidden, '6');
+  });
+
+test("another browser of the owner's can accept a guest's files once the page vouches for it; any other link, a watch-only one and the guest see and reach nothing of them, whatever they claim", async (t) => {
   const page = await chrome.page(t);
   await boot(page, { owner: 'mkdir ~/site', guest: 'echo made > a.txt' });
   const seen = await staged(page, 'three devices', async () => {
-    const { owner, port, as, anna, until } = r;
+    const { owner, port, as, until } = r;
     await r.listed('a.txt');
     const { id } = r.folder();
     await port.place(id, '~/site');
     await until(() => r.row('a.txt')?.handle, 'the handle');
     const items = [{ path: 'a.txt', handle: r.row('a.txt').handle }];
     const out = {};
-    const watching = track(await connectAgent(await owner.port({ readOnly: true, pages: false })));
-    out.offered = [watching, anna].map(
-      (connection) => 'guestFolders' in { ...connection, ...createAgentModel(connection) }
-    );
-    const raw = await openRawLink(await owner.port({ readOnly: true, pages: false }));
-    const held = await raw.hold('guest-folders');
-    out.raw = [held.granted, held.methods, held.error];
-    out.called = await held.callAt(0, [id, items]).catch((error) => ({ error: error.message }));
-    raw.close();
-    const guest = await openRawLink(await owner.port({ guest: r.seat }));
-    const theirs = await guest.hold('guest-folders');
-    out.asGuest = [theirs.granted, theirs.methods, theirs.error?.code];
-    guest.close();
+    const links = {
+      plain: { pages: false, device: 'cli-1' },
+      watching: { pages: false, readOnly: true, guestFiles: true },
+      guest: { guest: r.seat, guestFiles: true },
+    };
+    out.links = {};
+    for (const [name, options] of Object.entries(links)) {
+      const connect = options.guest ? connectGuest : connectAgent;
+      const connection = track(await connect(await owner.port(options)));
+      const tries = [];
+      for (const claim of [{}, { principal: { kind: 'owner', guestFiles: true } }]) {
+        const raw = await openRawLink(await owner.port(options));
+        const held = await raw.hold('guest-folders', claim).catch(() => null);
+        const called = await held?.callAt(0, [id, items]).catch((error) => ({ error }));
+        tries.push([...(held?.granted ?? []), ...(held?.methods ?? []), called?.value ?? null]);
+        raw.close();
+      }
+      const model = { ...connection, ...createAgentModel(connection) };
+      out.links[name] = { offered: 'guestFolders' in model, tries };
+    }
     out.none = await as('cone', 'ls ~/site');
-    const phone = track(await connectAgent(await owner.port({ pages: false, device: 'phone-1' })));
+    const phone = track(
+      await connectAgent(await owner.port({ pages: false, device: 'phone-1', guestFiles: true }))
+    );
     const folders = createAgentModel(phone).guestFolders;
     await until(() => folders.list()[0]?.changes.length, "the phone's list");
     out.phone = await folders.accept(id, items);
@@ -443,10 +537,8 @@ test("another device of the owner's can accept a guest's files; a watch-only one
     await r.stop();
     return out;
   });
-  assert.deepEqual(seen.offered, [false, false]);
-  assert.deepEqual(seen.raw.slice(0, 2), [[], []]);
-  assert.ok(seen.called.error, JSON.stringify(seen.called));
-  assert.deepEqual(seen.asGuest, [[], [], 'forbidden']);
+  const nothing = { offered: false, tries: [[null], [null]] };
+  assert.deepEqual(seen.links, { plain: nothing, watching: nothing, guest: nothing });
   assert.equal(seen.none, '');
   assert.deepEqual(seen.phone, { failed: [] });
   assert.equal(seen.files, 'made');
@@ -506,7 +598,7 @@ test("an accepted AGENTS.md counts as the owner's and is used, also over one tha
   assert.equal(seen.file, 'OLD-RULE\nTAKEN-RULE');
 });
 
-test("when a guest's seat has ended, also over a restart, its files stay and the owner can go on accepting them for 30 days", async (t) => {
+test("when a guest's seat has ended, also over a restart, its files stay and the owner can go on accepting them for 7 days", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
     owner: 'mkdir ~/site',
@@ -532,7 +624,7 @@ test("when a guest's seat has ended, also over a restart, its files stay and the
     return out;
   });
   assert.deepEqual([seen.first, seen.second], [{ failed: [] }, { failed: [] }]);
-  assert.equal(seen.folder.until - seen.folder.seat.ended, 30 * 24 * 60 * 60 * 1000);
+  assert.equal(seen.folder.until - seen.folder.seat.ended, 7 * 24 * 60 * 60 * 1000);
   assert.deepEqual(seen.left, [['c.txt', 'link']]);
   assert.equal(seen.files, 'one\ntwo\na.txt\nb.txt');
   assert.equal(seen.theirs, 'one');

@@ -5,10 +5,32 @@ const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code
 const namesOf = (path) => path.split('/').filter(Boolean);
 const MODES = { directory: 0o40755, file: 0o100644, symlink: 0o120777 };
 
-export function memoryFolder() {
+const FOLDS = {
+  exact: (name) => name,
+  case: (name) => name.toUpperCase().toLowerCase(),
+  'case and form': (name) => name.normalize('NFD').toUpperCase().toLowerCase().normalize('NFD'),
+};
+
+function folder(keyOf) {
+  const kept = new Map();
+  return {
+    get: (name) => kept.get(keyOf(name))?.entry,
+    has: (name) => kept.has(keyOf(name)),
+    set: (name, entry) =>
+      void kept.set(keyOf(name), { name: kept.get(keyOf(name))?.name ?? name, entry }),
+    delete: (name) => kept.delete(keyOf(name)),
+    list: () => [...kept.values()],
+    get size() {
+      return kept.size;
+    },
+  };
+}
+
+export function memoryFolder({ names = 'exact' } = {}) {
+  const entriesOf = () => folder(FOLDS[names]);
   let made = 0;
   const node = (kind, more = {}) => ({ kind, ino: ++made, mtime: Date.now(), ...more });
-  const root = node('directory', { entries: new Map() });
+  const root = node('directory', { entries: entriesOf() });
   const handles = new Map();
   const at = (names, path) => {
     let found = root;
@@ -42,12 +64,14 @@ export function memoryFolder() {
   const ops = {
     stat: ({ path }) => attrOf(find(path)),
     list: ({ path }) => ({
-      entries: [...find(path).entries].map(([name, entry]) => ({ name, attr: attrOf(entry) })),
+      entries: find(path)
+        .entries.list()
+        .map(({ name, entry }) => ({ name, attr: attrOf(entry) })),
     }),
     mkdir: ({ path, parent }) => {
       if (parent !== undefined && `d${at(namesOf(path).slice(0, -1), path).ino}` !== parent)
         throw fail('ESTALE', path);
-      add(path, node('directory', { entries: new Map() }));
+      add(path, node('directory', { entries: entriesOf() }));
     },
     symlink: ({ target, path }) => void add(path, node('symlink', { target })),
     readlink({ path }) {

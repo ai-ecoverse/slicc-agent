@@ -814,7 +814,7 @@ export const AgentGuestFoldersService: Contract = contract('slicc.agent.guest-fo
   state: ['guestFolders'],
   methods: GUEST_FOLDER_METHODS,
   ticks: { folders: { gives: ['guestFolders', ...GUEST_FOLDER_METHODS] } },
-  seats: { owner: ['folders'], control: ['folders'], view: [] },
+  seats: { owner: ['folders'], control: [], view: [], guestFiles: ['folders'] },
 });
 
 export const CONTRACTS: readonly Contract[] = [

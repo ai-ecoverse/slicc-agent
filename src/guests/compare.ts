@@ -4,7 +4,7 @@ import type { KernelFs, KernelStat } from '../kernel/client.ts';
 import { basename, dirname } from '../kernel/paths.ts';
 import type { KernelUser } from '../kernel/users.ts';
 import { changeable, isLinked } from './files.ts';
-import { directedIn, folded } from './names.ts';
+import { folded, hiddenIn } from './names.ts';
 
 export const MAX_TEXT = 1024 * 1024;
 export const MAX_FILE = 25 * 1024 * 1024;
@@ -70,7 +70,7 @@ async function seen(bytes: Uint8Array, stat: KernelStat): Promise<Read> {
     sha: await shaOf(bytes),
     executable: (modeOf(stat) & 0o111) !== 0,
     script: bytes[0] === 0x23 && bytes[1] === 0x21,
-    plain: text !== null && !directedIn(text),
+    plain: text !== null && !hiddenIn(text),
     size: bytes.length,
   };
 }

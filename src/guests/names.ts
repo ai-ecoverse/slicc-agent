@@ -3,12 +3,12 @@ export type Look = 'steers' | 'runs' | null;
 const UNSEEN =
   /[\p{C}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]|[^\P{Zs} ]|(?:^|\/) | (?:\/|$)|\.(?:\/|$)/u;
 const ELSEWHERE = /[\\:]/;
-const DIRECTED = /[\p{Bidi_Control}\u200B\u2060\u{E0000}-\u{E007F}]/u;
+const HIDDEN = /[\p{Default_Ignorable_Code_Point}--[\u200C\u200D\uFE0E\uFE0F\uFEFF]]/v;
 
 export const unseenIn = (path: string, mounted: boolean): boolean =>
   UNSEEN.test(path) || (mounted && ELSEWHERE.test(path));
 
-export const directedIn = (text: string): boolean => DIRECTED.test(text);
+export const hiddenIn = (text: string): boolean => HIDDEN.test(text);
 
 export const folded = (name: string): string =>
   name.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC');

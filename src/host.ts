@@ -114,6 +114,7 @@ export interface ConnectOptions {
   pages?: boolean;
   guest?: { id: string; label: string };
   device?: string;
+  guestFiles?: boolean;
 }
 
 export interface AgentHost {
@@ -448,7 +449,13 @@ function connector(
       return;
     }
     const device = options?.device ? { device: options.device } : {};
-    const principal: AgentPrincipal = { kind: seatOf(options), link: links, ...device };
+    const guestFiles = options?.guestFiles === true ? { guestFiles: true as const } : {};
+    const principal: AgentPrincipal = {
+      kind: seatOf(options),
+      link: links,
+      ...device,
+      ...guestFiles,
+    };
     host.accept(new PortLink(endpoint, helloOf(serverId)), { principal, limits: LIMITS }, context);
   };
 }

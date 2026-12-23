@@ -51,7 +51,7 @@ export interface GuestFoldersOptions extends OwnerSideOptions {
   reloadMs?: number;
 }
 
-export const KEPT_MS = 30 * DAY_MS;
+export const KEPT_MS = 7 * DAY_MS;
 const SETTLED = 5000;
 const HANDLES = 5000;
 const SCAN_MS = 60_000;

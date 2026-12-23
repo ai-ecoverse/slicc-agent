@@ -13,6 +13,7 @@ export function serveConnections(scope: WorkerScope, host: Promise<AgentHost>): 
       pages?: boolean;
       guest?: { id: string; label: string };
       device?: unknown;
+      guestFiles?: unknown;
     } | null;
     const port = message?.connect;
     if (!port) return;
@@ -27,6 +28,7 @@ export function serveConnections(scope: WorkerScope, host: Promise<AgentHost>): 
           ...pages,
           ...guest,
           ...device,
+          ...(message?.guestFiles === true ? { guestFiles: true } : {}),
         }),
       () => port.close?.()
     );
