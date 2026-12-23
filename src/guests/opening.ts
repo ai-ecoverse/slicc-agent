@@ -3,9 +3,11 @@ import type { Activity } from '../kernel/activity.ts';
 import type { KernelClient } from '../kernel/client.ts';
 import type { KernelUser, UserClients } from '../kernel/users.ts';
 import { accountNamed, accountOf, isGuest } from './account.ts';
+import { within } from './clean-up.ts';
 import type { Around, Source } from './compare.ts';
 import type { SeatRecord } from './seats.ts';
 
+const ROOM_MS = 5000;
 const STILL_THERE =
   "Programs of this guest haven't ended yet, so its files can't be opened. Reload SLICC to end them.";
 
@@ -17,6 +19,7 @@ export interface Opening {
   files(seat: Seat, context: Context, making?: boolean): Promise<Opened | { why: string } | null>;
   rooted(seat: Pick<Seat, 'id'>): Promise<Opened | null>;
   quiet(seat: Pick<Seat, 'id'>): Promise<boolean>;
+  room(seat: Pick<Seat, 'id'>, context: Context): Promise<number | undefined>;
   around(context: Context): Promise<Around>;
   noticing(activity: Activity): Activity;
   onWork(listener: () => void): () => void;
@@ -26,7 +29,7 @@ export interface Opening {
 export interface OpeningOptions {
   active: boolean;
   root: KernelClient;
-  users: Pick<UserClients, 'users'>;
+  users: Pick<UserClients, 'users' | 'supports'>;
   mounts(context: Context): Promise<string>;
   ended(seat: Seat, key: string): boolean;
   work(seat: Seat, context: Context): Promise<KernelClient>;
@@ -47,8 +50,17 @@ export function openingOf(options: OpeningOptions): Opening {
     const uid = await uidOf(user);
     return uid === undefined ? null : { client: root, fs: root.fs, home, uid, kept: true };
   };
+  const use = async (user: string) => {
+    if (!(await options.users.supports('user-quota'))) return null;
+    return options.users.users.quota?.(user);
+  };
   return {
     rooted,
+    async room({ id }, context) {
+      const { user } = await accountOf(id);
+      const found = await within(ROOM_MS, context, () => use(user)).catch(() => null);
+      return found ? Math.max(0, found.limit - found.used) : undefined;
+    },
     quiet: async ({ id }) => quiet.has((await accountOf(id)).key),
     async files(seat, context, making = false) {
       if (!active) return null;

@@ -41,11 +41,14 @@ export const goneVersion = (path: string) => short([path, 'deleted']);
 export const acceptedAs = (path: string, theirs: Was) =>
   short(['accepted', path, theirs?.sha ?? null]);
 
+export type Copied = NonNullable<Was> & { size: number; seen?: string | null; gone?: true };
+
 export type Base = {
-  files: ReadonlyMap<string, NonNullable<Was> & { size: number }>;
+  files: ReadonlyMap<string, Copied>;
   links: ReadonlySet<string>;
   gone?: readonly string[] | undefined;
   whole: boolean;
+  beside: ReadonlySet<string>;
 };
 
 export function goneFrom({ files }: Pick<Base, 'files'>, found: readonly Found[]): string[] {
@@ -58,10 +61,11 @@ export function goneFrom({ files }: Pick<Base, 'files'>, found: readonly Found[]
 
 export async function conflictOf(
   path: string,
-  theirs: Was,
+  { theirs, guests }: { theirs: Was; guests: Was },
   { base, settled }: Pick<Comparing, 'base' | 'settled'>
 ): Promise<Blocked | undefined> {
   const was = base?.files.get(path) ?? null;
+  if (was?.seen !== undefined && was.seen === (guests?.sha ?? null)) return 'owner-changed';
   if (!base || equal(theirs, was) || settled.has(await acceptedAs(path, theirs))) return undefined;
   return was ? 'owner-changed' : 'not-copied';
 }
@@ -128,7 +132,7 @@ export async function rowsOf(
     const theirs = await ownersAt(target, path);
     if (theirs && equal(theirs, file)) return null;
     const compared: Row = { ...row, status: theirs ? 'modified' : 'added' };
-    const blocked = await conflictOf(path, theirs, { base, settled });
+    const blocked = await conflictOf(path, { theirs, guests: file }, { base, settled });
     if (blocked) return { ...compared, blocked };
     if (look !== null || !file.plain) return compared;
     const { sha, executable } = file;
@@ -154,7 +158,7 @@ export async function rowsOf(
     if (unseenIn(path, to?.mounted ?? false)) return { ...row, blocked: 'name' };
     return to ? against(to, row, file) : row;
   };
-  const missing = async (path: string, was: NonNullable<Was> & { size: number }) => {
+  const missing = async (path: string, was: Copied) => {
     const version = await goneVersion(path);
     const row: Row = { raw: path, path, status: 'deleted', size: was.size, version, look: null };
     if (!to) return settled.has(version) ? null : row;
@@ -163,7 +167,7 @@ export async function rowsOf(
     if (theirs.size) deleted.push({ path, sha: theirs.sha });
     if (settled.has(version)) return null;
     const known: Row = { ...row, size: theirs.size, look: groupOf(path, to, theirs) };
-    const blocked = await conflictOf(path, theirs, { base, settled });
+    const blocked = await conflictOf(path, { theirs, guests: null }, { base, settled });
     if (blocked) return { ...known, blocked };
     if (known.look !== null || !theirs.plain || !base?.whole) return known;
     const end = `${to.into}/${path}`;
@@ -172,7 +176,8 @@ export async function rowsOf(
   };
   const { found, cut } = await walked(source, walk);
   const rows: Row[] = [];
-  await each(found, async (one) => {
+  const theirs = found.filter(({ path }) => !base?.beside.has(path));
+  await each(theirs, async (one) => {
     signal?.throwIfAborted();
     const row = await rowOf(one);
     if (row) rows.push(row);

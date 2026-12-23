@@ -28,10 +28,14 @@ const codes: Record<string, FileErrorCode> = {
   ENOTSUP: 'not_supported',
 };
 
+const FULL =
+  "This user's storage is full, so nothing was written and the file is as it was. Delete files that aren't needed any more, then try again.";
+
 export function fileError(error: unknown, path?: string): FileError {
   if (error instanceof FileError) return error;
   const code = (error as { code?: string } | null)?.code;
-  const message = error instanceof Error ? error.message : String(error);
+  const raw = error instanceof Error ? error.message : String(error);
+  const message = code === 'EDQUOT' ? FULL : raw;
   const cause = error instanceof Error ? error : undefined;
   return new FileError((code && codes[code]) || 'unknown', message, path, cause);
 }

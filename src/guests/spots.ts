@@ -17,19 +17,22 @@ const CUT = 'There are so many new files that not all of them are compared.';
 export type Spot = { seat: SeatRecord; copy?: CopyRecord | undefined };
 
 export const copyingOf = (
-  { done, total }: CopyRecord,
+  { done, total, updating }: CopyRecord,
   note: string | undefined
-): { state: 'copying'; progress: { done: number; total: number }; note?: string; changes: [] } => ({
-  state: 'copying',
-  progress: { done, total },
+): {
+  state: 'copying' | 'updating';
+  progress: { done: number; total: number };
+  note?: string;
+} => ({
+  state: updating ? 'updating' : 'copying',
+  progress: updating ? { ...updating } : { done, total },
   ...(note === undefined ? {} : { note }),
-  changes: [],
 });
 
-const complete = ({ done, total, failed, taken }: CopyRecord): boolean =>
-  done === total && failed === undefined && taken === undefined;
+const complete = ({ done, total, failed, taken, updating }: CopyRecord): boolean =>
+  done === total && [failed, taken, updating].every((one) => one === undefined);
 
-export function baseOf({ files, links, gone }: Plan, copy: CopyRecord): Base {
+export function baseOf({ files, links, gone, beside = [] }: Plan, copy: CopyRecord): Base {
   const { done, total, missed } = copy;
   const out = new Set(missed);
   const copied = files.slice(0, done).filter(({ path }) => !out.has(path));
@@ -38,6 +41,7 @@ export function baseOf({ files, links, gone }: Plan, copy: CopyRecord): Base {
     links: new Set(done < total ? [] : links.map(({ path }) => path)),
     gone,
     whole: gone !== undefined || complete(copy),
+    beside: new Set(beside.map(({ path }) => path)),
   };
 }
 
@@ -55,8 +59,10 @@ export const stateOf = (copy: CopyRecord | undefined) =>
   copy?.failed === undefined ? 'ready' : 'failed';
 
 export function noteOf(copy: CopyRecord | undefined, cut: boolean): string | undefined {
-  const { failed, missed = [] } = copy ?? {};
-  if (failed !== undefined || !missed.length) return failed ?? (cut ? CUT : undefined);
+  const { failed, short, missed: first = [], late = [] } = copy ?? {};
+  const missed = [...first, ...late];
+  const stopped = failed ?? short;
+  if (stopped !== undefined || !missed.length) return stopped ?? (cut ? CUT : undefined);
   const more = missed.length > NAMED ? ` and ${missed.length - NAMED} more` : '';
   return `Not copied, because they changed after the preview: ${missed.slice(0, NAMED).join(', ')}${more}.`;
 }

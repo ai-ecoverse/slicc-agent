@@ -68,6 +68,7 @@ export interface GuestAccounts extends Omit<Opening, 'quieted'> {
   rest(seat: Seat): Promise<void>;
   aside<T>(seat: Pick<Seat, 'id'>, work: () => Promise<T>): Promise<T>;
   busy(seat: Pick<Seat, 'id'>): boolean;
+  inside(seat: Seat): Promise<KernelClient>;
   ending(seat: Seat, context: Context): Promise<void>;
   ended(seat: Seat, context: Context): Promise<void>;
   begin(seats: readonly SeatRecord[], context: Context): Promise<string[]>;
@@ -382,10 +383,12 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       return toolsText(home, await has(NO_NETWORK), await described(seat, home));
     },
     describe,
-    async taken(seat, others) {
-      return active && sameKey(seat, others);
-    },
+    taken: async (seat, others) => active && sameKey(seat, others),
     ...apart,
+    inside: async (seat) => {
+      const { work: id, user } = await prepared(seat);
+      return users.client(id, user, WORK);
+    },
     rest: (seat) => (active ? apart.aside(seat, async () => undefined) : Promise.resolve()),
     async ending(seat, context) {
       if (!active) return;

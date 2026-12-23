@@ -25,16 +25,19 @@ export const toolsText = (home: string, noServers: boolean, copies: string): str
 const counted = (count: number) => `${count.toLocaleString('en-US')} file${count === 1 ? '' : 's'}`;
 
 export function copiesText(
-  copies: readonly Pick<CopyRecord, 'name' | 'done' | 'total'>[],
+  copies: readonly Pick<CopyRecord, 'name' | 'done' | 'total' | 'beside' | 'renewed'>[],
   home: string
 ): string {
   if (!copies.length) return '';
-  const lines = copies.map(({ name, done, total }) =>
+  const newer = copies.some(({ beside }) => beside)
+    ? 'A file there that ends in `.owner` is the newer version of a file this guest changed: bring what it changes into theirs. '
+    : '';
+  const lines = copies.map(({ name, done, total, renewed }) =>
     done < total
       ? `\`${home}/${name}\` is still being copied (${done.toLocaleString('en-US')} of ${counted(total)}), so files are missing there: don't change anything in it yet.`
-      : `\`${home}/${name}\` (${counted(total)}).`
+      : `\`${home}/${name}\` (${counted(total)})${renewed ? ", which the owner has just updated with newer files; that ended the guest's programs, so start again what is needed" : ''}.`
   );
-  return `The owner copied folders for this guest, so work on them there: ${lines.join(' ')} A copy has no git history, ignored files, installed packages, very large files or files that may hold secrets. `;
+  return `The owner copied folders for this guest, so work on them there: ${lines.join(' ')} A copy has no git history, ignored files, installed packages, very large files or files that may hold secrets. ${newer}`;
 }
 
 const USER = 'guest-';

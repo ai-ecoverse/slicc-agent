@@ -443,6 +443,39 @@
           "takeBack"
         ]
       }
+    },
+    "5": {
+      "fingerprint": "5b2d321fd44f8b96",
+      "methods": [
+        "accept",
+        "add",
+        "discard",
+        "look",
+        "offered",
+        "open",
+        "place",
+        "preview",
+        "previewUpdate",
+        "takeBack",
+        "update"
+      ],
+      "state": ["guestFolders"],
+      "ticks": {
+        "folders": [
+          "accept",
+          "add",
+          "discard",
+          "guestFolders",
+          "look",
+          "offered",
+          "open",
+          "place",
+          "preview",
+          "previewUpdate",
+          "takeBack",
+          "update"
+        ]
+      }
     }
   },
   "slicc.agent.inventory": {

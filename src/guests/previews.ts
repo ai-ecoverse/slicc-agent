@@ -5,10 +5,11 @@ import { vaultHold } from '../secrets/view.ts';
 import type { State } from '../state.ts';
 import { type Checked, checked, type Entry, type Link, sizeOf } from './checking.ts';
 import { within } from './clean-up.ts';
-import { type Around, absent } from './compare.ts';
-import { type FolderPreview, Refusal, said } from './folder-types.ts';
+import { type Around, absent, each, landing } from './compare.ts';
+import { equal, type FolderPreview, GONE, Refusal, said } from './folder-types.ts';
 import type { OwnerSide, Target } from './into.ts';
 import { listed } from './listing.ts';
+import type { Base } from './rows.ts';
 import { isCredentials } from './suspects.ts';
 
 export type Previewed = {
@@ -17,6 +18,8 @@ export type Previewed = {
   files: Entry[];
   links: Link[];
   secrets: ReadonlyMap<string, Entry>;
+  copy?: string;
+  gone?: string[];
 };
 
 export interface PreviewsOptions {
@@ -25,6 +28,8 @@ export interface PreviewsOptions {
   floor?: State<VaultState> | undefined;
   free?: (() => Promise<number | undefined>) | undefined;
 }
+
+export type Before = { copy: string; base: Base };
 
 const KEPT = 100;
 const KEPT_FILES = 200_000;
@@ -68,8 +73,9 @@ export const unlocked = (floor: State<VaultState> | undefined) => (): void => {
 
 const none = (path: string): FolderPreview => ({ path, files: 0, bytes: 0, ignored: 0, left: [] });
 
+const byPath = (a: { path: string }, b: { path: string }): number => (a.path < b.path ? -1 : 1);
+
 function rowsOf({ secrets, left }: Checked, handles: ReadonlyMap<Entry, string>) {
-  const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : 1);
   const never = left.filter(({ why }) => why === 'secret');
   const others = left.filter(({ why }) => why !== 'secret');
   return [
@@ -84,8 +90,54 @@ function rowsOf({ secrets, left }: Checked, handles: ReadonlyMap<Entry, string>)
   ];
 }
 
-export function previews({ owner, around, floor, free }: PreviewsOptions) {
+function lately() {
   const kept = new Map<string, Previewed>();
+  return {
+    find: (handle: string): Previewed | undefined => kept.get(handle),
+    keep(handle: string, seen: Previewed): void {
+      kept.set(handle, seen);
+      let entries = [...kept.values()].reduce((sum, one) => sum + one.files.length, 0);
+      for (const [old, { files }] of kept) {
+        if (old === handle || (kept.size <= KEPT && entries <= KEPT_FILES)) break;
+        entries -= files.length;
+        kept.delete(old);
+      }
+    },
+  };
+}
+
+type Newer = { path: string; status: 'added' | 'modified' | 'deleted' }[];
+
+async function newerThan(
+  base: Base,
+  seen: Checked,
+  { client, into }: Target
+): Promise<{ fresh: Checked; gone: string[]; newer: Newer }> {
+  const same = (entry: Entry) => equal(base.files.get(entry.path) ?? null, entry);
+  const fresh: Checked = {
+    ...seen,
+    files: seen.files.filter((entry) => !same(entry)),
+    secrets: seen.secrets.filter((entry) => !same(entry)),
+    links: seen.links.filter(({ path }) => !base.links.has(path)),
+  };
+  const known = new Set([...seen.files, ...seen.secrets].map(({ path }) => path));
+  const spot = landing(client.fs, into);
+  const gone: string[] = [];
+  await each([...base.files], async ([path, copied]) => {
+    if (!known.has(path) && !copied.gone && (await spot(path)) !== 'file') gone.push(path);
+  });
+  const newer: Newer = [
+    ...[...fresh.files, ...fresh.links].map(({ path }) => ({
+      path,
+      status: base.files.has(path) ? ('modified' as const) : ('added' as const),
+    })),
+    ...gone.map((path) => ({ path, status: 'deleted' as const })),
+  ].sort(byPath);
+  return { fresh, gone, newer };
+}
+
+export function previews({ owner, around, floor, free }: PreviewsOptions) {
+  const kept = lately();
   const going = new Map<string, (reason: Error) => void>();
   const open = unlocked(floor);
   const placed = async (agentId: string, path: string, near: Around): Promise<Target> => {
@@ -95,17 +147,30 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
     if (!stat?.isDirectory) throw new Refusal(NO_FOLDER);
     return to;
   };
-  const look = async (agentId: string, path: string, context: Context): Promise<FolderPreview> => {
+  const look = async (
+    agentId: string,
+    path: string,
+    before: Before | undefined,
+    context: Context
+  ): Promise<FolderPreview> => {
     open();
-    const { client, into, home } = await placed(agentId, path, await around(context));
+    const to = await placed(agentId, path, await around(context));
+    const { client, into, home } = to;
+    if (before && into !== path) throw new Refusal(GONE);
     const listing = await listed(client, into, home, context);
-    const seen = await checked(client.fs, into, listing, { open }, context);
+    const all = await checked(client.fs, into, listing, { open }, context);
+    const update = before && (await newerThan(before.base, all, to));
+    const seen = update?.fresh ?? all;
     const bytes = sizeOf(seen.files);
     await spaceFor(bytes, free);
     const handles = new Map(seen.secrets.map((secret) => [secret, crypto.randomUUID()]));
     const rows = rowsOf(seen, handles);
     const signal = context.abortSignal ? { signal: context.abortSignal } : {};
-    const shown = await scrubValues({ path: into, left: rows.slice(0, SHOWN) }, signal);
+    const newer = update?.newer ?? [];
+    const { newer: named, ...shown } = await scrubValues(
+      { path: into, left: rows.slice(0, SHOWN), newer: newer.slice(0, SHOWN) },
+      signal
+    );
     open();
     const { files, links, ignored } = seen;
     const result: FolderPreview = {
@@ -114,28 +179,30 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
       bytes,
       ignored,
       ...(rows.length > SHOWN ? { more: rows.length - SHOWN } : {}),
+      ...(update ? { newer: named } : {}),
+      ...(newer.length > SHOWN ? { moreNewer: newer.length - SHOWN } : {}),
     };
-    if (!result.files && !seen.secrets.length) return result;
+    if (!result.files && !seen.secrets.length && !newer.length) return result;
     const handle = crypto.randomUUID();
     const secrets = new Map([...handles].map(([entry, one]) => [one, entry]));
-    kept.set(handle, { agentId, path: into, files, links, secrets });
-    let entries = [...kept.values()].reduce((sum, one) => sum + one.files.length, 0);
-    for (const [old, { files: own }] of kept) {
-      if (old === handle || (kept.size <= KEPT && entries <= KEPT_FILES)) break;
-      entries -= own.length;
-      kept.delete(old);
-    }
+    const about = before && update ? { copy: before.copy, gone: update.gone } : {};
+    kept.keep(handle, { agentId, path: into, files, links, secrets, ...about });
     return { ...result, handle };
   };
   return {
-    find: (handle: string): Previewed | undefined => kept.get(handle),
-    async preview(agentId: string, path: string, context: Context): Promise<FolderPreview> {
+    find: kept.find,
+    async preview(
+      agentId: string,
+      path: string,
+      context: Context,
+      before?: Before
+    ): Promise<FolderPreview> {
       going.get(agentId)?.(new Refusal(REPLACED));
       const { context: using, cancel } = withCancel(context);
       going.set(agentId, cancel);
       const timer = setTimeout(() => cancel(new Refusal(TOO_SLOW)), PREVIEW_MS);
       try {
-        return await awaitWithContext(look(agentId, path, using), using);
+        return await awaitWithContext(look(agentId, path, before, using), using);
       } catch (error) {
         const locked = error instanceof Held && vaultHold(floor?.value)?.reason === 'locked';
         return { ...none(path), refused: said(error), ...(locked ? { locked: true } : {}) };

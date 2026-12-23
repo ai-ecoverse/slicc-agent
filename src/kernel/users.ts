@@ -20,10 +20,13 @@ export interface UserSpec {
   homeMode?: number;
 }
 
+export type StorageUse = { limit: number; used: number };
+
 export interface KernelUsers {
   add(spec: UserSpec): Promise<KernelUser>;
   remove(name: string, options?: { keepHome?: boolean }): Promise<boolean>;
   list(): Promise<KernelUser[]>;
+  quota?(name: string): Promise<StorageUse | null | undefined>;
   mode?: string;
 }
 
@@ -71,6 +74,7 @@ type Op =
   | 'users.add'
   | 'users.remove'
   | 'users.list'
+  | 'users.quota'
   | 'groups.list'
   | 'groups.addMember'
   | 'groups.removeMember';
@@ -103,6 +107,7 @@ async function perform(source: KernelSource, call: Call): Promise<unknown> {
   if (call.op === 'users.add') return users.add(call.args[0] as UserSpec);
   if (call.op === 'users.remove')
     return users.remove(call.args[0] as string, call.args[1] as { keepHome?: boolean });
+  if (call.op === 'users.quota') return users.quota?.(call.args[0] as string) ?? null;
   return users.list();
 }
 
@@ -150,6 +155,7 @@ export function adminOver(port: PortEndpoint): KernelAdmin {
       add: (spec) => call<KernelUser>('users.add', spec),
       remove: (name, options) => call<boolean>('users.remove', name, options),
       list: () => call<KernelUser[]>('users.list'),
+      quota: (name) => call<StorageUse | null>('users.quota', name),
     },
     groups: {
       list: () => call<KernelGroup[]>('groups.list'),
