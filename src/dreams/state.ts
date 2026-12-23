@@ -8,7 +8,7 @@ import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
 import { UNKNOWN } from '../guests/tags.ts';
 import type { EnvTargetLike } from '../kernel/env.ts';
 import type { LickEvent } from '../licks/licks.ts';
-import type { DreamKernel } from './kernel.ts';
+import { type DreamKernel, UNAVAILABLE } from './kernel.ts';
 import type { DreamKind, Job } from './prompts.ts';
 
 export type Outcome = {
@@ -16,7 +16,13 @@ export type Outcome = {
   note: string | null;
 };
 
-export type Last = { id: string; at: number; state: Outcome['state']; note: string | null };
+export type Last = {
+  id: string;
+  at: number;
+  state: Outcome['state'];
+  note: string | null;
+  again?: Job['by'];
+};
 
 export type Cursor = { conversation: number; tail: number; memory: string };
 
@@ -72,12 +78,24 @@ export async function marksAt(
 export const marked = (lick: LickEvent, taints: InheritedTaint[]): LickEvent =>
   taints.length ? { ...lick, taints, followUp: true } : lick;
 
-export type Queued = { cone: string; name?: string; jobs: Job[]; off: string | null };
+export type Queued = {
+  cone: string;
+  name?: string;
+  jobs: Job[];
+  off: string | null;
+  cut?: string | null;
+};
 
 export const CONE_CALLER = 'cone:';
 
 export function targetOf(job: Pick<Job, 'cone' | 'kind' | 'root'>): string {
   return job.kind === 'memory' ? `${job.cone}\nmemory` : `${job.cone}\nkb\n${job.root}`;
+}
+
+export function waits(doc: Readonly<DreamsState> | undefined, cone: string): boolean {
+  return Object.entries(doc?.last ?? {}).some(
+    ([target, last]) => last.again !== undefined && target.startsWith(`${cone}\n`)
+  );
 }
 
 export function offReason(kernel: DreamKernel | undefined): string | null {
@@ -101,6 +119,14 @@ export function offLick(
     target: `cone:${cone}`,
     severity: 'warn',
     eventId: `dreams\n${cone}\n${reason}`,
+  };
+}
+
+export function cutLick(job: Job): LickEvent {
+  return {
+    ...offLick(job.cone, job.name, [job.root as string], UNAVAILABLE),
+    body: `Nothing is lost: the next dream files the same turns. SLICC tries again when it starts and when the cone has been quiet; \`memory dreams\` shows how it went. The memory dream runs either way. To stop filing instead, set "dream": { "bundles": [] } in ~/.pi/agent/settings.json (or run wiki config unset root).`,
+    eventId: `dreams\n${job.cone}\n${job.id}`,
   };
 }
 
@@ -134,6 +160,7 @@ export function queuedText(queued: Queued): string {
   const jobs = queued.jobs.map(shownJob);
   const what = jobs.length ? `queued ${jobs.join(' and ')}` : 'nothing to dream';
   const head = `cone ${queued.cone} (${queued.name}): ${what}`;
+  if (queued.cut) return `${head}; knowledge-base dreams are skipped: ${queued.cut}`;
   return queued.off ? `${head}; knowledge-base dreams don't run: ${queued.off}` : head;
 }
 

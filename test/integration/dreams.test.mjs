@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, test } from 'node:test';
 import { launch, staged } from './chrome.mjs';
+import { proxyId } from './fixtures/seeds.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -32,10 +33,21 @@ const helpers = () => {
       return null;
     }
   };
+  window.codes = {};
+  window.asked = [];
+  const asking = (call, name) => {
+    if (!name?.startsWith('dream')) return;
+    const code = window.codes[`${call} ${name}`];
+    window.asked.push(`${call} ${name} ${code ?? 'ok'}`);
+    if (code) throw Object.assign(new Error(`${call} was refused`), { code });
+  };
   window.boot = async (steps, users, prepare, extra = []) => {
     const { bootKernel } = await import('/kernel.js');
     await import('/dist-test/page.js');
-    const kernel = await bootKernel({}, { ...(users ? { users } : {}), ...window.folder });
+    const kernel = await bootKernel(window.packages, {
+      ...(users ? { users } : {}),
+      ...window.folder,
+    });
     window.kernel = kernel;
     window.sh = (command, user) =>
       kernel.run(
@@ -57,10 +69,19 @@ const helpers = () => {
         ? {
             connect: async ({ user, agentId } = {}) => {
               window.connected.push([user, agentId]);
+              asking('connect', agentId);
               const port = await kernel.connect(user ? { user, tag: agentId } : undefined);
               return window.guard?.(port, agentId) ?? port;
             },
-            users: kernel.users,
+            users: {
+              mode: kernel.users.mode,
+              add: async (spec) => {
+                asking('add', spec.name);
+                return kernel.users.add(spec);
+              },
+              remove: (...args) => kernel.users.remove(...args),
+              list: () => kernel.users.list(),
+            },
             groups: kernel.groups,
           }
         : { connect: () => kernel.connect() },
@@ -1585,7 +1606,7 @@ const looks = () => {
       results,
       first: requests[0],
       last: requests.at(-1),
-      connected: connected.length,
+      connected: new Set(connected.map((one) => one.join(' '))).size,
       listings: window.listings,
     };
   };
@@ -1737,6 +1758,252 @@ test("dreams: when the dream's read connection refuses to list folders, ls and g
   assert.equal(own, 'old.md');
   assert.equal(seen.listings, 2);
   assert.equal(seen.connected, 2);
+});
+
+const CUT =
+  "SLICC can't cut a dream's programs off from the network now: reload SLICC, and if that doesn't help, this browser can't do it";
+
+const cuts = () => {
+  window.bootCut = async (given) => {
+    await window.boot(given.steps, 'enforce', given.prepare, given.extra);
+    await when(
+      [every(200)],
+      async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+      'the cone user'
+    );
+    await window.sh('mkdir -p ~/kb && echo old > ~/kb/old.md', 'cone');
+    await window.connection.prompt('I like teal.');
+  };
+  window.refuse = (code, ...calls) => {
+    window.codes = Object.fromEntries(calls.map((call) => [call, code]));
+    window.asked = [];
+  };
+  window.settled = (state = '\\w+') =>
+    window.dreamt(`(?<![^])(?![^]*^(running|queued)\t)[^]*^${state}\tcone\tkb `, { idle: true });
+  window.byHand = async () => {
+    const { stdout } = await window.sh('memory dream', 'cone');
+    await window.settled();
+    return { said: stdout, listed: await window.dreams() };
+  };
+  window.left = async () =>
+    (
+      await window.sh(
+        'ls -A /var/lib/slicc/agent/dreams; ls -A /home/dream-*/sources; stat -c "%n %U %G %a" /home/cone /home/cone/kb /home/cone/kb/*'
+      )
+    ).stdout.replace('/var/lib/slicc/agent/dreams:\n', '');
+  window.told = (count) =>
+    when(
+      [changed, every(200)],
+      () => {
+        const licks = window.agent.messages().filter((message) => message.role === 'lick');
+        return licks.length >= count && licks.map(({ title, text }) => `${title}: ${text}`);
+      },
+      `${count} messages`
+    );
+  window.turns = async () => (await window.sh('cat /home/cone/kb/seen.md')).stdout;
+};
+
+const cutCalls = (key) => [
+  `add dream-${key}`,
+  `connect dream:${key}`,
+  `connect dream:${key}:reads`,
+];
+const HOME_KEY = keyOf('/home/cone/kb');
+const FILING = [
+  tool('bash', { command: 'cat ~/sources/transcript.md > seen.md; cat /tmp/looked' }),
+  { answer: 'Filed.' },
+];
+const TOLD = `Knowledge-base dreams don't run: Cone sliccy would file what it learns into /home/cone/kb when it dreams, but ${CUT}.`;
+const isSkipped = (listed) => {
+  const [state, , target, , note] = listed.trim().split('\t');
+  assert.deepEqual([state, target, note], ['skipped', 'kb /home/cone/kb', CUT]);
+};
+
+test("dreams: where a dream's programs can't be cut off from the network, memory dream says so, the dream is skipped and leaves nothing behind, the cone is told once, and the next dream files the same turns", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(cuts);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the skipped dreams',
+    async (given) => {
+      await window.bootCut(given);
+      const before = await window.left();
+      const skipped = [];
+      for (const call of given.calls) {
+        window.refuse('ENOSYS', call);
+        skipped.push({ ...(await window.byHand()), left: await window.left() });
+      }
+      const told = await window.told(1);
+      window.refuse();
+      const { listed } = await window.byHand();
+      const turns = await window.turns();
+      await window.owner.release();
+      return { before, skipped, told, listed, turns };
+    },
+    {
+      steps: [{ answer: 'Noted.' }, { answer: 'I see.' }, ...FILING],
+      prepare: bundles('/home/cone/kb'),
+      calls: cutCalls(HOME_KEY),
+    }
+  );
+  assert.equal(seen.skipped.length, 3);
+  for (const { said, listed, left } of seen.skipped) {
+    assert.ok(said.endsWith(`; knowledge-base dreams are skipped: ${CUT}\n`), said);
+    isSkipped(listed);
+    assert.equal(left, seen.before);
+  }
+  assert.deepEqual(seen.told, [TOLD]);
+  assert.match(seen.listed, /^done\tcone\tkb \/home\/cone\/kb\t\S+\tFiled\.$/m);
+  assert.match(seen.turns, /^User: I like teal\.\n\nAgent: Noted\./);
+});
+
+test("dreams: a dream that was skipped because its programs can't be cut off from the network is tried again each time the cone has been quiet, without another message until one has worked, and one refused for another reason still fails", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(cuts);
+  await page.goto('/');
+  const [add, connect] = cutCalls(HOME_KEY);
+  const settings = { idleMinutes: 0.02, memory: false, bundles: ['/home/cone/kb'] };
+  const seen = await staged(
+    page,
+    'the quiet cone',
+    async (given) => {
+      window.refuse('ENOSYS', given.connect);
+      await window.bootCut(given);
+      const tries = () => window.asked.filter((one) => one === `${given.connect} ENOSYS`).length;
+      await window.told(1);
+      const first = tries();
+      await when([every(200)], () => tries() >= first + 4, 'four more tries');
+      const quiet = await window.told(1);
+      window.refuse();
+      await window.settled('done');
+      const turns = await window.turns();
+      window.refuse('ENOSYS', given.add);
+      await window.byHand();
+      const later = await window.told(2);
+      window.refuse('EPERM', given.connect);
+      const { said, listed } = await window.byHand();
+      await window.owner.release();
+      return { quiet, turns, later, said, listed };
+    },
+    {
+      steps: [{ answer: 'Noted.' }, { answer: 'I see.' }, ...FILING],
+      prepare: `mkdir -p /etc/slicc/agent && printf '%s' '${JSON.stringify({ ...QUIET, dream: settings })}' > /etc/slicc/agent/settings.json`,
+      add,
+      connect,
+    }
+  );
+  assert.deepEqual(seen.quiet, [TOLD]);
+  assert.match(seen.turns, /^User: I like teal\.\n\nAgent: Noted\./);
+  assert.deepEqual(seen.later, [TOLD, TOLD]);
+  assert.doesNotMatch(seen.said, /skipped/);
+  assert.match(seen.listed, /^failed\tcone\tkb \/home\/cone\/kb\t\S+\tconnect was refused$/m);
+});
+
+test("dreams: a dream that was at work when SLICC stopped, and can't be cut off from the network after it, is skipped without its changes, and the next start files the same turns", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(cuts);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the interrupted dream',
+    async (given) => {
+      await window.bootCut(given);
+      const before = await window.left();
+      await window.closeGate('looked');
+      await window.sh('memory dream', 'cone');
+      await window.atWork(
+        'head -n 1 /var/lib/slicc/agent/dreams/*/bundle/seen.md 2>/dev/null',
+        'User: I like teal.\n',
+        'dream at work'
+      );
+      window.refuse('ENOSYS', ...given.calls);
+      await window.owner.restart();
+      await window.openGate('looked');
+      await window.settled();
+      const [listed, left] = [await window.dreams(), await window.left()];
+      const tries = window.asked.length;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const quick = window.asked.length - tries;
+      window.refuse();
+      await window.owner.restart();
+      await window.settled('done');
+      const turns = await window.turns();
+      await window.owner.release();
+      return { before, listed, left, quick, turns };
+    },
+    {
+      steps: [...FILING, ...FILING],
+      prepare: bundles('/home/cone/kb'),
+      extra: [['persist', '/.slicc/test-dream-cut']],
+      calls: cutCalls(HOME_KEY),
+    }
+  );
+  isSkipped(seen.listed);
+  assert.equal(seen.left, seen.before);
+  assert.equal(seen.quick, 0);
+  assert.match(seen.turns, /^User: I like teal\./);
+});
+
+const SHELLY = proxyId(81);
+const FNOX = `default_provider = "seven"
+
+[providers.seven]
+type = "sealed"
+
+[secrets]
+SHELLY = { provider = "seven", value = "${SHELLY}" }
+`;
+
+const GRANTED = 'shell-granted-value-0081';
+
+test("dreams: with a secret granted to every bash, a dream's commands run although the vault refuses the dream, and don't see the secret, while the cone's do", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(cuts);
+  await page.goto('/');
+  const look = tool('bash', { command: 'printenv SHELLY > secret.txt || echo none > secret.txt' });
+  const settings = {
+    idleMinutes: 0,
+    memory: false,
+    bundles: ['/home/cone/kb'],
+    allow: { commands: ['printenv'] },
+  };
+  const seen = await staged(
+    page,
+    'the granted secret',
+    async (given) => {
+      await import('/dist-test/page.js');
+      await window.write('/etc/fnox/config.toml', given.config);
+      const vault = fakeSealed(given.sealed);
+      const refused = [];
+      const sealed = async (request) => {
+        const user = request.caller?.user ?? request.stamp?.user ?? '';
+        if (!user.startsWith('dream-')) return vault(request);
+        refused.push(request.op);
+        return { v: 1, error: { code: 'EPERM', message: 'a dream gets no secrets' } };
+      };
+      window.packages = given.packages;
+      window.folder = { env: { FNOX_CONFIG_DIR: '/etc/fnox' }, sealed };
+      await window.bootCut(given);
+      await window.byHand();
+      const secret = async (path) => (await window.sh(`cat ${path}/secret.txt`)).stdout;
+      const [cone, dream] = [await secret('/home/cone'), await secret('/home/cone/kb')];
+      await window.owner.release();
+      return { cone, dream, refused };
+    },
+    {
+      steps: [look, { answer: 'Noted.' }, look, { answer: 'Filed.' }],
+      prepare: `mkdir -p /etc/slicc/agent && printf '%s' '${JSON.stringify({ ...QUIET, dream: settings })}' > /etc/slicc/agent/settings.json`,
+      config: FNOX,
+      packages: { 'node_modules/@ai-ecoverse/wasi-fnox/': ['package.json', 'bin/fnox.wasm'] },
+      sealed: [{ name: 'SHELLY', placeholder: SHELLY, value: GRANTED, exec: 'shell', rules: [] }],
+    }
+  );
+  assert.deepEqual(seen, { cone: `${GRANTED}\n`, dream: 'none\n', refused: [] });
 });
 
 const script = (code) => tool('codemode', { code });

@@ -522,6 +522,7 @@ export type EnvRoute = {
   cwd?: string;
   tmp?: string;
   instructions?: string;
+  secrets?: false;
 };
 
 export function kernelEnvironment(
@@ -533,11 +534,12 @@ export function kernelEnvironment(
     writingBy?: (conversationId: number) => Writing;
   } = {}
 ): (target: EnvTargetLike, context?: Context) => SliccKernelEnv | Promise<SliccKernelEnv> {
-  const { identify, route, tagOf, writingBy, ...rest } = options;
+  const { identify, route, tagOf, writingBy, spawn, ...rest } = options;
   const make = (target: EnvTargetLike, exports?: Record<string, string>, routed?: EnvRoute) => {
     const owner = target.conversationId;
     return new SliccKernelEnv(routed?.client ?? client, {
       ...rest,
+      ...(spawn && routed?.secrets !== false ? { spawn } : {}),
       cwd: routed?.cwd ?? target.cwd ?? routed?.home ?? HOME,
       ...(routed?.tmp ? { tmp: routed.tmp } : {}),
       ...(routed?.instructions ? { instructions: routed.instructions } : {}),

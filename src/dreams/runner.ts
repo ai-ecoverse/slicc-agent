@@ -14,10 +14,11 @@ import { distinctTaints } from '../guests/guard.ts';
 import { textHash } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import { type Place, placeOf } from '../memory/store.ts';
-import { CommandFailed } from './kernel.ts';
+import { CommandFailed, UNAVAILABLE, Unavailable } from './kernel.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { landCopy, linesSince, restoreBundle, stageBundle } from './stage.ts';
 import {
+  cutLick,
   type DreamAttach,
   DreamsDoc,
   type DreamsState,
@@ -34,7 +35,14 @@ export const DREAM_RUN = 'slicc.dream-run';
 export type RunState =
   | { phase: 'prepare' }
   | { phase: 'dream'; input: DreamInput; owner?: string; memory?: string }
-  | { phase: 'finish'; outcome: Outcome; input?: DreamInput; owner?: string; memory?: string };
+  | {
+      phase: 'finish';
+      outcome: Outcome;
+      input?: DreamInput;
+      owner?: string;
+      memory?: string;
+      again?: true;
+    };
 
 type Runtime = TaskRuntime<Job, RunState, Outcome, object>;
 
@@ -60,6 +68,24 @@ const ending = (runtime: Runtime, outcome: Outcome, context: Context) =>
 
 async function memoryText(host: Host, place: Place, context: Context): Promise<string> {
   return (await host.files.read(place.file, context))?.text ?? '';
+}
+
+async function skipped(
+  deps: RunnerDeps,
+  runtime: Runtime,
+  job: Job,
+  kept: { input?: DreamInput; owner?: string },
+  context: Context
+) {
+  const doc = await runtime.snapshot(DreamsDoc, context);
+  if (doc?.told[job.cone] !== UNAVAILABLE) {
+    const attached = await deps.attached();
+    const marks = await marksAt(attached, [job.root as string], context);
+    const lick = marked(cutLick(job), distinctTaints([...(job.marks ?? []), ...marks]));
+    await attached.licks?.deliver(lick, context).catch(() => undefined);
+  }
+  const outcome: Outcome = { state: 'skipped', note: UNAVAILABLE };
+  return ahead(runtime, { phase: 'finish', outcome, ...kept, again: true }, context);
 }
 
 async function prepareKb(
@@ -88,6 +114,8 @@ async function prepareKb(
     { ...staging, from, lines },
     context
   ).catch((error: Error) => ({ problem: error.message, error }));
+  if ('error' in staged && staged.error instanceof Unavailable)
+    return skipped(deps, runtime, job, {}, context);
   if ('problem' in staged) {
     const command = 'error' in staged && staged.error instanceof CommandFailed && staged.error.what;
     const lick = problemLick(job, command || staged.problem, Boolean(command));
@@ -128,14 +156,30 @@ async function prepare(deps: RunnerDeps, job: Job, runtime: Runtime, context: Co
   return ahead(runtime, { phase: 'dream', input: { ...job } }, context);
 }
 
+async function interrupted(deps: RunnerDeps, host: Host, input: DreamInput, context: Context) {
+  const { kernel } = await deps.attached();
+  if (!kernel || !input.bundle) return false;
+  const known = await deps.dreaming.state(host.harness, input.id, context);
+  if (known.state === 'settled') return kernel.cut(input.bundle);
+  const opened = await kernel.open(input.bundle, input.cone).catch((error: Error) => error);
+  if (!(opened instanceof Unavailable) && !kernel.cut(input.bundle)) return false;
+  if ('conversationId' in known)
+    await (await host.harness.conversation(known.conversationId, context))?.abort(context);
+  return true;
+}
+
 async function dream(
   deps: RunnerDeps,
+  job: Job,
   checkpoint: Extract<RunState, { phase: 'dream' }>,
   runtime: Runtime,
   context: Context
 ) {
   const host = await deps.ready;
-  const { input } = checkpoint;
+  const { input, owner } = checkpoint;
+  const kept = { input, ...(owner ? { owner } : {}) };
+  if (await interrupted(deps, host, input, context))
+    return skipped(deps, runtime, job, kept, context);
   const started = await deps.dreaming.start(
     host.harness,
     { id: input.id, input: input as DreamInput & JsonObject },
@@ -152,6 +196,8 @@ async function dream(
     state.state === 'settled'
       ? { state: state.status, note: state.note }
       : { state: 'failed', note: `the dream is ${state.state}` };
+  if (input.bundle && (await deps.attached()).kernel?.cut(input.bundle))
+    return skipped(deps, runtime, job, kept, context);
   return ahead(runtime, { ...checkpoint, phase: 'finish', outcome }, context);
 }
 
@@ -164,7 +210,7 @@ async function finish(
 ) {
   const host = await deps.ready;
   const job = task.input;
-  const { input, owner, memory } = task.checkpoint;
+  const { input, owner, memory, again } = task.checkpoint;
   const kernel = (await deps.attached()).kernel;
   await restoreBundle(kernel, input, owner);
   const { outcome, kept } = await landCopy(kernel, input, task.checkpoint.outcome);
@@ -175,7 +221,14 @@ async function finish(
   return runtime.commit(async (tx) => {
     const doc = await tx.doc(DreamsDoc);
     if (doc.running?.task === Number(task.id)) doc.running = null;
-    doc.last[targetOf(job)] = { id: job.id, at: runtime.now(), ...outcome };
+    doc.last[targetOf(job)] = {
+      id: job.id,
+      at: runtime.now(),
+      ...outcome,
+      ...(again ? { again: job.by } : {}),
+    };
+    if (again) doc.told[job.cone] = UNAVAILABLE;
+    else if (input?.bundle) delete doc.told[job.cone];
     if (dreamt) doc.memory[job.cone] = after;
     if (job.kind === 'kb' && outcome.state === 'done' && !kept)
       doc.cursors[targetOf(job)] = {
@@ -206,7 +259,8 @@ export function dreamRunner(deps: RunnerDeps) {
     initial: () => ({ phase: 'prepare' }),
     phases: {
       prepare: (task, runtime, context) => prepare(deps, task.input, runtime, context),
-      dream: (task, runtime, context) => dream(deps, task.state.checkpoint, runtime, context),
+      dream: (task, runtime, context) =>
+        dream(deps, task.input, task.state.checkpoint, runtime, context),
       finish: (task, runtime, context) =>
         finish(
           deps,
