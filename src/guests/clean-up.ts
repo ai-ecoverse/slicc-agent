@@ -1,33 +1,51 @@
-import type { Context } from '@earendil-works/chord/context';
+import { awaitWithContext, type Context, withCancel } from '@earendil-works/chord/context';
 import type { KernelClient } from '../kernel/client.ts';
 import { quote } from '../kernel/env.ts';
 import type { KernelUser } from '../kernel/users.ts';
 import { accountNamed } from './account.ts';
 
-export const ROUNDS = 400;
-export const ROUND_MS = 25;
+export const STOP_MS = 10_000;
+export const START_MS = 4_000;
+const ROUND_MS = 25;
 
 type Leaving = Pick<KernelUser, 'name' | 'uid'>;
 
 export type Program = Awaited<ReturnType<NonNullable<KernelClient['ps']>>>[number];
 
-export async function stopPrograms(
+export async function within<T>(
+  ms: number,
+  context: Context,
+  work: (using: Context) => Promise<T>
+): Promise<T> {
+  const { context: using, cancel } = withCancel(context);
+  const timer = setTimeout(() => cancel(new Error("The kernel didn't answer in time.")), ms);
+  try {
+    return await awaitWithContext(work(using), using);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function stopPrograms(
   root: Pick<KernelClient, 'ps' | 'kill'>,
   which: (row: Program) => boolean,
-  rounds = ROUNDS
+  context: Context,
+  ms = STOP_MS
 ): Promise<Program[]> {
   const stopped = new Map<number, Program>();
-  for (let round = 0; round < rounds; round++) {
-    const table = await root.ps?.();
-    const left = table?.filter((row) => row.state !== 'Z' && which(row));
-    if (left?.length === 0) return [...stopped.values()];
-    for (const row of left ?? []) if (!stopped.has(row.pid)) stopped.set(row.pid, row);
-    await Promise.all(
-      (left ?? []).map(({ pid }) => root.kill?.(pid, 'SIGKILL').catch(() => undefined))
-    );
-    await new Promise((resolve) => setTimeout(resolve, ROUND_MS));
-  }
-  throw new Error("a guest's programs keep running");
+  return within(ms, context, async ({ abortSignal }) => {
+    for (;;) {
+      const table = await root.ps?.();
+      abortSignal?.throwIfAborted();
+      const left = table?.filter((row) => row.state !== 'Z' && which(row));
+      if (left?.length === 0) return [...stopped.values()];
+      for (const row of left ?? []) if (!stopped.has(row.pid)) stopped.set(row.pid, row);
+      await Promise.all(
+        (left ?? []).map(({ pid }) => root.kill?.(pid, 'SIGKILL').catch(() => undefined))
+      );
+      await new Promise((resolve) => setTimeout(resolve, ROUND_MS));
+    }
+  });
 }
 
 export const ownedBy = (users: readonly Leaving[]) => {
@@ -63,6 +81,6 @@ export async function leftBehind(
   context: Context
 ): Promise<void> {
   if (!users.length) return;
-  await stopPrograms(root.client, ownedBy(users));
+  await stopPrograms(root.client, ownedBy(users), context);
   await root.run(leftoverScript(users), context);
 }

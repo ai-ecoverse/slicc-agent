@@ -63,8 +63,8 @@ async function boot(page, { guests = true, system, steps = [] } = {}) {
         const ran = await client.run(['bash', '-c', command], { cwd: '/' });
         return (ran.stdout + ran.stderr).trimEnd();
       };
-      r.as = async (who, command) => {
-        const options = { user: 'cone', cwd: '/home/cone', tag: TAGS[who] };
+      r.as = async (who, command, user = 'cone') => {
+        const options = { user, cwd: '/', tag: TAGS[who] };
         const ran = await plain.run(['bash', '-c', command], options);
         return (ran.stdout + ran.stderr).trimEnd();
       };
@@ -73,6 +73,28 @@ async function boot(page, { guests = true, system, steps = [] } = {}) {
           .filter(({ argv, state }) => state !== 'Z' && argv[0] === 'sleep')
           .map(({ argv }) => Number(argv[1]))
           .sort();
+      const stalling = (port) => {
+        const { port1: near, port2: far } = new MessageChannel();
+        near.onmessage = ({ data, ports }) => {
+          if (!r.stalled || data.op !== 'ps') port.postMessage(data, [...ports]);
+        };
+        port.onmessage = ({ data, ports }) => near.postMessage(data, [...ports]);
+        return far;
+      };
+      r.ask = async (text) => {
+        r.guest ??= track(
+          await connectGuest(await r.owner.port({ guest: { id: 'seat-Anna', label: 'Anna' } }))
+        );
+        await r.guest.control.send(
+          { text, whenBusy: 'followUp', requestId: null },
+          BACKGROUND_CONTEXT
+        );
+      };
+      r.results = () =>
+        r.local.views.value.cone.entries
+          .filter(({ kind }) => kind === 'pi.tool-result')
+          .map(({ model }) => model[0].content[0].text);
+      r.pending = () => r.local.approvals.value.find(({ state }) => state === 'pending');
       const table = {};
       const query = new URLSearchParams([
         ['persist', directory],
@@ -88,7 +110,9 @@ async function boot(page, { guests = true, system, steps = [] } = {}) {
           kernel: {
             ...source,
             connect: (options) =>
-              options?.user ? source.connect(options) : kernel.connect({ tag: agent('root') }),
+              options?.user
+                ? source.connect(options)
+                : kernel.connect({ tag: agent('root') }).then(stalling),
           },
         });
         r.local = await r.owner.connect();
@@ -129,7 +153,7 @@ const LEAVE = [
   ['owner', 'sleep 1004 > /dev/null 2>&1 & disown'],
 ];
 
-test("after the update, SLICC ends what earlier guests' runs left running, turns off their scheduled jobs, and asks the owner about jobs nobody is on record for", async (t) => {
+test("after the update, SLICC ends what earlier guests' runs left running, turns off their scheduled jobs and those in /etc/crontab, and asks the owner about lines nobody is on record for", async (t) => {
   const page = await chrome.page(t);
   await boot(page, { system: '0 8 * * * root echo system\n' });
   const seen = await staged(
@@ -139,11 +163,13 @@ test("after the update, SLICC ends what earlier guests' runs left running, turns
       const { root, as, programs, start, stop, until, notices } = r;
       for (const [who, command] of leave) await as(who, command);
       await until(async () => (await programs()).length === 4, 'all programs');
+      await root('echo PATH=/tmp/bin | crontab -');
       const out = { before: await programs() };
       await start();
       await until(() => notices().length, 'the notices');
       out.after = await programs();
       out.table = await root('crontab -l -u cone');
+      out.system = await root('cat /etc/crontab');
       out.notices = Object.fromEntries(notices());
       out.shared = JSON.stringify(r.local.views.value.cone);
       for (const { id } of r.model.notices.list()) r.model.notices.dismiss(id);
@@ -169,14 +195,13 @@ test("after the update, SLICC ends what earlier guests' runs left running, turns
     '0 6 * * * echo later',
     '0 7 * * * echo whose',
   ]);
-  const { programs, off, unknown, ...others } = seen.notices;
+  assert.equal(seen.system, '# 0 8 * * * root echo system');
+  const { programs, off, system, unknown, ...others } = seen.notices;
   assert.deepEqual(others, {});
   assert.match(programs, /: sleep 1001; sleep 1002\. /);
   assert.match(off, /: 0 5 \* \* \* echo mine \(cone\); \* \* \* \* \* sleep 77 \(cone\)\. /);
-  assert.match(
-    unknown,
-    /: 0 7 \* \* \* echo whose \(cone\); 0 8 \* \* \* root echo system \(\/etc\/crontab\)\. /
-  );
+  assert.match(system, /: 0 8 \* \* \* root echo system\. /);
+  assert.match(unknown, /: 0 7 \* \* \* echo whose \(cone\); PATH=\/tmp\/bin \(root\)\. /);
   assert.doesNotMatch(seen.shared, /sleep|echo|crontab/);
   assert.deepEqual(seen.dismissed, []);
   assert.deepEqual(seen.again, { programs: [1003, 1004, 1005], notices: [] });
@@ -217,10 +242,7 @@ test("a scoop with a guest's mark works as the guest's own user, with the owner'
     const { root, as, start, stop, until } = r;
     await start();
     const said = as('guest', "SLICC_AGENT=cone:cone agent --prompt 'Look.'");
-    const asked = await until(
-      () => r.local.approvals.value.find(({ state }) => state === 'pending'),
-      'the review'
-    );
+    const asked = await until(r.pending, 'the review');
     await r.model.approvals.decide(asked.id, 'once');
     const out = { asked: asked.detail.summary, said: await said, who: await root('cat /tmp/who') };
     await stop();
@@ -229,4 +251,44 @@ test("a scoop with a guest's mark works as the guest's own user, with the owner'
   assert.equal(seen.asked, 'id -un > /tmp/who');
   assert.equal(seen.said, 'Scoop done.');
   assert.match(seen.who, /^guest-[0-9a-f]{10}$/);
+});
+
+test("a process table that never answers doesn't hold up the start: guests' tools are refused until it answers, and what earlier guests left ends at the next start", async (t) => {
+  const page = await chrome.page(t);
+  const who = { tool: { name: 'bash', args: { command: 'id -un' } } };
+  await boot(page, { steps: [who, { answer: 'Refused.' }, who, { answer: 'Went.' }] });
+  const seen = await staged(page, 'a process table that hangs', async () => {
+    const { as, programs, start, stop, until, notices, ask, results, pending } = r;
+    const said = (text) =>
+      until(() => JSON.stringify(r.local.views.value.cone.entries).includes(text), text);
+    const user = 'guest-ce1bf45250';
+    await r.kernel.users.add({ name: user, homeMode: 0o700, umask: 0o077 });
+    await as('guest', 'sleep 1001 > /dev/null 2>&1 & disown');
+    await as('guest', 'sleep 1002 > /dev/null 2>&1 & disown', user);
+    await until(async () => (await programs()).length === 2, 'the programs');
+    r.stalled = true;
+    await start();
+    const out = { started: await programs(), notices: notices() };
+    await ask('Go.');
+    await said('Refused.');
+    r.stalled = false;
+    await ask('Again.');
+    const item = await until(pending, 'the review');
+    await r.model.approvals.decide(item.id, 'once');
+    await said('Went.');
+    out.results = results();
+    out.retried = await programs();
+    await stop();
+    await start();
+    await until(() => notices().length, 'the notice');
+    out.later = await programs();
+    await stop();
+    return out;
+  });
+  assert.deepEqual(seen.started, [1001, 1002]);
+  assert.deepEqual(seen.notices, []);
+  assert.match(seen.results[0], /Tools for guests are paused/);
+  assert.equal(seen.results[1], 'guest-ce1bf45250\n');
+  assert.deepEqual(seen.retried, [1001]);
+  assert.deepEqual(seen.later, []);
 });

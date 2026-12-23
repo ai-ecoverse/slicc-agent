@@ -47,6 +47,15 @@ const LEFTOVERS = 'guest-leftovers';
 export const LEFTOVERS_KEY = `slicc-agent.${LEFTOVERS}`;
 
 type Kept = Pick<Storage, 'getItem' | 'setItem'>;
+type PutAway = { at: number; ids: string[] };
+
+function putAway(stored: string | null | undefined): PutAway {
+  try {
+    const { at, ids } = JSON.parse(stored ?? '') as PutAway;
+    if (typeof at === 'number' && Array.isArray(ids)) return { at, ids };
+  } catch {}
+  return { at: 0, ids: [] };
+}
 const LISTED = 5;
 const SYSTEM = '/etc/crontab';
 
@@ -59,6 +68,8 @@ const jobs = (all: readonly LeftoverJob[]) =>
   some(all.map(({ where, line }) => `${line} (${where})`));
 
 export function leftoverNotices({ programs, off, unknown, reload }: Leftovers): Notice[] {
+  const system = off.filter(({ where }) => where === SYSTEM);
+  const own = off.filter(({ where }) => where !== SYSTEM);
   const notice = (id: string, tone: 'info' | 'warning', title: string, body: string): Notice => ({
     id: `${LEFTOVERS}:${id}`,
     tone,
@@ -77,13 +88,23 @@ export function leftoverNotices({ programs, off, unknown, reload }: Leftovers): 
           ),
         ]
       : []),
-    ...(off.length
+    ...(own.length
       ? [
           notice(
             'off',
             'warning',
             'SLICC turned off scheduled jobs.',
-            `A guest's run set them up or changed the table they are in: ${jobs(off)} They are still in the table, with a # in front, and so are its settings. Remove the # with crontab to use one again.`
+            `A guest's run set them up or changed the table they are in: ${jobs(own)} They are still in the table, with a # in front, and so are its settings. To use one again, remove its # with crontab, or ask Sliccy to.`
+          ),
+        ]
+      : []),
+    ...(system.length
+      ? [
+          notice(
+            'system',
+            'warning',
+            `SLICC turned off the scheduled jobs in ${SYSTEM}.`,
+            `There is no record of who set them up, and programs can't change that file any more: ${some(system.map(({ line }) => line))} To use one again, put it into your own table with crontab, without the user name after the time, or ask Sliccy to.`
           ),
         ]
       : []),
@@ -92,8 +113,8 @@ export function leftoverNotices({ programs, off, unknown, reload }: Leftovers): 
           notice(
             'unknown',
             'warning',
-            'Do you know these scheduled jobs?',
-            `There is no record of who set them up: ${jobs(unknown)} They still run. Remove the ones you don't know with crontab${unknown.some(({ where }) => where === SYSTEM) ? `, except in ${SYSTEM}, which programs can't change` : ''}.`
+            'Do you know these lines in your scheduled jobs?',
+            `There is no record of who set them up: ${jobs(unknown)} They still apply. Remove the ones you don't know with crontab, or ask Sliccy to.`
           ),
         ]
       : []),
@@ -118,7 +139,7 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
   readonly #host: HostNotices | undefined;
   readonly #guests: State<GuestSeat[]> | undefined;
   readonly #storage: Kept | null;
-  #put: { at: number; ids: string[] };
+  #put: PutAway;
   readonly #seen = new Map<string, string | undefined>();
   #hidden = false;
 
@@ -135,7 +156,7 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
     this.#host = host;
     this.#guests = guests;
     this.#storage = storage;
-    this.#put = JSON.parse(storage?.getItem(LEFTOVERS_KEY) ?? 'null') ?? { at: 0, ids: [] };
+    this.#put = putAway(storage?.getItem(LEFTOVERS_KEY));
     guests?.subscribe((seats) => {
       for (const { id, paused } of seats) if (paused === undefined) this.#seen.delete(id);
       this.emit('notices', this.list());

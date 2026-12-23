@@ -162,6 +162,12 @@ export function listedJobs(table: string, path: string, user: string | null): Li
   return jobs;
 }
 
+export const settingsIn = (table: string): string[] =>
+  table
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => ASSIGNED.test(line));
+
 export function turnedOff(table: string, jobs: readonly ListedJob[]): string {
   const off = new Set(jobs.map(({ line }) => line));
   return table
