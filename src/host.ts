@@ -45,6 +45,7 @@ import { trackDeliveries } from './deliveries.ts';
 import type { FreezerRuntime, FrozenCone } from './freezer/index.ts';
 import { shownImports } from './freezer/shown.ts';
 import { IDLE, type ImportProgress } from './freezer/v6.ts';
+import type { GuestAccounts } from './guests/accounts.ts';
 import { captureGate } from './guests/capture.ts';
 import { createGuests, type Guests } from './guests/index.ts';
 import type { ScoopReviewHost } from './guests/scoop.ts';
@@ -296,9 +297,11 @@ async function guestsOf(
   approvals: Approvals,
   policy: ApprovalPolicies,
   context: Context,
-  floor?: HostSecrets['vault']
+  { secrets, guestAccounts: accounts }: HostOptions
 ): Promise<Guests> {
+  const floor = secrets?.vault;
   const guests = await createGuests({
+    accounts,
     harness: agent.harness,
     agents: agent.agents,
     approvals,
@@ -307,7 +310,7 @@ async function guestsOf(
     context,
     ...(floor ? { floor } : {}),
   });
-  agent.gate.bind({ approvals, policy: () => guests.policy() });
+  agent.gate.bind({ accounts, approvals, policy: () => guests.policy() });
   agent.ownerGate.bind({ approvals, tools: () => policy.state.value?.owner.tools ?? 'off' });
   return guests;
 }
@@ -338,6 +341,7 @@ export type HostOptions = {
   memory?: MemoryRuntime;
   freezer?: FreezerRuntime;
   changes?: ChangesRuntime;
+  guestAccounts?: GuestAccounts;
   mcp?: Pick<McpRuntime, 'close'>;
   users?: UserClients;
   monitor?: Pick<MonitorOptions, 'kernel' | 'groups' | 'users'>;
@@ -507,7 +511,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     timings: agent.timings,
     context,
   });
-  const guests = await guestsOf(agent, approvals, policy, context, options.secrets?.vault);
+  const guests = await guestsOf(agent, approvals, policy, context, options);
   const runs = runsOf(agent, { policy, approvals, agents: mounted.agents }, options, serverId);
   const { sendTo, ...made } = createAgentControl(
     agent.harness,

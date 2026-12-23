@@ -38,7 +38,7 @@ async function boot(page, steps) {
     page,
     'the gelatiere agent with kernel users',
     async (steps) => {
-      const { bootKernel } = await import('/kernel.js');
+      const { agentSource, bootKernel, leftover } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const { attachKernel } = await import(
         '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
@@ -47,11 +47,7 @@ async function boot(page, steps) {
       const query = new URLSearchParams(steps.map((step) => ['step', JSON.stringify(step)]));
       const owner = await startTracked({
         worker: () => new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' }),
-        kernel: {
-          connect: (options) => kernel.connect(options?.user ? { user: options.user } : undefined),
-          users: kernel.users,
-          groups: kernel.groups,
-        },
+        kernel: agentSource(kernel),
       });
       const until = (check, what) => when([changed, every(100)], check, what);
       const local = await owner.connect();
@@ -99,6 +95,7 @@ async function boot(page, steps) {
           BACKGROUND_CONTEXT
         );
       };
+      r.left = (command) => leftover(kernel, command);
       r.send = (text) => model.agent.send(model.agent.active(), text);
       r.quiet = async () => {
         await until(
@@ -122,10 +119,10 @@ async function boot(page, steps) {
   );
 }
 
-test("a suggestion from a guest's run keeps the guest's marks when it is delivered and when the owner tries it, so the cone's tool calls about it are reviewed, while the cone's own suggestion works as before", async (t) => {
+test("a suggestion from a program with a guest's mark keeps the guest's marks when it is delivered and when the owner tries it, so the cone's tool calls about it are reviewed, while the cone's own suggestion works as before", async (t) => {
   const page = await chrome.page(t);
   await boot(page, [
-    bash(`${suggest(idea('guests'))}; ${later('guests')}`),
+    bash('sleep 3'),
     answer('Guest done.'),
     bash('touch /tmp/after-delivery'),
     answer('Delivery done.'),
@@ -136,39 +133,45 @@ test("a suggestion from a guest's run keeps the guest's marks when it is deliver
     bash('touch /tmp/after-own'),
     answer('Own delivery done.'),
   ]);
-  const seen = await staged(page, "a guest's suggestion", async () => {
-    const { until, local, model, root, entries, said, review, guest, send, quiet, close } =
-      globalThis.r;
-    await guest('Suggest something.');
-    await review('once');
-    await said('Guest done.');
-    const out = { delivery: await review('deny') };
-    await said('Delivery done.');
-    await until(
-      () => model.sprinkles.list().some(({ id }) => id === 'suggestions'),
-      'the suggestions'
-    );
-    model.sprinkles.send('suggestions', { action: 'gelatiere-try', data: { id: 'guests' } });
-    out.tried = await review('deny');
-    await said('Try done.');
-    await quiet();
-    await send('Suggest something of your own.');
-    await said('Own done.');
-    const results = entries().filter(({ kind }) => kind === 'pi.tool-result');
-    const text = results
-      .at(-1)
-      .model[0].content.map((block) => block.text ?? '')
-      .join('');
-    out.listed = /^own\t.*$/m.exec(text)?.[0];
-    await said('Own delivery done.');
-    const store = await root('cat /var/lib/slicc/agent/shared/.gelatiere/suggestions.json');
-    out.stored = JSON.parse(store.stdout).map(({ id, taints }) => [id, taints ?? null]);
-    const made = async (name) => (await root(`test -e /tmp/after-${name}`)).status === 0;
-    out.made = [await made('delivery'), await made('try'), await made('own')];
-    out.reviews = local.approvals.value.length;
-    await close();
-    return out;
-  });
+  const seen = await staged(
+    page,
+    "a guest's suggestion",
+    async (left) => {
+      const { until, local, model, root, entries, said, review, guest, send, quiet, close } =
+        globalThis.r;
+      await guest('Suggest something.');
+      await review('once');
+      await globalThis.r.left(left);
+      await said('Guest done.');
+      const out = { delivery: await review('deny') };
+      await said('Delivery done.');
+      await until(
+        () => model.sprinkles.list().some(({ id }) => id === 'suggestions'),
+        'the suggestions'
+      );
+      model.sprinkles.send('suggestions', { action: 'gelatiere-try', data: { id: 'guests' } });
+      out.tried = await review('deny');
+      await said('Try done.');
+      await quiet();
+      await send('Suggest something of your own.');
+      await said('Own done.');
+      const results = entries().filter(({ kind }) => kind === 'pi.tool-result');
+      const text = results
+        .at(-1)
+        .model[0].content.map((block) => block.text ?? '')
+        .join('');
+      out.listed = /^own\t.*$/m.exec(text)?.[0];
+      await said('Own delivery done.');
+      const store = await root('cat /var/lib/slicc/agent/shared/.gelatiere/suggestions.json');
+      out.stored = JSON.parse(store.stdout).map(({ id, taints }) => [id, taints ?? null]);
+      const made = async (name) => (await root(`test -e /tmp/after-${name}`)).status === 0;
+      out.made = [await made('delivery'), await made('try'), await made('own')];
+      out.reviews = local.approvals.value.length;
+      await close();
+      return out;
+    },
+    `${suggest(idea('guests'))}; ${later('guests')}`
+  );
   assert.deepEqual(seen, {
     delivery: ['guest-tool', 'Anna', 'touch /tmp/after-delivery'],
     tried: ['guest-tool', 'Anna', 'touch /tmp/after-try'],
@@ -182,10 +185,10 @@ test("a suggestion from a guest's run keeps the guest's marks when it is deliver
   });
 });
 
-test("a skill suggested in a guest's run is installed by a program with the guest's marks, also when the cone's own run installs it, while the cone's own suggestion is installed without them", async (t) => {
+test("a skill suggested by a program with a guest's mark is installed by a program with the guest's marks, also when the cone's own run installs it, while the cone's own suggestion is installed without them", async (t) => {
   const page = await chrome.page(t);
   await boot(page, [
-    bash(suggest(skill('guests'))),
+    bash('sleep 3'),
     answer('Guest done.'),
     bash('gelatiere list; gelatiere install guests'),
     answer('Installed.'),
@@ -195,13 +198,14 @@ test("a skill suggested in a guest's run is installed by a program with the gues
   const seen = await staged(
     page,
     'the installer',
-    async (upskill) => {
+    async ({ upskill, left }) => {
       const { root, entries, said, review, guest, send, quiet, close } = globalThis.r;
       await root(
         `cat > /usr/local/bin/upskill <<'EOF'\n${upskill}\nEOF\nchmod 755 /usr/local/bin/upskill`
       );
       await guest('Suggest a skill.');
       await review('once');
+      await (await globalThis.r.left(left)).exited;
       await said('Guest done.');
       await quiet();
       await send('Install it.');
@@ -224,7 +228,7 @@ test("a skill suggested in a guest's run is installed by a program with the gues
       await close();
       return out;
     },
-    UPSKILL
+    { upskill: UPSKILL, left: suggest(skill('guests')) }
   );
   assert.equal(seen.guests, 1);
   assert.equal(seen.own, 0);

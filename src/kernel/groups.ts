@@ -4,7 +4,7 @@ import { type Lineage, type Spawns, spawns } from './lineage.ts';
 export const REFUSED = new Set(['ESRCH', 'EPERM', 'ENOSYS']);
 
 export interface ProcessGroups {
-  track(owner: number, process: KernelProcess, tag?: string): void;
+  track(owner: number, process: KernelProcess, tag?: string, apart?: boolean): void;
   of(owner: number): number[];
   owned(owner: number): number[];
   shared(owner: number): number | undefined;
@@ -25,12 +25,12 @@ export function processGroups(client: Pick<KernelClient, 'kill' | 'ps' | 'fs'>):
   const leading = new Map<number, Promise<void>>();
   let joining = true;
   return {
-    track(owner, process, tag) {
+    track(owner, process, tag, apart) {
       spawned.started(process, owner, tag);
       const set = groups.get(owner) ?? new Set<number>();
       groups.set(owner, set);
       set.add(process.pgid);
-      if (!shared.has(owner)) shared.set(owner, process.pgid);
+      if (!apart && !shared.has(owner)) shared.set(owner, process.pgid);
       process.exited.then(
         () => set.delete(process.pgid),
         () => set.delete(process.pgid)

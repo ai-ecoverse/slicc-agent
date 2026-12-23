@@ -1,0 +1,99 @@
+import type { Context } from '@earendil-works/chord/context';
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { quote } from '../kernel/env.ts';
+import type { Limits, UserSpec } from '../kernel/users.ts';
+import { textHash } from '../memory/origin.ts';
+import type { SeatRecord } from './seats.ts';
+
+export const SEATS_DIR = '/var/lib/slicc/agent/guests';
+export const WORK: Limits = { sudo: false };
+export const READS: Limits = { readonly: true, spawn: false, sudo: false };
+export const NEEDED = ['connect-sudo-false', 'connect-spawn-false', 'connect-readonly'];
+export const NO_NETWORK = 'connect-network-false';
+export const OFFLINE = "Programs a guest starts can't go online in SLICC.";
+
+const USER = 'guest-';
+const NAMED = /^guest-[0-9a-f]{10}$/;
+
+export type Account = { key: string; user: string; home: string; work: string; reads: string };
+
+export const isGuest = (user: string): boolean => NAMED.test(user);
+
+const accountAt = (key: string): Account => ({
+  key,
+  user: `${USER}${key}`,
+  home: `/home/${USER}${key}`,
+  work: `guest:${key}`,
+  reads: `guest:${key}:reads`,
+});
+
+export const accountOf = async (seat: string): Promise<Account> =>
+  accountAt((await textHash(seat)).slice(0, 10));
+
+export const accountNamed = (user: string): Account => accountAt(user.slice(USER.length));
+
+export const specOf = ({ user }: Account): UserSpec => ({
+  name: user,
+  homeMode: 0o700,
+  umask: 0o077,
+});
+
+type Files = Pick<ExecutionEnv, 'exec' | 'readTextFile'>;
+
+export type SeatFile = Pick<SeatRecord, 'expiresAt'> & { cone: string };
+
+export const ENDED: SeatFile = { cone: '', expiresAt: 0 };
+
+const isFile = (value: Partial<SeatFile & { v: unknown }> | null): value is SeatFile =>
+  value?.v === 1 &&
+  typeof value.cone === 'string' &&
+  (value.expiresAt === null || typeof value.expiresAt === 'number');
+
+export async function readSeat(
+  root: Files,
+  { key }: Account,
+  context: Context
+): Promise<SeatFile | undefined> {
+  const read = await root.readTextFile(`${SEATS_DIR}/${key}.json`, context);
+  if (!read.ok) {
+    if (read.error.code === 'not_found') return undefined;
+    throw read.error;
+  }
+  try {
+    const value: unknown = JSON.parse(read.value);
+    return isFile(value as SeatFile) ? (value as SeatFile) : ENDED;
+  } catch {
+    return ENDED;
+  }
+}
+
+export async function rooted(root: Files, script: string, context: Context): Promise<string> {
+  let said = '';
+  const options = {
+    onOutput: (text: string) => {
+      said += text;
+    },
+  };
+  const ran = await root.exec(['bash', '-c', script], options, context);
+  if (!ran.ok) throw ran.error;
+  if (ran.value.exitCode !== 0) throw new Error(said.trim() || `exit ${ran.value.exitCode}`);
+  return said;
+}
+
+export async function writeSeat(
+  root: Files,
+  { key }: Account,
+  { cone, expiresAt }: SeatFile,
+  context: Context
+): Promise<void> {
+  const [dir, made, file] = [SEATS_DIR, `${SEATS_DIR}/.${key}`, `${SEATS_DIR}/${key}.json`].map(
+    quote
+  );
+  const script = [
+    'set -e; umask 077',
+    `mkdir -p -- ${dir}; chmod 700 -- ${dir}`,
+    `printf '%s\\n' ${quote(JSON.stringify({ v: 1, cone, expiresAt }))} > ${made}`,
+    `mv -fT -- ${made} ${file}`,
+  ].join('\n');
+  await rooted(root, script, context);
+}

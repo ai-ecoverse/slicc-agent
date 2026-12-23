@@ -1,11 +1,13 @@
 import type { Context } from '@earendil-works/chord/context';
-import { BACKGROUND_CONTEXT, withCancel } from '@earendil-works/chord/context';
+import { awaitWithContext, BACKGROUND_CONTEXT, withCancel } from '@earendil-works/chord/context';
 import {
   type ConversationId,
   defineDoc,
   defineExtension,
   defineTask,
   type Extension,
+  InboxDoc,
+  LiveDoc,
   type NextTaskState,
   type TaskId,
   type TaskRuntime,
@@ -25,7 +27,7 @@ import {
   REVIEWED_KIND,
 } from './attribution.ts';
 import { GUEST_REQUEST } from './guard.ts';
-import { type GuestGate, GuestsDoc, liveSeat, seatIn } from './seats.ts';
+import { type GuestGate, GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
 export type ReviewState =
   'queued' | 'pending' | 'approved' | 'rejected' | 'unanswered' | 'withdrawn';
@@ -74,6 +76,7 @@ export interface ReviewHost {
   agents: Pick<Agents, 'conversation'>;
   line<T>(seat: string, run: () => Promise<T>): Promise<T>;
   alwaysAllowed(): boolean;
+  told?(seat: SeatRecord): Promise<string | undefined>;
 }
 
 type Input = { review: string };
@@ -260,49 +263,85 @@ async function decide(id: string, runtime: Runtime, host: ReviewHost, context: C
   }, context);
 }
 
+async function untilIdle(runtime: Runtime, conversation: ConversationId, context: Context) {
+  const { context: using, cancel } = withCancel(context);
+  const idle = () => Promise.withResolvers<void>();
+  const [answered, emptied] = [idle(), idle()];
+  const live = await runtime.watchDoc(LiveDoc, conversation, using);
+  const inbox = await runtime.watchDoc(InboxDoc, conversation, using);
+  try {
+    if (!live?.value.run) answered.resolve();
+    if (!inbox?.value.items.length) emptied.resolve();
+    live?.start(async (call) => {
+      if (call.kind === 'value' && !call.value.run) answered.resolve();
+    });
+    inbox?.start(async (call) => {
+      if (call.kind === 'value' && !call.value.items.length) emptied.resolve();
+    });
+    await awaitWithContext(Promise.all([answered.promise, emptied.promise]), context);
+  } finally {
+    cancel();
+    await live?.stop();
+    await inbox?.stop();
+  }
+}
+
 async function deliver(id: string, runtime: Runtime, host: ReviewHost, context: Context) {
-  const review = (await runtime.snapshot(GuestReviewsDoc, context))?.reviews[id];
-  if (!review || review.ended) return runtime.commit(async () => DONE, context);
-  await host.line(review.seat, async () => {
-    const seat = seatIn((await runtime.snapshot(GuestsDoc, context))?.seats, review.seat);
-    const live = liveSeat(seat, runtime.now());
-    const conversation = live
-      ? await host.agents.conversation(review.agentId, BACKGROUND_CONTEXT)
-      : undefined;
-    const approval = review.auto ? null : review.id;
-    const data: GuestInput = { seat: review.seat, name: review.label, approval };
-    const submitted = conversation
-      ? await conversation.submit(
-          {
-            type: 'input',
-            content: guestContent(review.label, review.text),
-            whenBusy: 'followUp',
-            entry: { kind: GUEST_INPUT_KIND, data: { ...data } },
-            requestId: deliveryId(review.seat, review.id),
-          },
-          BACKGROUND_CONTEXT
-        )
-      : undefined;
-    await runtime.commit(async (tx): Promise<Next> => {
-      const kept = await reviewOf(tx, id);
-      if (!kept) return DONE;
+  for (;;) {
+    const review = (await runtime.snapshot(GuestReviewsDoc, context))?.reviews[id];
+    if (!review || review.ended) return runtime.commit(async () => DONE, context);
+    const waits = await host.line(review.seat, () => delivered(review, runtime, host, context));
+    if (!waits) return;
+    await untilIdle(runtime, waits, context);
+  }
+}
+
+async function delivered(
+  { id, seat: from, agentId, label, text, auto }: Review,
+  runtime: Runtime,
+  host: ReviewHost,
+  context: Context
+): Promise<ConversationId | undefined> {
+  const seated = seatIn((await runtime.snapshot(GuestsDoc, context))?.seats, from);
+  const live = liveSeat(seated, runtime.now());
+  const conversation = live
+    ? await host.agents.conversation(agentId, BACKGROUND_CONTEXT)
+    : undefined;
+  const tools = seated && conversation ? await host.told?.(seated) : undefined;
+  let busy = false;
+  await runtime.commit(async (tx): Promise<Next | undefined> => {
+    const kept = await reviewOf(tx, id);
+    if (!kept || kept.ended) return DONE;
+    if (!conversation) {
       kept.ended = true;
-      if (!submitted) {
-        kept.reason = live ? 'gone' : 'revoked';
-        return DONE;
-      }
-      kept.submissionId = String(submitted.id);
-      const record = seatIn((await tx.doc(GuestsDoc)).seats, kept.seat);
-      if (record) {
-        record.delivered = [...(record.delivered ?? []), kept.id].slice(-KEPT_SUBMISSIONS);
-        record.submissions = [
-          ...(record.submissions ?? []),
-          { id: kept.submissionId, approval, tools: kept.tools },
-        ].slice(-KEPT_SUBMISSIONS);
-      }
+      kept.reason = live ? 'gone' : 'revoked';
       return DONE;
-    }, context);
-  });
+    }
+    const run = (await tx.doc(LiveDoc, conversation.id)).run;
+    busy = Boolean(run) || (await tx.doc(InboxDoc, conversation.id)).items.length > 0;
+    if (busy) return undefined;
+    const approval = auto ? null : id;
+    const data: GuestInput = { seat: from, name: label, approval };
+    const submission = await conversation.admit(tx, {
+      type: 'input',
+      content: guestContent(label, text, tools),
+      whenBusy: 'followUp',
+      entry: { kind: GUEST_INPUT_KIND, data: { ...data } },
+      requestId: deliveryId(from, id),
+    });
+    kept.ended = true;
+    kept.submissionId = String(submission);
+    const record = seatIn((await tx.doc(GuestsDoc)).seats, from);
+    if (record) {
+      record.delivered = [...(record.delivered ?? []), id].slice(-KEPT_SUBMISSIONS);
+      record.submissions = [
+        ...(record.submissions ?? []),
+        { id: kept.submissionId, approval, tools: kept.tools },
+      ].slice(-KEPT_SUBMISSIONS);
+    }
+    return DONE;
+  }, context);
+  return busy ? conversation?.id : undefined;
 }
 
 export interface GuestReviews {

@@ -15,7 +15,7 @@ async function boot(page, steps) {
     'the linked-approvals agent',
     async ({ steps }) => {
       await import('/dist-test/page.js');
-      const { bootKernel } = await import('/kernel.js');
+      const { agentSource, bootKernel } = await import('/kernel.js');
       const held = {};
       const kernel = await bootKernel(
         {},
@@ -28,19 +28,7 @@ async function boot(page, steps) {
       ]);
       const owner = await startTracked({
         worker: () => new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' }),
-        kernel: {
-          connect: (options) =>
-            kernel.connect(
-              options?.user
-                ? {
-                    user: options.user,
-                    tag: JSON.stringify({ kind: 'agent', agentId: options.agentId }),
-                  }
-                : undefined
-            ),
-          users: kernel.users,
-          groups: kernel.groups,
-        },
+        kernel: agentSource(kernel),
       });
       held.owner = owner;
       const until = (check, what) => when([changed, every(100)], check, what);

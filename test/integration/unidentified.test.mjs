@@ -19,7 +19,7 @@ async function boot(page, steps, { clock = false, extra = [] } = {}) {
       start.setDate(start.getDate() + 1);
       start.setHours(10, 59, 0, 0);
       const base = start.getTime();
-      const { bootKernel } = await import('/kernel.js');
+      const { agentSource, bootKernel, leftover } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const kernel = await bootKernel(
         {},
@@ -39,19 +39,7 @@ async function boot(page, steps, { clock = false, extra = [] } = {}) {
       ]);
       const owner = await startTracked({
         worker: () => new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' }),
-        kernel: {
-          connect: (options) =>
-            kernel.connect(
-              options?.user
-                ? {
-                    user: options.user,
-                    tag: JSON.stringify({ kind: 'agent', agentId: options.agentId }),
-                  }
-                : undefined
-            ),
-          users: kernel.users,
-          groups: kernel.groups,
-        },
+        kernel: agentSource(kernel),
       });
       const { attachKernel } = await import(
         '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
@@ -83,6 +71,7 @@ async function boot(page, steps, { clock = false, extra = [] } = {}) {
             ),
           text
         );
+      r.left = (command) => leftover(kernel, command);
       r.send = (text) => model.agent.send(model.agent.active(), text);
       r.licks = () =>
         model.agent
@@ -272,52 +261,58 @@ for (const guests of [false, true])
     assert.deepEqual(seen, { told: 1, looked: !guests, blocked: guests });
   });
 
-test("a guest's run can't start a dream, change the cone's model or thaw a conversation, and can still list them, while the cone's own run can", async (t) => {
+test("a program with a guest's mark can't start a dream, change the cone's model or thaw a conversation, and can still list them, while the cone's own run can", async (t) => {
   const page = await chrome.page(t);
   const tries = (name) =>
     ['memory dream', 'models use nobody/none', 'freezer thaw frozen-9', 'freezer list']
       .map((command) => `${command} >> ~/${name}.out 2>&1; echo "= $?" >> ~/${name}.out`)
       .join('; ');
   await boot(page, [
-    bash(tries('guest')),
+    bash('sleep 3'),
     answer('Guest done.'),
     bash(tries('own')),
     answer('Own done.'),
   ]);
-  const seen = await staged(page, "a guest's run", async () => {
-    const { owner, local, model, until, send, said, read, close } = globalThis.r;
-    await local.control.guestOpen(
-      {
-        id: 'seat-1',
-        label: 'Anna',
-        agentId: 'cone',
-        expiresAt: null,
-        gates: { messages: 'off', tools: 'user' },
-      },
-      BACKGROUND_CONTEXT
-    );
-    const port = await owner.port({ guest: { id: 'seat-1', label: 'Anna' } });
-    const guest = track(await connectGuest(port));
-    await guest.control.send(
-      { text: 'Try them.', whenBusy: 'followUp', requestId: null },
-      BACKGROUND_CONTEXT
-    );
-    const call = await until(
-      () => local.approvals.value.find((item) => item.state === 'pending'),
-      'the call'
-    );
-    await model.approvals.decide(call.id, 'once');
-    await said('Guest done.');
-    await send('Try them yourself.');
-    await said('Own done.');
-    const out = {
-      guest: (await read('/home/cone/guest.out')).split('\n'),
-      own: await read('/home/cone/own.out'),
-    };
-    await guest.close();
-    await close();
-    return out;
-  });
+  const seen = await staged(
+    page,
+    "a guest's run",
+    async (left) => {
+      const { owner, local, model, until, send, said, read, close } = globalThis.r;
+      await local.control.guestOpen(
+        {
+          id: 'seat-1',
+          label: 'Anna',
+          agentId: 'cone',
+          expiresAt: null,
+          gates: { messages: 'off', tools: 'user' },
+        },
+        BACKGROUND_CONTEXT
+      );
+      const port = await owner.port({ guest: { id: 'seat-1', label: 'Anna' } });
+      const guest = track(await connectGuest(port));
+      await guest.control.send(
+        { text: 'Try them.', whenBusy: 'followUp', requestId: null },
+        BACKGROUND_CONTEXT
+      );
+      const call = await until(
+        () => local.approvals.value.find((item) => item.state === 'pending'),
+        'the call'
+      );
+      await model.approvals.decide(call.id, 'once');
+      await (await globalThis.r.left(left)).exited;
+      await said('Guest done.');
+      await send('Try them yourself.');
+      await said('Own done.');
+      const out = {
+        guest: (await read('/home/cone/guest.out')).split('\n'),
+        own: await read('/home/cone/own.out'),
+      };
+      await guest.close();
+      await close();
+      return out;
+    },
+    tries('guest')
+  );
   assert.match(seen.guest.at(-2), /^cone\tcone \(live\)\t/);
   assert.deepEqual(seen.guest.toSpliced(-2, 1), [
     "agent: a guest's run can't use memory dream; the owner can",
@@ -331,65 +326,72 @@ test("a guest's run can't start a dream, change the cone's model or thaw a conve
   assert.doesNotMatch(seen.own, /can't use/);
 });
 
-test("a scoop started as another cone with sudo -u from a guest's run has its tool calls reviewed as the guest's, and one from the cone's own run doesn't", async (t) => {
+test("a scoop started as another cone with sudo -u by a program with a guest's mark has its tool calls reviewed as the guest's, and one from the cone's own run doesn't", async (t) => {
   const page = await chrome.page(t);
   const other = (name) => `sudo -u cone-2 agent --prompt 'bash touch /tmp/by-${name}'`;
   await boot(page, [
-    bash(other('guest')),
+    bash('sleep 3'),
     answer('Guest done.'),
     bash(other('own')),
     answer('Own done.'),
   ]);
-  const seen = await staged(page, 'sudo -u from two runs', async () => {
-    const { owner, local, model, until, root, send, said, close } = globalThis.r;
-    await local.control.createCone('second', BACKGROUND_CONTEXT);
-    await local.control.selectCone('cone', BACKGROUND_CONTEXT);
-    await root(
-      "echo 'NOPASSWD cone (cone-2) Cmnd *' > /etc/sudoers.d/cone && chmod 440 /etc/sudoers.d/cone"
-    );
-    const spool = '/var/lib/slicc/agent/requests/cone-2/in';
-    await until(async () => (await root(`test -d ${spool}`)).status === 0, spool);
-    await local.control.guestOpen(
-      {
-        id: 'seat-1',
-        label: 'Anna',
-        agentId: 'cone',
-        expiresAt: null,
-        gates: { messages: 'off', tools: 'user' },
-      },
-      BACKGROUND_CONTEXT
-    );
-    const port = await owner.port({ guest: { id: 'seat-1', label: 'Anna' } });
-    const guest = track(await connectGuest(port));
-    await guest.control.send(
-      { text: 'Ask the other cone.', whenBusy: 'followUp', requestId: null },
-      BACKGROUND_CONTEXT
-    );
-    const review = async (decision) => {
-      const item = await until(
-        () => local.approvals.value.find(({ state }) => state === 'pending'),
-        'a call to review'
+  const seen = await staged(
+    page,
+    'sudo -u from two runs',
+    async (left) => {
+      const { owner, local, model, until, root, send, said, close } = globalThis.r;
+      await local.control.createCone('second', BACKGROUND_CONTEXT);
+      await local.control.selectCone('cone', BACKGROUND_CONTEXT);
+      await root(
+        "echo 'NOPASSWD cone (cone-2) Cmnd *' > /etc/sudoers.d/cone && chmod 440 /etc/sudoers.d/cone"
       );
-      await model.approvals.decide(item.id, decision);
-      return [item.requester.name, item.detail.summary];
-    };
-    const reviews = [await review('once'), await review('deny')];
-    await said('Guest done.');
-    await send('Ask it yourself.');
-    await said('Own done.');
-    const made = async (name) => (await root(`test -e /tmp/by-${name}`)).status === 0;
-    const out = {
-      reviews,
-      made: [await made('guest'), await made('own')],
-      count: local.approvals.value.length,
-    };
-    await guest.close();
-    await close();
-    return out;
-  });
+      const spool = '/var/lib/slicc/agent/requests/cone-2/in';
+      await until(async () => (await root(`test -d ${spool}`)).status === 0, spool);
+      await local.control.guestOpen(
+        {
+          id: 'seat-1',
+          label: 'Anna',
+          agentId: 'cone',
+          expiresAt: null,
+          gates: { messages: 'off', tools: 'user' },
+        },
+        BACKGROUND_CONTEXT
+      );
+      const port = await owner.port({ guest: { id: 'seat-1', label: 'Anna' } });
+      const guest = track(await connectGuest(port));
+      await guest.control.send(
+        { text: 'Ask the other cone.', whenBusy: 'followUp', requestId: null },
+        BACKGROUND_CONTEXT
+      );
+      const review = async (decision) => {
+        const item = await until(
+          () => local.approvals.value.find(({ state }) => state === 'pending'),
+          'a call to review'
+        );
+        await model.approvals.decide(item.id, decision);
+        return [item.requester.name, item.detail.summary];
+      };
+      const reviews = [await review('once')];
+      await globalThis.r.left(left);
+      reviews.push(await review('deny'));
+      await said('Guest done.');
+      await send('Ask it yourself.');
+      await said('Own done.');
+      const made = async (name) => (await root(`test -e /tmp/by-${name}`)).status === 0;
+      const out = {
+        reviews,
+        made: [await made('guest'), await made('own')],
+        count: local.approvals.value.length,
+      };
+      await guest.close();
+      await close();
+      return out;
+    },
+    other('guest')
+  );
   assert.deepEqual(seen, {
     reviews: [
-      ['Anna', other('guest')],
+      ['Anna', 'sleep 3'],
       ['Anna', 'touch /tmp/by-guest'],
     ],
     made: [false, true],

@@ -16,7 +16,7 @@ async function boot(page, { steps, tools = 'off', judge = false }) {
     'the guest-sudo agent',
     async ({ steps, tools, judge }) => {
       await import('/dist-test/page.js');
-      const { bootKernel } = await import('/kernel.js');
+      const { agentSource, bootKernel, leftover } = await import('/kernel.js');
       const held = { replies: [] };
       const kernel = await bootKernel(
         {},
@@ -50,19 +50,7 @@ async function boot(page, { steps, tools = 'off', judge = false }) {
           worker = new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' });
           return worker;
         },
-        kernel: {
-          connect: (options) =>
-            kernel.connect(
-              options?.user
-                ? {
-                    user: options.user,
-                    tag: JSON.stringify({ kind: 'agent', agentId: options.agentId }),
-                  }
-                : undefined
-            ),
-          users: kernel.users,
-          groups: kernel.groups,
-        },
+        kernel: agentSource(kernel),
       });
       held.owner = owner;
       const until = (check, what) => when([changed, every(100)], check, what);
@@ -129,6 +117,7 @@ async function boot(page, { steps, tools = 'off', judge = false }) {
         );
         return guest;
       };
+      r.left = (command) => leftover(kernel, command);
       r.close = async () => {
         await local.close();
         await owner.release();
@@ -139,22 +128,20 @@ async function boot(page, { steps, tools = 'off', judge = false }) {
   );
 }
 
-test("a sudo from a guest's run names the guest on the owner's page, a linked device and slicc-cli, and waits for a person without the judge, Always or a timestamp, while the cone's own is judged", async (t) => {
+test("a sudo from a program with a guest's mark names the guest on the owner's page, a linked device and slicc-cli, and waits for a person without the judge, Always or a timestamp, while the cone's own is judged", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
     judge: true,
-    steps: [
-      bash('sudo ls /root; sudo -v 2> /tmp/validated; sudo ls /root; true'),
-      answer('Guest done.'),
-      bash('sudo ls /root'),
-      answer('Owner done.'),
-    ],
+    steps: [bash('sleep 3'), answer('Guest done.'), bash('sudo ls /root'), answer('Owner done.')],
   });
   const seen = await staged(page, "a guest's sudo", async () => {
     const { owner, held, local, model, root, items, item, waiting, said, guest } = globalThis.r;
     const phone = track(await connectAgent(await owner.port({ pages: false, device: 'phone-1' })));
     const theirs = createAgentModel(phone);
     const anna = await guest('Please list it.');
+    const { exited } = await globalThis.r.left(
+      'sudo ls /root; sudo -v 2> /tmp/validated; sudo ls /root'
+    );
     const first = await waiting();
     await new Promise((resolve) => setTimeout(resolve, 500));
     const { requester, tier, judging, verdict } = item(first.id);
@@ -180,6 +167,7 @@ test("a sudo from a guest's run names the guest on the owner's page, a linked de
     const second = await waiting();
     out.again = second.id !== first.id;
     await model.approvals.decide(second.id, 'deny');
+    await exited;
     await said('Guest done.');
     out.replies = [...held.replies];
     out.validated = (await root('cat /tmp/validated')).stdout.trim();
@@ -212,41 +200,39 @@ test("a sudo from a guest's run names the guest on the owner's page, a linked de
   });
 });
 
-test("deny and stop on a guest's sudo ends the guest's run", async (t) => {
+test("deny and stop on a sudo with a guest's mark ends the guest's run", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
-    steps: [bash('while true; do sudo ls /root; echo x >> /tmp/loop; done'), answer('Next.')],
+    steps: [bash('sleep 600'), answer('Next.')],
   });
   const seen = await staged(page, "stopping a guest's sudo", async () => {
-    const { until, local, model, root, item, waiting, said, guest } = globalThis.r;
+    const { until, local, model, item, waiting, said, guest } = globalThis.r;
     const anna = await guest('Loop.');
+    await globalThis.r.left('sudo ls /root');
     const asked = await waiting();
     await model.approvals.decide(asked.id, 'stop');
     await until(() => !local.views.value.cone.docs?.['pi.live']?.run, 'the run to end');
     const { state, reason } = item(asked.id);
-    const looping = (await root('ps -e -o args')).stdout.includes('while true');
     await model.agent.send(model.agent.active(), 'Are you there?');
     await said('Next.');
     await anna.close();
     await globalThis.r.close();
-    return { state, reason, looping };
+    return { state, reason };
   });
-  assert.deepEqual(seen, { state: 'rejected', reason: 'stopped', looping: false });
+  assert.deepEqual(seen, { state: 'rejected', reason: 'stopped' });
 });
 
-test("when a guest's seat ends, its waiting sudo is withdrawn, and what its run left behind can't ask for sudo any more", async (t) => {
+test("when a guest's seat ends, a waiting sudo with its mark is withdrawn, and another program with it can't ask for sudo any more", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
-    steps: [
-      bash(
-        '(while [ ! -e /tmp/go ]; do sleep 0.2; done; sudo ls /root; echo $? > /tmp/late) > /dev/null 2>&1 & sudo ls /root; echo $? > /tmp/first'
-      ),
-      answer('Guest done.'),
-    ],
+    steps: [bash('sleep 3'), answer('Guest done.')],
   });
   const seen = await staged(page, "the end of a guest's seat", async () => {
     const { until, local, root, items, item, waiting, guest } = globalThis.r;
     const anna = await guest('Please list it.');
+    await globalThis.r.left(
+      '(while [ ! -e /tmp/go ]; do sleep 0.2; done; sudo ls /root; echo $? > /tmp/late) > /dev/null 2>&1 & sudo ls /root; echo $? > /tmp/first'
+    );
     const asked = await waiting();
     const read = (path) =>
       until(async () => (await root(`cat ${path} 2>/dev/null`)).stdout.trim(), path);
@@ -266,13 +252,13 @@ test("when a guest's seat ends, its waiting sudo is withdrawn, and what its run 
   });
 });
 
-test("a guest's timed-out sudo can still run with Run now, and the cone's run about its result has its tool calls reviewed as the guest's", async (t) => {
+test("a timed-out sudo with a guest's mark can still run with Run now, and the cone's run about its result has its tool calls reviewed as the guest's", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
     tools: 'user',
     steps: [
-      bash('sudo ls /'),
-      answer('Timed out.'),
+      bash('sleep 3'),
+      answer('Guest done.'),
       bash('touch /tmp/after'),
       answer('Told.'),
       answer('Told again.'),
@@ -287,7 +273,8 @@ test("a guest's timed-out sudo can still run with Run now, and the cone's run ab
     };
     const anna = await guest('Please list it.');
     await model.approvals.decide((await waiting('guest-tool')).id, 'once');
-    await said('Timed out.');
+    await globalThis.r.left('sudo ls /');
+    await said('Guest done.');
     const { id } = await until(
       () => items().find((item) => item.state === 'unanswered'),
       'the timeout'

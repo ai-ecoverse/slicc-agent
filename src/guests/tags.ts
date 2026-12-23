@@ -2,7 +2,13 @@ import type { Context } from '@earendil-works/chord/context';
 import { type ConversationId, defineDoc, type Harness, LiveDoc } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
 import { CLEAN_TAG, TAINT_TAG } from '../kernel/sightings.ts';
-import { canonical, distinctTaints, type InheritedTaint, runTaints } from './guard.ts';
+import {
+  canonical,
+  distinctTaints,
+  GATE_REASONS,
+  type InheritedTaint,
+  runTaints,
+} from './guard.ts';
 
 export const TaintTagDoc = defineDoc<{ tags: Record<string, InheritedTaint[]> }>({
   kind: 'slicc.taint-tags',
@@ -69,10 +75,20 @@ export async function taggedTaints(
 
 export const cleanTag = (): string => `${CLEAN_TAG}${crypto.randomUUID()}`;
 
+export type TagOf = (conversationId: number, context: Context) => Promise<string | undefined>;
+
+export const ownersTag =
+  (tagOf: TagOf): TagOf =>
+  async (conversationId, context) => {
+    const tag = await tagOf(conversationId, context);
+    if (tag?.startsWith(TAINT_TAG)) throw new Error(GATE_REASONS.unknown);
+    return tag;
+  };
+
 export function runTag(
   harness: () => Pick<Harness, 'commit' | 'submission' | 'snapshot'> | undefined
-) {
-  return async (conversationId: number, context: Context): Promise<string | undefined> => {
+): TagOf {
+  return async (conversationId, context) => {
     const held = harness();
     if (!held) return undefined;
     const taints = await runTaints(held, conversationId as ConversationId, context);

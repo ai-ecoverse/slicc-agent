@@ -12,13 +12,17 @@ const skill = (name, about) => `---\nname: ${name}\ndescription: ${about}\n---\n
 const once = (name, command) =>
   `(while [ ! -e /tmp/${name} ]; do sleep 0.2; done; ${command}; echo ok > ~/${name}.done; while [ ! -e /tmp/${name}-end ]; do sleep 0.2; done) > /dev/null 2>&1 &`;
 
-async function boot(page, steps, before = '', users = 'enforce') {
+const planted = (name, command) => ({ ...bash('sleep 3'), planted: once(name, command) });
+
+async function boot(page, given, before = '', users = 'enforce') {
+  const left = users === 'enforce' && given.find((step) => step.planted)?.planted;
+  const steps = given.map((step) => (step.planted && !left ? bash(step.planted) : step));
   await page.goto('/');
   await staged(
     page,
     'the agent with kernel users',
-    async ({ steps, before, users }) => {
-      const { bootKernel } = await import('/kernel.js');
+    async ({ steps, before, users, left }) => {
+      const { agentSource, bootKernel, leftover } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const r = {};
       const kernel = await bootKernel(
@@ -40,19 +44,7 @@ async function boot(page, steps, before = '', users = 'enforce') {
       }
       const owner = await startTracked({
         worker: () => new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' }),
-        kernel: {
-          connect: (options) =>
-            kernel.connect(
-              options?.user
-                ? {
-                    user: options.user,
-                    tag: JSON.stringify({ kind: 'agent', agentId: options.agentId }),
-                  }
-                : undefined
-            ),
-          users: kernel.users,
-          groups: kernel.groups,
-        },
+        kernel: agentSource(kernel),
       });
       const until = (check, what) => when([changed, every(100)], check, what);
       const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -99,6 +91,7 @@ async function boot(page, steps, before = '', users = 'enforce') {
           BACKGROUND_CONTEXT
         );
         await r.allow();
+        if (left) await leftover(kernel, left);
       };
       r.allow = async () => {
         const call = await until(
@@ -131,13 +124,13 @@ async function boot(page, steps, before = '', users = 'enforce') {
       Object.assign(r, { until, pause, local, model, owner, kernel });
       globalThis.r = r;
     },
-    { steps, before, users }
+    { steps, before, users, left }
   );
 }
 
 test("instructions changed while a guest's program was running stay out of every prompt, the cone is told in a run without the owner's rights, what the owner and the cone's own tools write is used, and saving a file again brings it back", async (t) => {
   const page = await chrome.page(t);
-  const planted = [
+  const changes = [
     'echo PLANTED-RULE > ~/AGENTS.md',
     "echo 'echo planted' > ~/.pi/agent/skills/owned/run.sh",
     'mkdir -p ~/.pi/agent/skills/fresh',
@@ -146,7 +139,7 @@ test("instructions changed while a guest's program was running stay out of every
   await boot(
     page,
     [
-      bash(once('plant', planted)),
+      planted('plant', changes),
       answer('Guest done.'),
       answer('Before.'),
       bash('echo told > ~/told'),
@@ -213,12 +206,12 @@ test("instructions changed while a guest's program was running stay out of every
   assert.match(told, /they save the file again/);
 });
 
-test("a guest's own approved write to AGENTS.md stays out of the prompt, which says why, and so does a link a guest's program puts there, even to a file from before", async (t) => {
+test("a guest's own approved write to AGENTS.md changes nothing, and a link that a program with a guest's mark puts there stays out of the prompt, which says why, even to a file from before", async (t) => {
   const page = await chrome.page(t);
   await boot(
     page,
     [
-      bash(once('link', 'rm ~/AGENTS.md; ln -s ~/old.md ~/AGENTS.md')),
+      planted('link', 'rm ~/AGENTS.md; ln -s ~/old.md ~/AGENTS.md'),
       write('/home/cone/AGENTS.md', 'GUEST-RULE\n'),
       answer('Guest done.'),
       ...Array(6).fill(answer('Noted.')),
@@ -236,10 +229,9 @@ test("a guest's own approved write to AGENTS.md stays out of the prompt, which s
       await said('Guest done.');
       await ask('First.', 'Noted.');
       const out = { written: prompt(words), file: (await root('cat /home/cone/AGENTS.md')).stdout };
-      await until(() => licks().length === 1, 'the first message');
       await go('link');
       await ask('Second.', 'Noted.');
-      await until(() => licks().length === 2, 'the second message');
+      await until(() => licks().length === 1, 'the message');
       out.linked = prompt(words);
       out.target = (await root('cat /home/cone/AGENTS.md')).stdout;
       await close();
@@ -248,8 +240,8 @@ test("a guest's own approved write to AGENTS.md stays out of the prompt, which s
     words
   );
   assert.deepEqual(seen, {
-    written: [words[3]],
-    file: 'GUEST-RULE\n',
+    written: [words[0]],
+    file: 'OWNER-RULE\n',
     linked: [words[3]],
     target: 'OLD-RULE\n',
   });
@@ -320,7 +312,7 @@ test("a file changed and a skill moved in while a guest's program was running st
   await boot(
     page,
     [
-      bash(once('move', 'echo CHANGED-RULE > ~/AGENTS.md; mv ~/early ~/.pi/agent/skills/')),
+      planted('move', 'echo CHANGED-RULE > ~/AGENTS.md; mv ~/early ~/.pi/agent/skills/'),
       answer('Guest done.'),
       ...Array(8).fill(answer('Noted.')),
     ],
@@ -378,7 +370,7 @@ test('a skill that is a link, or has one inside, is checked again when the promp
     page,
     [
       answer('First done.'),
-      bash(once('linked', changes)),
+      planted('linked', changes),
       answer('Guest done.'),
       bash('touch /tmp/linked; until [ -e ~/linked.done ]; do sleep 0.2; done'),
       { tool: { name: 'read', args: { path: '/home/cone/.pi/agent/skills/work/SKILL.md' } } },
@@ -455,7 +447,7 @@ test("/skill:name inserts a skill with more than 500 files, not one whose linked
     page,
     [
       answer('First done.'),
-      bash(once('script', 'echo echo changed > ~/scripts/run.sh')),
+      planted('script', 'echo echo changed > ~/scripts/run.sh'),
       answer('Guest done.'),
       ...Array(12).fill(answer('Noted.')),
     ],
@@ -539,7 +531,7 @@ test("a watch, a webhook and a crontab file changed while a guest's program was 
   await boot(
     page,
     [
-      bash(once('plant', [hook('planted'), watch('planted'), job('planted'), plugin].join('; '))),
+      planted('plant', [hook('planted'), watch('planted'), job('planted'), plugin].join('; ')),
       answer('Guest done.'),
       ...Array(16).fill(answer('Noted.')),
     ],
@@ -614,7 +606,7 @@ test("a skill in a mounted folder changed while a guest's program was running st
     page,
     [
       answer('First done.'),
-      bash(once('mounted', `${md('far', 'CHANGED-SKILL')}/mnt/kb/far/SKILL.md`)),
+      planted('mounted', `${md('far', 'CHANGED-SKILL')}/mnt/kb/far/SKILL.md`),
       answer('Guest done.'),
       ...Array(12).fill(answer('Noted.')),
     ],
@@ -689,7 +681,7 @@ test("a watch's message about a file a guest's program created starts a run that
   await boot(
     page,
     [
-      bash(once('drop', files)),
+      planted('drop', files),
       answer('Guest done.'),
       bash('touch /tmp/by-home'),
       answer('Home done.'),
@@ -841,7 +833,7 @@ test("the message about a knowledge base a dream can't use is told in a run with
   await boot(
     page,
     [
-      bash(once('plant', wikiAt('/srv/planted\u200b'))),
+      planted('plant', wikiAt('/srv/planted\u200b')),
       answer('Guest done.'),
       ...told('own'),
       ...told('planted'),
@@ -888,7 +880,7 @@ test("what a command said about a dream's folder stays out of the message to the
   await boot(
     page,
     [
-      bash(once('plant', 'mv ~/kb ~/old; ln -s /srv ~/kb')),
+      planted('plant', 'mv ~/kb ~/old; ln -s /srv ~/kb'),
       answer('Guest done.'),
       bash('echo told > ~/failed'),
       answer('Told failed.'),
@@ -970,7 +962,7 @@ for (const [how, folder, dream, plant] of OFF)
     await boot(
       page,
       [
-        bash(once('plant', plant)),
+        planted('plant', plant),
         answer('Guest done.'),
         bash('echo told > ~/told'),
         answer('Told.'),

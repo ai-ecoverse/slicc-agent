@@ -44,7 +44,8 @@ import { type PiExtensions, setupPiExtensions } from './extensions/index.ts';
 import { createTrust, type Trust } from './files/trust.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
-import { runTag } from './guests/tags.ts';
+import { type GuestAccounts, guestAccounts } from './guests/accounts.ts';
+import { ownersTag, runTag } from './guests/tags.ts';
 import { type AgentHost, hostAgent, type RunTimes } from './host.ts';
 import { imageReads } from './images/index.ts';
 import { intentExtension } from './intent/index.ts';
@@ -620,6 +621,44 @@ async function asking(
   return host;
 }
 
+function guestsOf(
+  client: KernelClient,
+  pool: UserClients | undefined,
+  root: SliccKernelEnv,
+  owners: OwnersEnv
+) {
+  const { promise: harness, resolve: opened } = Promise.withResolvers<Agent['harness']>();
+  const mode = modeOf(client);
+  const accounts = guestAccounts({ mode, pool, client, root, harness, scrub: owners.scrub });
+  const plain = kernelEnvironment(client, owners);
+  return { opened, accounts, plain, guarded: guestEnvironment(client, accounts, owners) };
+}
+
+type EnvParts = NonNullable<Parameters<typeof kernelEnvironment>[1]>;
+
+type OwnersEnv = EnvParts & Required<Pick<EnvParts, 'scrub' | 'identify'>>;
+
+function guestEnvironment(client: KernelClient, accounts: GuestAccounts, owners: OwnersEnv) {
+  const { spawn: _, ...parts } = owners;
+  const { identify, tagOf } = parts;
+  const strict = accounts.active && tagOf ? { tagOf: ownersTag(tagOf) } : {};
+  return accounts.environment(kernelEnvironment(client, { ...owners, ...strict }), (route) =>
+    kernelEnvironment(client, {
+      ...parts,
+      apart: true,
+      identify: async (target, context) => {
+        const {
+          SLICC_AGENT: _agent,
+          PLAYWRIGHT_CLI_SESSION: _tab,
+          ...told
+        } = await identify(target, context);
+        return told;
+      },
+      route: async () => route,
+    })
+  );
+}
+
 function kernelParts(client: KernelClient) {
   return {
     activity: createActivity(),
@@ -697,7 +736,7 @@ export async function start(
   let opened: Agent | undefined;
   const files = trusting(client, parts.groups, () => opened);
   const people = users ? agentUsers(users, client, home, () => opened?.agents) : undefined;
-  const environment = kernelEnvironment(client, {
+  const envs = guestsOf(client, users, home, {
     ...parts,
     identify: identity(() => opened?.agents, model),
     scrub: vault,
@@ -705,8 +744,9 @@ export async function start(
     route: memory.route(people),
     ...files.hooks,
   });
-  const agent = await openUnfrozen(options, scoops, ready, { model, env: environment });
+  const agent = await openUnfrozen(options, scoops, ready, { model, env: envs.guarded });
   opened = agent;
+  envs.opened(agent.harness);
   attachWorkerLease(lease, agent.agents, agent.harness);
   await people?.start(agent.agents);
   const trust = await files.start(agent, licks.licks);
@@ -769,7 +809,7 @@ export async function start(
       reloadMs: RELOAD_MS,
       roles: async (using) => roles?.roles(using),
       floor: vault.state,
-      dreams: dreamsOf(client, home, users, people, { licks: licks.licks, env: environment }),
+      dreams: dreamsOf(client, home, users, people, { licks: licks.licks, env: envs.plain }),
     },
     BACKGROUND_CONTEXT
   );
@@ -825,13 +865,14 @@ export async function start(
     memory: memoryRuntime,
     freezer,
     changes: changesOf(agent, home, vault, people?.layout),
+    guestAccounts: envs.accounts,
     pages,
     labels: await attachLabels({ ...agent, label: titles.label, vault: vault.state, intents }),
     previews: createPreviews({ fetch: transport }),
     mcp: mcpRuntime,
     ...(users ? { users } : {}),
     secrets: hostSecrets(vault, names, [names, records, endpoints]),
-    uploads: { env: environment, sees: seesImages.bind(null, models), staging },
+    uploads: { env: envs.plain, sees: seesImages.bind(null, models), staging },
     runs: { kernel: client, boot: booted.boot, ...options.runTimes },
     monitor: monitorOf(client, parts.groups, users),
   });

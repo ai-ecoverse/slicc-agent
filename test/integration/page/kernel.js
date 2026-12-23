@@ -29,3 +29,37 @@ export async function bootKernel(extra = {}, options = {}) {
   const { createKernel } = await import('/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js');
   return createKernel({ root: await navigator.storage.getDirectory(), ...options });
 }
+
+export const agentSource = (kernel) => ({
+  connect: (options) => {
+    if (!options?.user) return kernel.connect();
+    const { agentId, ...rest } = options;
+    return kernel.connect({ ...rest, tag: JSON.stringify({ kind: 'agent', agentId }) });
+  },
+  users: kernel.users,
+  groups: kernel.groups,
+  supports: (name) => kernel.supports(name),
+});
+
+const MARK = 'slicc-taint:';
+
+export async function leftover(kernel, command, user = 'cone') {
+  const { attachKernel } = await import('/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js');
+  const client = await attachKernel(await kernel.connect());
+  const marked = async () =>
+    (await client.ps()).flatMap(({ tags }) => tags ?? []).find((tag) => tag.startsWith(MARK));
+  let mark = await marked();
+  for (let tries = 0; !mark && tries < 200; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    mark = await marked();
+  }
+  if (!mark) throw new Error("no program of a guest's run was seen");
+  const agentId = `cone:${user}`;
+  const { exited } = await client.spawn(['bash', '-c', command], {
+    user,
+    cwd: `/home/${user}`,
+    env: { SLICC_AGENT: agentId },
+    tag: [JSON.stringify({ kind: 'agent', agentId }), mark],
+  });
+  return { exited: exited.finally(() => client.close()) };
+}

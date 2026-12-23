@@ -202,7 +202,7 @@ function assertActed(seen, places) {
   );
 }
 
-test("changes with kernel users: a cone's repo is listed, and accept and revert work as its owner, with SLICC's own git", async (t) => {
+test("changes with kernel users: a cone's repo is listed, and accept and revert work as its owner, with SLICC's own git, while a guest's is left out and nothing runs for it", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
     packages: { [WASM_GIT]: gitFiles },
@@ -211,7 +211,24 @@ test("changes with kernel users: a cone's repo is listed, and accept and revert 
     ],
   });
   const places = [['cone', '/home/cone/repo']];
+  await staged(
+    page,
+    "a guest's repo",
+    async (setup) => {
+      const { kernel, sh } = globalThis.r;
+      const guest = 'guest-0123456789';
+      await kernel.users.add({ name: guest, homeMode: 0o700, umask: 0o077 });
+      await sh(guest, `repo=/home/${guest}/repo; ${setup}; git config core.fsmonitor ~/monitor`);
+      await sh(
+        guest,
+        "printf '#!/bin/bash\\ntouch ~/ran\\n' > ~/monitor; chmod 755 ~/monitor; mkdir -p ~/.local/share/pnpm/bin; cp ~/monitor ~/.local/share/pnpm/bin/git"
+      );
+    },
+    SETUP
+  );
   assertActed(await actOn(page, places), places);
+  const ran = await page.evaluate(() => globalThis.r.sh('root', 'ls /home/guest-*/ran'));
+  assert.match(ran, /No such file/);
   const other = await page.evaluate(() => globalThis.r.sh('root', 'ls /home/cone/other-git'));
   assert.match(other, /No such file/);
   await page.evaluate(() => globalThis.r.owner.release());
