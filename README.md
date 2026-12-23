@@ -12,7 +12,7 @@ SLICC runs a whole agent in a browser tab, so the agent has to survive reloads, 
 npm install @ai-ecoverse/slicc-agent
 ```
 
-The package is ESM with no dependencies of its own: the agent's modules are one file per source file in `dist/`, and everything they import from npm is bundled into `dist/vendor/`, with its licenses in `dist/THIRD-PARTY-NOTICES.txt`. So installing it writes one package of a few hundred files, not the 70-odd packages and 16,000 files it used to bring, which makes slicc-bios's cold install of the agent about ten times faster. It needs a browser with dedicated workers, OPFS and Web Locks; developing it needs Node 24 or later. `@ai-ecoverse/slicc-kernel` (`>=1.172.2 <2`) is a peer dependency (see [The kernel](#the-kernel)), and `@ai-ecoverse/slicc-spectrum` (`^2.29.0`) an optional one, for types only.
+The package is ESM with no dependencies of its own: the agent's modules are one file per source file in `dist/`, and everything they import from npm is bundled into `dist/vendor/`, with its licenses in `dist/THIRD-PARTY-NOTICES.txt`. So installing it writes a few hundred files. It needs a browser with dedicated workers, OPFS and Web Locks; developing it needs Node 24 or later. `@ai-ecoverse/slicc-kernel` (`>=1.172.2 <2`) is a peer dependency (see [The kernel](#the-kernel)), and `@ai-ecoverse/slicc-spectrum` (`^2.29.0`) an optional one, for types only.
 
 | Entry point | What it is |
 |---|---|
@@ -78,7 +78,7 @@ const storage = await openOpfsSqliteStorage();
 serveConnections(self, openAgent({ models, model, storage }).then((agent) => hostAgent(agent)));
 ```
 
-`openAgent` resumes whatever a previous worker left unfinished; `openOpfsSqliteStorage()` keeps the session in wasm SQLite in OPFS. On the page, `restart()` replaces the worker and `release()` stops it. `owner.port()` hands out a link for another tab or device, opened there with `connectAgent(port)`: `port({ readOnly: true })` for a view-only follower, `port({ guest })` for a [guest seat](#guest-seats). An agent that speaks another link version refuses it, and the page says to update both SLICCs.
+`openAgent` resumes whatever a previous worker left unfinished; `openOpfsSqliteStorage()` keeps the session in wasm SQLite in OPFS. On the page, `restart()` replaces the worker and `release()` stops it. `owner.port()` hands out a link for another tab or device, opened there with `connectAgent(port)`: `port({ readOnly: true })` for a view-only follower, `port({ guest })` for a [guest seat](#guest-seats), and `port({ pages: false, guestFiles: true })` for another browser of the owner's that may accept a guest's files. An agent that speaks another link version refuses it, and the page says to update both SLICCs.
 
 ### Bash and files on slicc-kernel
 
@@ -98,7 +98,7 @@ The page owns the one kernel and the worker attaches to it (pass `kernel: { conn
 
 ### In slicc-spectrum
 
-`createAgentModel(connection, { storage })` gives slicc-spectrum its ports: chat, settings, approvals, memory, monitor, freezer, changes and sprinkles. Attachments reach the model as images, text or files saved in `uploads/`.
+`createAgentModel(connection, { storage })` gives slicc-spectrum its ports: chat, settings, approvals, memory, monitor, freezer, changes, guests' files and sprinkles. Attachments reach the model as images, text or files saved in `uploads/`.
 
 ### Cones and scoops
 
@@ -243,15 +243,15 @@ Owner devices set it with `approvalPolicySet`: `sudo.approver` (`user`, or `agen
 
 A guest seat is a revocable seat on one cone: the guest sees that cone's conversation from the invitation on, with the output of the owner's commands, and has a composer, nothing else. The owner mints one with a label, an expiry and two gates (who approves the guest's messages, and who approves tool calls in runs they start); the guest's page calls `connectGuest(endpoint)`. The model reads guest messages as a guest's, not the owner's, and a guest's message always gets a run of its own.
 
-**What came before the invitation never reaches the guest's page.** A line at the top says that the conversation began earlier. Sliccy still knows that part, so a guest can ask about it. To keep it apart, start a new conversation before inviting someone.
+**What came before the invitation never reaches the guest's page.** Sliccy still knows it, so a guest can ask about it. To keep it apart, start a new conversation first.
 
 Tools in a guest's run work as a kernel user of the guest's own, in an empty folder, `/home/guest-<id>`:
 
-- **Your files:** they can't be changed. When the agent needs to read one for a guest, you are asked each time, with the path. Files in linked folders can't be read for a guest yet.
-- **The guest's files:** your own runs can't open them, so results come in the conversation.
-- **Not available:** the internet (so nothing can be installed from npm or PyPI), `sudo`, the browser, memory and scoops. MCP servers work, with your review.
-- **When the seat ends,** because you revoke it, it expires or its conversations are deleted for good, the guest's run and programs stop. The folder stays. Moving the cone to the Freezer stops them too, and the seat goes on after thawing; restarting the agent stops a guest's programs.
-- **Paused:** while a folder you mounted is open to the guest, their tools don't run. A notice only you see names the folder.
+- **Your files:** they can't be changed. You are asked, with the path, each time the agent needs to read one for a guest. It can't read linked folders yet.
+- **The guest's files:** your own runs can't open them. You get a list, compare each file with yours, and accept it into a folder you pick or discard it, which only hides it. Files that steer Sliccy, can run or can't be shown are accepted one by one. An accepted file counts as yours.
+- **Not available:** the internet (so no installs from npm or PyPI), `sudo`, the browser, memory and scoops. MCP servers work, with your review.
+- **When the seat ends** (revoked, expired or its conversations deleted for good), the guest's run and programs stop, and you can accept files for 7 more days. The Freezer stops them too, until thawed, and so does restarting the agent.
+- **Paused:** while a folder you mounted is open to the guest, their tools don't run, and a notice to you names it.
 
 This needs `users: 'enforce'` and a kernel and page that support it; otherwise a guest's tools are refused, and the message says to reload SLICC. Without kernel users, guests' tools work as the agent, with your review.
 

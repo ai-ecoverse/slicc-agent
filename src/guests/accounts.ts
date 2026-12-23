@@ -41,6 +41,7 @@ import {
   refusing,
 } from './files.ts';
 import { GATE_REASONS, runTaints, workOf } from './guard.ts';
+import { type Opening, openingOf } from './opening.ts';
 import { GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
 export type Route = (
@@ -52,7 +53,7 @@ type Seat = Pick<SeatRecord, 'id' | 'agentId' | 'expiresAt'>;
 
 export type Paused = Readonly<Record<string, string>>;
 
-export interface GuestAccounts {
+export interface GuestAccounts extends Omit<Opening, 'quieted'> {
   readonly active: boolean;
   readonly paused: State<Paused>;
   environment(owners: Route, guests: (route: EnvRoute) => Route): Route;
@@ -83,7 +84,7 @@ const over = ({ expiresAt }: Pick<Seat, 'expiresAt'>, at: number): boolean =>
 const TOOLS = new Set(['bash', 'read', 'write', 'edit', CODEMODE, TOOL_SEARCH_TOOL_NAME]);
 const OLD = new Set(['EPERM', 'ENOSYS']);
 
-type Opening = (account: Account) => [string, string, Limits];
+type Opened = (account: Account) => [string, string, Limits];
 type Connected = { account: Account; client: UserClient };
 
 class Refused extends Error {}
@@ -109,6 +110,29 @@ function pausing() {
     return reason ?? GATE_REASONS.paused;
   };
   return { paused, pause, why };
+}
+
+function preparing(
+  root: SliccKernelEnv,
+  pool: Pick<UserClients, 'users'>,
+  {
+    has,
+    pause,
+    now,
+  }: { has(name: string): Promise<boolean>; pause(id: string, why: string): void; now(): number }
+) {
+  return async (seat: Seat, account: Account) => {
+    for (const [name, help] of Object.entries(NEEDED)) {
+      if (await has(name)) continue;
+      pause(seat.id, help);
+      throw new Refused(GATE_REASONS.outdated);
+    }
+    const kept = await readSeat(root, account, BACKGROUND_CONTEXT);
+    if (kept && over(kept, now())) throw new Refused(GATE_REASONS.ended);
+    const { agentId: cone, expiresAt } = seat;
+    if (!kept) await writeSeat(root, account, { cone, expiresAt }, BACKGROUND_CONTEXT);
+    await pool.users.add(specOf(account));
+  };
 }
 
 async function sameKey(seat: string, others: readonly string[]): Promise<boolean> {
@@ -178,18 +202,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const { paused, pause, why: whyNot } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
   const mounts = (context: Context) => rooted(root, 'cat /proc/mounts', context);
-  const prepare = async (seat: Seat, account: Account) => {
-    for (const [name, help] of Object.entries(NEEDED)) {
-      if (await has(name)) continue;
-      pause(seat.id, help);
-      throw new Refused(GATE_REASONS.outdated);
-    }
-    const kept = await readSeat(root, account, BACKGROUND_CONTEXT);
-    if (kept && over(kept, now())) throw new Refused(GATE_REASONS.ended);
-    const { agentId: cone, expiresAt } = seat;
-    if (!kept) await writeSeat(root, account, { cone, expiresAt }, BACKGROUND_CONTEXT);
-    await users.users.add(specOf(account));
-  };
+  const prepare = preparing(root, users, { has, pause, now });
   const prepared = async (seat: Seat): Promise<Account> => {
     await begun();
     const account = await accountOf(seat.id);
@@ -202,7 +215,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     });
     return account;
   };
-  const connect = async (seat: Seat, open: Opening): Promise<Connected> => {
+  const connect = async (seat: Seat, open: Opened): Promise<Connected> => {
     const account = await prepared(seat);
     await rests.get(account.key);
     const [agentId, user, limits] = open(account);
@@ -212,7 +225,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     await users.drop(agentId);
     throw new Refused(GATE_REASONS.ended);
   };
-  const connected = (seat: Seat, context: Context, open: Opening) =>
+  const connected = (seat: Seat, context: Context, open: Opened) =>
     awaitWithContext(connect(seat, open), context);
   const work = (seat: Seat, context: Context) =>
     connected(seat, context, ({ work: id, user }) => [id, user, WORK]);
@@ -225,9 +238,22 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const leave = async (leaving: readonly KernelUser[], context: Context) => {
     const run = (script: string, using: Context) => rooted(root, script, using);
     await leftBehind({ client, run }, leaving, context);
+    quieted(leaving);
   };
   const seatsIn = async (context: Context) =>
     (await (await options.harness).snapshot(GuestsDoc, context))?.seats ?? {};
+  const { quieted, ...opening } = openingOf({
+    active,
+    root: client.fs,
+    users,
+    mounts,
+    ended: (seat, key) => gone.has(key) || over(seat, now()),
+    work: async (seat, context) => (await work(seat, context)).client.fs,
+    why({ id }, error, context) {
+      const why = whyNot(id, error, context);
+      return paused.value[id] ?? why;
+    },
+  });
   const { begin, begun } = onceStarted(
     async (seats, context) => {
       const { kept, closing } = await restore(root, seats, now(), context);
@@ -241,6 +267,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     async (context) => Object.values(await seatsIn(context))
   );
   return {
+    ...opening,
     active,
     paused,
     environment: (owners, guests) => async (target, given) => {
@@ -290,8 +317,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
         if (!seat || !liveSeat(seat, now())) return { why: GATE_REASONS.ended };
         if (real === null) return { why: MISSING };
         const { account, client: reader } = await reads(seat, context);
-        const guests = (await users.users.list()).filter(({ name }) => isGuest(name));
-        const why = await problemOf(reader.fs, real, { mounts: await mounts(context), guests });
+        const why = await problemOf(reader.fs, real, await opening.around(context));
         if (why) return { why };
         const env = new SliccKernelEnv(reader, { cwd: account.home, scrub: options.scrub });
         return { env: onlyFile(env, real), path: real };

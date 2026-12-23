@@ -23,6 +23,10 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 const LOCK = 'contracts.lock.json';
 const actual = readFileSync(join(root, LOCK), 'utf8');
 const committed = `${JSON.stringify(JSON.parse(actual), null, 2)}\n`;
+const PASSED = new RegExp(
+  `^check-contracts: PASS ${Object.keys(JSON.parse(actual)).length} contracts$`,
+  'm'
+);
 const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
 const CONTROL = `export const AgentControl: Contract = contract(
@@ -129,7 +133,7 @@ test('npm run lint runs lint:contracts, and the committed lock matches every con
   );
   const run = lint(root, { BASE_SHA: 'HEAD' });
   assert.equal(run.status, 0, run.out);
-  assert.match(run.out, /^check-contracts: PASS 8 contracts$/m);
+  assert.match(run.out, PASSED);
 });
 
 test('a method added to a contract without a new version fails lint:contracts, and --write does not accept it', () => {
@@ -379,7 +383,7 @@ test('a src that declares plain members and ticks without variants records each 
   assert.deepEqual(lock['slicc.agent.transcript']['3'].state, ['value']);
   const passed = lint(dir);
   assert.equal(passed.status, 0, passed.out);
-  assert.match(passed.out, /^check-contracts: PASS 8 contracts$/m);
+  assert.match(passed.out, PASSED);
   const text = readFileSync(join(dir, LOCK), 'utf8');
   const biome = spawnSync(
     join(root, 'node_modules/.bin/biome'),

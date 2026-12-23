@@ -371,6 +371,16 @@
       }
     }
   },
+  "slicc.agent.guest-folders": {
+    "1": {
+      "fingerprint": "1e85f0130d2eec06",
+      "methods": ["accept", "discard", "look", "open", "place"],
+      "state": ["guestFolders"],
+      "ticks": {
+        "folders": ["accept", "discard", "guestFolders", "look", "open", "place"]
+      }
+    }
+  },
   "slicc.agent.inventory": {
     "1": {
       "fingerprint": "92d17b02ed7b3b71",

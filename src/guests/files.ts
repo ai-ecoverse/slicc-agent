@@ -19,7 +19,7 @@ import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { mountOf } from '../dreams/copy.ts';
 import { ancestors } from '../dreams/kernel.ts';
 import { within } from '../dreams/paths.ts';
-import type { KernelFs } from '../kernel/client.ts';
+import type { KernelFs, KernelStat } from '../kernel/client.ts';
 import { resolve } from '../kernel/paths.ts';
 import type { KernelUser } from '../kernel/users.ts';
 
@@ -48,23 +48,29 @@ export const isOwners = (path: string, home: string): boolean =>
 export const realOf = (fs: Fs, path: string): Promise<string | null> =>
   fs.realpath(path).catch(() => null);
 
+type Guest = Pick<KernelUser, 'uid' | 'gid' | 'groups'>;
+
+export function changeable(guests: readonly Guest[]) {
+  const uids = new Set(guests.map(({ uid }) => uid));
+  const gids = new Set(guests.flatMap(({ gid, groups }) => [gid, ...groups]));
+  return ({ uid = 0, gid = 0, mode = 0 }: Pick<KernelStat, 'uid' | 'gid' | 'mode'>): boolean =>
+    uids.has(uid) || Boolean(mode & 0o002) || (Boolean(mode & 0o020) && gids.has(gid));
+}
+
 export async function problemOf(
   fs: Fs,
   path: string,
-  {
-    mounts,
-    guests,
-  }: { mounts: string; guests: readonly Pick<KernelUser, 'uid' | 'gid' | 'groups'>[] }
+  { mounts, guests }: { mounts: string; guests: readonly Guest[] }
 ): Promise<string | null> {
   if ((await realOf(fs, path)) !== path) return CHANGED;
   if (isLinked(path, mounts)) return LINKED;
-  const uids = new Set(guests.map(({ uid }) => uid));
-  const gids = new Set(guests.flatMap(({ gid, groups }) => [gid, ...groups]));
+  const loose = changeable(guests);
   for (const folder of ancestors(path)) {
-    const { isDirectory, uid, gid, mode } = await fs.lstat(folder);
+    const stat = await fs.lstat(folder);
+    const { isDirectory, uid, gid, mode } = stat;
     if (!isDirectory || uid === undefined || gid === undefined || mode === undefined)
       return CHANGED;
-    if (uids.has(uid) || mode & 0o002 || (mode & 0o020 && gids.has(gid))) return OPEN;
+    if (loose(stat)) return OPEN;
   }
   return (await fs.lstat(path)).isFile ? null : NOT_FILE;
 }

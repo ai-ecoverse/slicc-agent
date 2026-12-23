@@ -46,12 +46,13 @@ import { createTrust, type Trust } from './files/trust.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
 import { type GuestAccounts, guestAccounts } from './guests/accounts.ts';
+import { createGuestFolders } from './guests/folders.ts';
 import { clearLeftovers, leftoversShown } from './guests/leftovers.ts';
 import { ownersTag, runTag } from './guests/tags.ts';
 import { type AgentHost, hostAgent, type RunTimes } from './host.ts';
 import { imageReads } from './images/index.ts';
 import { intentExtension } from './intent/index.ts';
-import { createActivity } from './kernel/activity.ts';
+import { type Activity, createActivity } from './kernel/activity.ts';
 import { type AgentUsers, agentUsers, modeOf, warnSupport } from './kernel/agent-users.ts';
 import type { KernelClient } from './kernel/client.ts';
 import { HOME, kernelEnvironment, SliccKernelEnv, type Writing } from './kernel/env.ts';
@@ -650,7 +651,7 @@ function guestsOf(
 
 type EnvParts = NonNullable<Parameters<typeof kernelEnvironment>[1]>;
 
-type OwnersEnv = EnvParts & Required<Pick<EnvParts, 'scrub' | 'identify'>>;
+type OwnersEnv = EnvParts & Required<Pick<EnvParts, 'activity' | 'scrub' | 'identify'>>;
 
 const clearing =
   (
@@ -673,6 +674,7 @@ function guestEnvironment(client: KernelClient, accounts: GuestAccounts, owners:
   return accounts.environment(kernelEnvironment(client, { ...owners, ...strict }), (route) =>
     kernelEnvironment(client, {
       ...parts,
+      activity: accounts.noticing(parts.activity),
       apart: true,
       identify: async (target, context) => {
         const {
@@ -714,6 +716,19 @@ function trusting(client: KernelClient, groups: ProcessGroups, opened: () => Age
       return trust.promise;
     },
   };
+}
+
+async function guestParts(
+  { harness, agents }: Agent,
+  accounts: GuestAccounts,
+  people: AgentUsers | undefined,
+  more: { trust: Trust; activity: Activity; vault: Vault }
+) {
+  if (!people || !accounts.active) return { guestAccounts: accounts };
+  const clientOf = (cone: string) => people.accounts.client(`cone:${cone}`);
+  const { trust, activity, vault } = more;
+  const options = { harness, agents, accounts, clientOf, trust, activity, floor: vault.state };
+  return { guestAccounts: accounts, guestFolders: await createGuestFolders(options) };
 }
 
 function changesOf({ agents }: Agent, env: ExecutionEnv, vault: Vault, users?: Layout) {
@@ -894,7 +909,7 @@ export async function start(
     memory: memoryRuntime,
     freezer,
     changes: changesOf(agent, home, vault, people?.layout),
-    guestAccounts: envs.accounts,
+    ...(await guestParts(agent, envs.accounts, people, { trust, vault, ...parts })),
     pages,
     labels: await attachLabels({ ...agent, label: titles.label, vault: vault.state, intents }),
     previews: createPreviews({ fetch: transport }),

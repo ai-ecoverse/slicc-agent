@@ -41,7 +41,7 @@ export type GuestPrincipal = {
 export type LinkCalls = { running: number; readonly max: number };
 
 export type AgentPrincipal =
-  | { kind: 'owner' | 'control' | 'view'; link: number; device?: string }
+  | { kind: 'owner' | 'control' | 'view'; link: number; device?: string; guestFiles?: true }
   | { kind: 'guest'; link: number; guest: GuestPrincipal; calls: LinkCalls }
   | { kind: 'host' };
 
@@ -60,7 +60,7 @@ export interface Tick {
   readonly gives: readonly string[];
 }
 
-export type Seats = Readonly<Partial<Record<Seat, readonly string[]>>>;
+export type Seats = Readonly<Partial<Record<Seat | 'guestFiles', readonly string[]>>>;
 
 export interface Declaration {
   readonly state?: readonly string[];
@@ -224,6 +224,9 @@ export const CLOSED_TO_GUESTS = 'a guest seat has only its transcript and propos
 const seatFor = (principal: AgentPrincipal): Seat =>
   principal.kind === 'host' ? 'control' : principal.kind;
 
+const extraFor = (seats: Seats, principal: AgentPrincipal): readonly string[] =>
+  principal.kind === 'control' && principal.guestFiles ? (seats.guestFiles ?? []) : [];
+
 export type SeatAdmission = Admission<{ seat: Seat; granted: readonly string[] }>;
 
 export function admitSeat(
@@ -234,7 +237,9 @@ export function admitSeat(
     const seat = seatFor(principal);
     const granted = seats[seat];
     return constant(
-      (granted ? allow({ seat, granted: [...granted] }) : deny(CLOSED_TO_GUESTS)) as never
+      (granted
+        ? allow({ seat, granted: [...granted, ...extraFor(seats, principal)] })
+        : deny(CLOSED_TO_GUESTS)) as never
     );
   };
 }

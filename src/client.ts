@@ -16,6 +16,7 @@ import type { Runnable } from './approvals/runnable.ts';
 import type { ChangesView } from './changes/git.ts';
 import type { FrozenCone } from './freezer/index.ts';
 import type { ImportProgress } from './freezer/v6.ts';
+import type { GuestFoldersState } from './guests/folder-types.ts';
 import type { GuestSeat } from './guests/seats.ts';
 import type { MemoryEntry, MemoryScope } from './memory/format.ts';
 import { controlAnswer, pageAnswer, remoteAnswer, settingsAnswer } from './readonly.ts';
@@ -24,6 +25,8 @@ import type { AgentPages } from './remote/pages.ts';
 import type { VaultState } from './secrets/vault.ts';
 import {
   AgentControl,
+  type AgentGuestFolders,
+  AgentGuestFoldersService,
   AgentInventoryService,
   AgentPagesService,
   AgentRemoteService,
@@ -33,6 +36,7 @@ import {
   CONTROL_METHODS,
   type Command,
   type Delivered,
+  GUEST_FOLDER_METHODS,
   type GuestProposal,
   type GuestShown,
   helloOf,
@@ -100,6 +104,7 @@ export interface AgentConnection {
   readonly previews?: boolean;
   readonly pages?: AgentPages;
   readonly inventory?: State<InventoryState>;
+  readonly guestFolders?: AgentGuestFolders;
   readonly closed: Promise<Error | undefined>;
   readonly readOnly?: boolean;
   prompt(text: string, whenBusy?: SendMode): Promise<string>;
@@ -276,6 +281,11 @@ export async function handshake(
   }
 }
 
+const foldersOf = (client: Client, handle: Remote): AgentGuestFolders => ({
+  ...bound<Omit<AgentGuestFolders, 'guestFolders'>>(handle, GUEST_FOLDER_METHODS, controlAnswer),
+  guestFolders: client.follow<GuestFoldersState>(handle.guestFolders),
+});
+
 export async function connectAgent(
   endpoint: PortEndpoint,
   options: { context?: Context } = {}
@@ -288,6 +298,7 @@ export async function connectAgent(
     AgentRemoteService,
     AgentPagesService,
     AgentInventoryService,
+    AgentGuestFoldersService,
   ]);
   const [
     controlHandle,
@@ -296,7 +307,8 @@ export async function connectAgent(
     remoteHandle,
     pagesHandle,
     inventoryHandle,
-  ] = handles as [Remote, Remote, Remote, Remote, Remote, Remote];
+    foldersHandle,
+  ] = handles as [Remote, Remote, Remote, Remote, Remote, Remote, Remote];
   const essential = [controlHandle, transcriptHandle].find((handle) => handle.refused);
   if (essential) {
     await client.close();
@@ -345,6 +357,9 @@ export async function connectAgent(
     pages,
     ...(inventoryHandle.granted.has('listing')
       ? { inventory: client.follow<InventoryState>(inventoryHandle.inventory) }
+      : {}),
+    ...(foldersHandle.granted.has('folders')
+      ? { guestFolders: foldersOf(client, foldersHandle) }
       : {}),
     closed,
     webhook(name, delivery) {

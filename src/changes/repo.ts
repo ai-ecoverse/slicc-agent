@@ -32,7 +32,7 @@ export interface Repos {
 
 const ROOT = '/';
 const NONE: ReadonlySet<string> = new Set();
-const PATH = '/usr/local/bin:/usr/bin:/bin';
+export const PATH = '/usr/local/bin:/usr/bin:/bin';
 const OWN_BIN = '.local/share/pnpm/bin';
 const ALWAYS: Settings = [
   ['core.fsmonitor', 'false'],
