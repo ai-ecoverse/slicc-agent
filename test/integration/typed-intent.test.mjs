@@ -532,7 +532,10 @@ test('an owner turn counts only through its record, and a turn from before recor
       stage('old records are dropped');
       await local.prompt(texts.recent);
       decided['Use the recent line.'] = await message('Use the recent line.');
-      for (let n = 0; n < texts.records; n++) await toOther(`queued ${n}`);
+      for (let n = 0; n < texts.records; n++) {
+        stage(`queued turn ${n}`);
+        await toOther(`queued ${n}`);
+      }
       decided['Use the recent line again.'] = await message('Use the recent line again.');
       const pruned = await heard();
       await local.control.stopAgent(other, BACKGROUND_CONTEXT);
