@@ -802,20 +802,31 @@ export type AgentGuestFolders = Omit<GuestFolders, 'state' | 'close'> & {
   readonly guestFolders: State<GuestFoldersState>;
 };
 
+type FirstGuestFolders = 'guestFolders' | 'open' | 'place' | 'look' | 'accept' | 'discard';
+
+export type OfferedGuestFolders = Pick<AgentGuestFolders, FirstGuestFolders> &
+  Partial<AgentGuestFolders>;
+
 export const GUEST_FOLDER_METHODS = keys<Omit<AgentGuestFolders, 'guestFolders'>>({
   open: true,
   place: true,
   look: true,
   accept: true,
   discard: true,
+  offered: true,
+  preview: true,
 });
 
-export const AgentGuestFoldersService: Contract = contract('slicc.agent.guest-folders', {
-  state: ['guestFolders'],
-  methods: GUEST_FOLDER_METHODS,
-  ticks: { folders: { gives: ['guestFolders', ...GUEST_FOLDER_METHODS] } },
-  seats: { owner: ['folders'], control: [], view: [], guestFiles: ['folders'] },
-});
+export const AgentGuestFoldersService: Contract = contract(
+  'slicc.agent.guest-folders',
+  {
+    state: ['guestFolders'],
+    methods: GUEST_FOLDER_METHODS,
+    ticks: { folders: { gives: ['guestFolders', ...GUEST_FOLDER_METHODS] } },
+    seats: { owner: ['folders'], control: [], view: [], guestFiles: ['folders'] },
+  },
+  { added: { 2: ['offered', 'preview'] } }
+);
 
 export const CONTRACTS: readonly Contract[] = [
   AgentControl,

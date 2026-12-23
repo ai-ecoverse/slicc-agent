@@ -16,7 +16,13 @@ import { type Login, SettingsAdapter } from './settings-port.ts';
 import { SprinkleAdapter } from './sprinkle-port.ts';
 import { TrayAdapter } from './tray-port.ts';
 
-export type { GuestChange, GuestFolder, Looked, Outcome } from '../guests/folder-types.ts';
+export type {
+  FolderPreview,
+  GuestChange,
+  GuestFolder,
+  Looked,
+  Outcome,
+} from '../guests/folder-types.ts';
 export { AgentAdapter, CONE } from './agent-port.ts';
 export {
   ApprovalsAdapter,

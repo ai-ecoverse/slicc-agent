@@ -25,7 +25,6 @@ import type { AgentPages } from './remote/pages.ts';
 import type { VaultState } from './secrets/vault.ts';
 import {
   AgentControl,
-  type AgentGuestFolders,
   AgentGuestFoldersService,
   AgentInventoryService,
   AgentPagesService,
@@ -42,6 +41,7 @@ import {
   helloOf,
   type InventoryState,
   type MonitorFeed,
+  type OfferedGuestFolders,
   OWNER_SETTINGS_METHODS,
   PAGE_METHODS,
   type PrivateRevision,
@@ -104,7 +104,7 @@ export interface AgentConnection {
   readonly previews?: boolean;
   readonly pages?: AgentPages;
   readonly inventory?: State<InventoryState>;
-  readonly guestFolders?: AgentGuestFolders;
+  readonly guestFolders?: OfferedGuestFolders;
   readonly closed: Promise<Error | undefined>;
   readonly readOnly?: boolean;
   prompt(text: string, whenBusy?: SendMode): Promise<string>;
@@ -281,8 +281,12 @@ export async function handshake(
   }
 }
 
-const foldersOf = (client: Client, handle: Remote): AgentGuestFolders => ({
-  ...bound<Omit<AgentGuestFolders, 'guestFolders'>>(handle, GUEST_FOLDER_METHODS, controlAnswer),
+const foldersOf = (client: Client, handle: Remote): OfferedGuestFolders => ({
+  ...bound<Omit<OfferedGuestFolders, 'guestFolders'>>(
+    handle,
+    GUEST_FOLDER_METHODS.filter((name) => offers(handle, name)),
+    controlAnswer
+  ),
   guestFolders: client.follow<GuestFoldersState>(handle.guestFolders),
 });
 

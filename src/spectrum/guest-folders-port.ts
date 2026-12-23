@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { AgentConnection } from '../client.ts';
-import type { GuestFolder, Looked, Outcome } from '../guests/folder-types.ts';
-import type { AgentGuestFolders } from '../services.ts';
+import type { FolderPreview, GuestFolder, Looked, Outcome } from '../guests/folder-types.ts';
+import type { OfferedGuestFolders } from '../services.ts';
 import { Emitter } from './emitter.ts';
 
 export interface GuestFoldersEvents {
@@ -9,12 +9,17 @@ export interface GuestFoldersEvents {
 }
 
 export class GuestFoldersAdapter extends Emitter<GuestFoldersEvents> {
-  readonly #folders: AgentGuestFolders;
+  readonly #folders: OfferedGuestFolders;
+  readonly offered?: (agentId: string) => Promise<readonly string[]>;
+  readonly preview?: (agentId: string, path: string) => Promise<FolderPreview>;
   #opened = false;
 
-  constructor(folders: AgentGuestFolders) {
+  constructor(folders: OfferedGuestFolders) {
     super();
     this.#folders = folders;
+    const { offered, preview } = folders;
+    if (offered) this.offered = (agentId) => offered(agentId, BACKGROUND_CONTEXT);
+    if (preview) this.preview = (agentId, path) => preview(agentId, path, BACKGROUND_CONTEXT);
     folders.guestFolders.subscribe(({ folders: next }) => this.emit('folders', next));
   }
 

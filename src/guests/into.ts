@@ -30,7 +30,7 @@ const LOOSE = 'Others can change this folder or one above it. Pick another one.'
 const MOVED = 'The folder you picked leads somewhere else now. Pick it again.';
 const RIGHTS = "Its rights couldn't be set.";
 
-export type Target = { client: KernelClient; into: string; mounted: boolean };
+export type Target = { client: KernelClient; into: string; mounted: boolean; home: string };
 
 type Seat = Pick<SeatRecord, 'agentId'>;
 
@@ -57,7 +57,8 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     return cones().has(agentId) ? agentId : agents.state().active;
   };
   const target = async (path: string, seat: Seat, around: Around): Promise<Target> => {
-    const client = await clientOf(coneOf(path, seat));
+    const cone = coneOf(path, seat);
+    const client = await clientOf(cone);
     const homes = new Set([...cones()].map((cone) => `/home/${cone}`));
     const into = await realTo(client.fs, path);
     if (into === null) throw new Refusal(NOWHERE);
@@ -66,7 +67,7 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     const there = await client.fs.lstat(into).catch((error: unknown) => absent(error, null));
     if (there && !there.isDirectory) throw new Refusal(NOT_FOLDER);
     if (await openToOthers(client.fs, into, around)) throw new Refusal(LOOSE);
-    return { client, into, mounted: isLinked(into, around.mounts) };
+    return { client, into, mounted: isLinked(into, around.mounts), home: `/home/${cone}` };
   };
   const picked = async (into: string, seat: Seat, around: Around): Promise<Target> => {
     const found = await target(into, seat, around);
@@ -93,6 +94,10 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
   };
   return {
     picked,
+    async homeOf(seat: Seat): Promise<Pick<Target, 'client' | 'home'>> {
+      const cone = coneOf('', seat);
+      return { client: await clientOf(cone), home: `/home/${cone}` };
+    },
     async place(path: string, seat: Seat, around: Around): Promise<Target> {
       const full = path.trim().replace(/^~(?=\/|$)/, `/home/${coneOf('', seat)}`);
       if (!full.startsWith('/')) throw new Refusal(NOWHERE);

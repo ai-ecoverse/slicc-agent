@@ -3,7 +3,9 @@ import { defineDoc } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
 import type { State } from '../state.ts';
 import type { Blocked } from './compare.ts';
+import type { Why } from './listing.ts';
 import type { Look } from './names.ts';
+import type { Suspect } from './suspects.ts';
 
 export type GuestChange = {
   path: string;
@@ -39,6 +41,18 @@ export type Looked = {
 
 export type Outcome = { failed: { path: string; why: string }[] };
 
+export type FolderPreview = {
+  path: string;
+  files: number;
+  bytes: number;
+  ignored: number;
+  left: { path: string; why: Why; found?: Suspect; handle?: string }[];
+  more?: number;
+  handle?: string;
+  refused?: string;
+  locked?: true;
+};
+
 export type GuestFoldersState = { folders: GuestFolder[] };
 
 export type GuestFolderRecord = { into: string | null; settled: string[] };
@@ -69,6 +83,8 @@ export interface GuestFolders {
     items: readonly { path: string; version: string }[],
     context: Context
   ): Promise<Outcome>;
+  offered(agentId: string, context: Context): Promise<string[]>;
+  preview(agentId: string, path: string, context: Context): Promise<FolderPreview>;
   close(): void;
 }
 

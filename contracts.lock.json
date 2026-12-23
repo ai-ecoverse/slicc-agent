@@ -379,6 +379,23 @@
       "ticks": {
         "folders": ["accept", "discard", "guestFolders", "look", "open", "place"]
       }
+    },
+    "2": {
+      "fingerprint": "51eaaaa3323cd77a",
+      "methods": ["accept", "discard", "look", "offered", "open", "place", "preview"],
+      "state": ["guestFolders"],
+      "ticks": {
+        "folders": [
+          "accept",
+          "discard",
+          "guestFolders",
+          "look",
+          "offered",
+          "open",
+          "place",
+          "preview"
+        ]
+      }
     }
   },
   "slicc.agent.inventory": {

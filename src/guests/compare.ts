@@ -33,7 +33,7 @@ export type Found = {
   blocked?: Blocked | undefined;
 };
 
-const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code;
+export const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code;
 
 export const absent = <T>(error: unknown, instead: T): T => {
   if (codeOf(error) === 'ENOENT') return instead;

@@ -23,6 +23,7 @@ export interface KernelFs {
   rm(path: string, options?: { force?: boolean }): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   realpath(path: string): Promise<string>;
+  readlink?(path: string): Promise<string>;
   exists(path: string): Promise<boolean>;
   watch?(
     paths: readonly string[],
