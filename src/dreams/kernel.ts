@@ -27,8 +27,11 @@ export interface DreamKernel {
   coneEnv(cone: string): Promise<Shell | undefined>;
   user(
     bundle: Bundle,
-    leaves: readonly string[]
+    leaves: readonly string[],
+    cone: string
   ): Promise<Pick<ExecutionEnv, 'createDir' | 'writeFile'>>;
+  open(bundle: Bundle, cone: string): Promise<void>;
+  cut(bundle: Bundle): boolean;
   route(bundle: Bundle): Promise<EnvRoute>;
   readerRoute(bundle: Bundle, cone: string): Promise<EnvRoute>;
   drop(bundle: Bundle, cone: string): Promise<void>;
@@ -197,6 +200,15 @@ export class CommandFailed extends Error {
   }
 }
 
+export const UNAVAILABLE =
+  "SLICC can't cut a dream's programs off from the network now: reload SLICC, and if that doesn't help, this browser can't do it";
+
+export class Unavailable extends Error {
+  constructor() {
+    super(UNAVAILABLE);
+  }
+}
+
 export type People = { envOfAgent(agentId: string): Promise<Shell | undefined> };
 
 export function dreamKernel(options: {
@@ -207,32 +219,60 @@ export function dreamKernel(options: {
 }): DreamKernel {
   const { pool, people } = options;
   const readerOf = (bundle: Bundle) => `${bundle.agentId}:reads`;
-  const client = async (bundle: Bundle): Promise<KernelClient> => {
+  const cut = new Set<string>();
+  const users = (): UserClients => {
     if (!pool) throw new Error('this SLICC has no kernel users');
-    return pool.client(bundle.agentId, bundle.user);
+    return pool;
+  };
+  const asked = <T>(answer: Promise<T>): Promise<T> =>
+    answer.catch((error: { code?: unknown }) => {
+      throw error.code === 'ENOSYS' ? new Unavailable() : error;
+    });
+  const working = <T>({ key }: Bundle, answer: Promise<T>): Promise<T> =>
+    answer.catch((error: Error) => {
+      if (error instanceof Unavailable) cut.add(key);
+      throw error;
+    });
+  const add = async (bundle: Bundle) => {
+    const { user: name } = bundle;
+    const spec = { name, homeMode: DREAM_HOME_MODE, umask: DREAM_UMASK };
+    await asked(users().users.add(spec));
+  };
+  const client = async (bundle: Bundle): Promise<KernelClient> =>
+    asked(users().client(bundle.agentId, bundle.user));
+  const reader = async (bundle: Bundle, cone: string): Promise<KernelClient> =>
+    asked(users().client(readerOf(bundle), cone));
+  const both = async (bundle: Bundle, cone: string): Promise<KernelClient> => {
+    const own = await client(bundle);
+    await reader(bundle, cone).catch((error: Error) => {
+      if (error instanceof Unavailable) throw error;
+    });
+    return own;
   };
   return {
     mode: options.mode,
     root: options.root,
     users: pool !== undefined,
     coneEnv: async (cone) => (people ? people.envOfAgent(`cone:${cone}`) : options.root),
-    async user(bundle, leaves) {
-      if (!pool) throw new Error('this SLICC has no kernel users');
-      await pool.users.add({
-        name: bundle.user,
-        homeMode: DREAM_HOME_MODE,
-        umask: DREAM_UMASK,
-      });
-      for (const group of leaves) await pool.groups.removeMember(group, bundle.user);
-      await pool.drop(bundle.agentId);
-      return new SliccKernelEnv(await client(bundle), { cwd: bundle.home });
+    async user(bundle, leaves, cone) {
+      cut.delete(bundle.key);
+      await add(bundle);
+      for (const group of leaves) await users().groups.removeMember(group, bundle.user);
+      await users().drop(bundle.agentId);
+      return new SliccKernelEnv(await both(bundle, cone), { cwd: bundle.home });
     },
+    async open(bundle, cone) {
+      await add(bundle);
+      await both(bundle, cone);
+    },
+    cut: ({ key }) => cut.has(key),
     async route(bundle) {
-      return { client: await client(bundle), home: bundle.home, tmp: `${bundle.home}/${TEMP}` };
+      const tmp = `${bundle.home}/${TEMP}`;
+      const own = await working(bundle, client(bundle));
+      return { client: own, home: bundle.home, tmp };
     },
     async readerRoute(bundle, cone) {
-      if (!pool) throw new Error('this SLICC has no kernel users');
-      return { client: await pool.client(readerOf(bundle), cone), home: `/home/${cone}` };
+      return { client: await working(bundle, reader(bundle, cone)), home: `/home/${cone}` };
     },
     async drop(bundle, cone) {
       await pool?.drop(bundle.agentId);

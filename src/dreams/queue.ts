@@ -3,9 +3,10 @@ import { AgentDoc, type ConversationId, type ModelRef, type Tx } from '@earendil
 import type { ConeRecord } from '../agents.ts';
 import { distinctTaints, type InheritedTaint } from '../guests/guard.ts';
 import type { Host } from '../memory/prompt.ts';
-import { bundleOf, wikiFiles, wikiRoot } from './kernel.ts';
+import { bundleOf, type DreamKernel, wikiFiles, wikiRoot } from './kernel.ts';
 import type { Job } from './prompts.ts';
 import { bundleRoot, type DreamSettings } from './settings.ts';
+import { unavailable } from './stage.ts';
 import {
   type DreamAttach,
   DreamsDoc,
@@ -53,6 +54,7 @@ async function placed(doc: DreamsState, wanted: readonly Wanted[]): Promise<Job[
     const job: Job = { ...want, id: known?.id ?? `${want.kind}:${want.cone}${key}:${doc.seq++}` };
     if (known) doc.queue[at] = job;
     else doc.queue.push(job);
+    delete doc.last[targetOf(job)]?.again;
     jobs.push(job);
   }
   return jobs;
@@ -99,14 +101,30 @@ function wantedOf(plan: Plan, tail: number): Wanted[] {
   ];
 }
 
+async function cutOf(plan: Plan, kernel: DreamKernel, context: Context): Promise<string | null> {
+  const { cone, record, roots, from: chosen } = plan;
+  for (const root of roots) {
+    const cut = await unavailable(kernel, { cone, name: record.name, root, chosen }, context);
+    if (cut) return cut;
+  }
+  return null;
+}
+
+const againOf = (doc: DreamsState, wanted: readonly Wanted[]): Wanted[] =>
+  wanted.flatMap((want) => {
+    const by = doc.last[targetOf(want)]?.again;
+    return by ? [{ ...want, by }] : [];
+  });
+
 export function enqueuer(deps: QueueDeps) {
-  return async (cone: string, by: Job['by'], context: Context): Promise<Queued> => {
+  return async (cone: string, by: Job['by'] | 'again', context: Context): Promise<Queued> => {
     const host = await deps.ready;
     const record = host.agents.state().cones[cone];
     if (!record) return { cone, jobs: [], off: null };
     const chosen = await deps.settings(context);
     const { roots, chosen: from, marks } = await bundlesOf(deps, cone, chosen.bundles, context);
-    const off = roots.length ? offReason((await deps.attached()).kernel) : null;
+    const { kernel } = await deps.attached();
+    const off = roots.length ? offReason(kernel) : null;
     const conversation = record.conversation as ConversationId;
     const stored = await host.harness.snapshot(AgentDoc, conversation, context);
     const model = chosen.model ?? stored?.model;
@@ -114,7 +132,7 @@ export function enqueuer(deps: QueueDeps) {
     const plan: Plan = {
       cone,
       record,
-      by,
+      by: by === 'hand' ? by : 'idle',
       chosen,
       roots,
       from,
@@ -123,11 +141,13 @@ export function enqueuer(deps: QueueDeps) {
       ...(model ? { model } : {}),
       ...(thinking ? { thinking } : {}),
     };
+    const cut = by === 'hand' && kernel && !off ? await cutOf(plan, kernel, context) : null;
     let tell = false;
     const jobs = await host.harness.commit(async (tx) => {
       const doc = await tx.doc(DreamsDoc);
       const tail = Number((await tx.latestEntryId(conversation)) ?? 0);
-      const queued = await placed(doc, wantedOf(plan, tail));
+      const wanted = wantedOf(plan, tail);
+      const queued = await placed(doc, by === 'again' ? againOf(doc, wanted) : wanted);
       tell = off !== null && doc.told[cone] !== off;
       if (off) doc.told[cone] = off;
       await deps.next(tx, doc);
@@ -139,6 +159,6 @@ export function enqueuer(deps: QueueDeps) {
       const lick = marked(offLick(cone, record.name, roots, off), all);
       await attached.licks?.deliver(lick, context).catch(() => undefined);
     }
-    return { cone, name: record.name, jobs, off };
+    return { cone, name: record.name, jobs, off, cut };
   };
 }

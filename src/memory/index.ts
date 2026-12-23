@@ -85,6 +85,7 @@ export function setupMemory(registry: Registry): MemorySetup {
       const host = await ready;
       const stop = watchCones(host, [idle, compaction, dreaming.idle], context);
       void retryOwed(host, schedule, context).catch(() => undefined);
+      void dreaming.retry(context).catch(() => undefined);
       return {
         ...runtime,
         async command(argv, caller, using) {

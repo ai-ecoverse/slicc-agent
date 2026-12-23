@@ -36,6 +36,7 @@ import {
   listed,
   offReason,
   queuedText,
+  waits,
 } from './state.ts';
 
 export const DREAM = 'slicc.dream';
@@ -128,6 +129,11 @@ export function setupDreams(
   const { runner, next } = dreamRunner({ ready, attached: () => bound, dreaming });
   const enqueue = enqueuer({ ready, attached: () => bound, settings, next });
 
+  const again = async (cones: readonly string[], context: Context) => {
+    const doc = await (await ready).harness.snapshot(DreamsDoc, context);
+    for (const cone of cones) if (waits(doc, cone)) await enqueue(cone, 'again', context);
+  };
+
   const idle: IdleWatcher = idleWatch({
     name: DREAM_IDLE,
     async idleMs({ conversationId }, context) {
@@ -139,8 +145,9 @@ export function setupDreams(
     async onIdle({ conversationId, first }, context) {
       const host = await ready;
       const minutes = (await settings(context)).idleMinutes;
-      const cone = first ? idleCone(host.agents.state(), conversationId, minutes) : undefined;
-      if (cone) await enqueue(cone, 'idle', context);
+      const cone = idleCone(host.agents.state(), conversationId, minutes);
+      if (cone && first) await enqueue(cone, 'idle', context);
+      else if (cone) await again([cone], context);
     },
   });
 
@@ -218,6 +225,9 @@ export function setupDreams(
     command,
     dreamOf,
     route,
+    async retry(context: Context) {
+      await again(ranked((await ready).agents.state()), context);
+    },
     attach(value: DreamAttach) {
       attached = value;
       attach(value);

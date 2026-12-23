@@ -9,6 +9,7 @@ import {
   type Copy,
   copyOf,
   dropCopy,
+  type From,
   keptNote,
   type Mount,
   makeCopy,
@@ -30,6 +31,7 @@ import {
   type Shell,
   SOURCES,
   TEMP,
+  Unavailable,
 } from './kernel.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
@@ -82,12 +84,18 @@ async function grant(
   return grouped.code === 0 ? run(shell, scripts.cone, context) : grouped;
 }
 
-export async function stageBundle(
+type Site = {
+  bundle: Bundle;
+  shell: Shell;
+  reached: { root: string; owner: string; groups: string[] };
+  from: From | undefined;
+};
+
+async function siteOf(
   kernel: DreamKernel,
-  staging: Staging,
+  job: Pick<Job, 'cone' | 'name' | 'root' | 'chosen'>,
   context: Context
-): Promise<Staged> {
-  const { job } = staging;
+): Promise<Site | { problem: string }> {
   const bundle = await bundleOf(job.root as string);
   const owned = job.chosen === 'owner';
   const shell = owned ? kernel.root : await kernel.coneEnv(job.cone);
@@ -107,23 +115,54 @@ export async function stageBundle(
     return {
       problem: `${reached.root} is a mounted folder outside SLICC: only the owner can have dreams write there, by listing it in dream.bundles`,
     };
-  const env = await kernel.user(bundle, reached.groups);
-  let copy: Copy | undefined;
-  if (outside || reached.groups.length) {
-    const from = { live: reached.root, source: outside?.source ?? '', owner: reached.owner };
-    copy = await makeCopy(kernel.root, bundle, from, context).catch(async (error: Error) => {
-      await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
-      throw error;
-    });
-  } else {
-    const granted = await grant(kernel, shell, { bundle, root: reached.root, job }, context);
-    if (granted.code !== 0)
-      throw new CommandFailed(`the dream's user couldn't be given ${reached.root}`, granted.err);
-  }
+  const { root: live, owner, groups } = reached;
+  const from =
+    outside || groups.length ? { live, source: outside?.source ?? '', owner } : undefined;
+  return { bundle, shell, reached, from };
+}
+
+export async function unavailable(
+  kernel: DreamKernel,
+  job: Pick<Job, 'cone' | 'name' | 'root' | 'chosen'>,
+  context: Context
+): Promise<string | null> {
   try {
+    const site = await siteOf(kernel, job, context);
+    if (!('problem' in site)) await kernel.open(site.bundle, job.cone);
+    return null;
+  } catch (error) {
+    return error instanceof Unavailable ? error.message : null;
+  }
+}
+
+async function undone(kernel: DreamKernel, job: Job, { bundle, reached, from }: Site) {
+  const copy = from && copyOf(bundle, from);
+  const real = copy?.dir ?? reached.root;
+  const input = { ...job, bundle, real, ...(copy ? { copy } : {}) };
+  await restoreBundle(kernel, input, reached.owner);
+  if (copy) await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
+}
+
+export async function stageBundle(
+  kernel: DreamKernel,
+  staging: Staging,
+  context: Context
+): Promise<Staged> {
+  const { job } = staging;
+  const site = await siteOf(kernel, job, context);
+  if ('problem' in site) return site;
+  const { bundle, shell, reached, from } = site;
+  try {
+    const env = await kernel.user(bundle, reached.groups, job.cone);
+    const copy = from && (await makeCopy(kernel.root, bundle, from, context));
+    if (!copy) {
+      const granted = await grant(kernel, shell, { bundle, root: reached.root, job }, context);
+      if (granted.code !== 0)
+        throw new CommandFailed(`the dream's user couldn't be given ${reached.root}`, granted.err);
+    }
     return await stageSources(staging, { bundle, env, reached, copy }, context);
   } catch (error) {
-    if (copy) await dropCopy(kernel.root, copy, BACKGROUND_CONTEXT);
+    await undone(kernel, job, site);
     throw error;
   }
 }
