@@ -119,7 +119,10 @@ test('after a restart the model reads which programs of its command are still ru
     await answered('After.');
     const out = { programs: await programs(), result: results().at(-1) };
     await run(/`(kill [\d ]+)`/.exec(out.result)?.[1] ?? 'true');
-    await until(async () => (await programs()).length < 3, 'the programs to stop');
+    await until(
+      async () => (await programs()).every((line) => line.startsWith('sleep 601 ')),
+      'only sleep 601 to be left'
+    );
     out.left = await programs();
     await globalThis.r.stop();
     return out;

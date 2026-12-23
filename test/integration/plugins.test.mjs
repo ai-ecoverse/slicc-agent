@@ -224,7 +224,12 @@ test('a spec plugin: its immediate skills load as plugin skills, and its streama
 
 test('the fal vendor plugin end to end: its skills are in <available_skills>, its fal server is off, and turning it on connects it so its tools reach the agent', async (t) => {
   const page = await boot(t, { [`${PLUGINS}/fal-ai`]: FAL_PLUGIN }, `relay=${FAL_HOST}`, ...ECHOES);
-  await page.within(60000, () => window.row('mcp:fal') && window.skills().length >= 2);
+  await page.within(
+    60000,
+    () =>
+      window.row('mcp:fal') &&
+      window.skills().filter(({ source }) => source === 'plugin').length === 2
+  );
   const before = await page.evaluate(async () => ({
     row: window.row('mcp:fal'),
     skills: window.skills().filter(({ source }) => source === 'plugin'),
@@ -471,9 +476,13 @@ test('an invalid plugin.json rejects only that plugin with a problem lick: its s
     ...Array.from({ length: 4 }, () => 'answer=Still here.')
   );
   await page.within(60000, () =>
-    window
-      .licks()
-      .some(({ title }) => title === 'Agent Plugin problem: ~/.agents/plugins/broken/plugin.json')
+    ['broken', 'fine'].every((name) =>
+      window
+        .licks()
+        .some(
+          ({ title }) => title === `Agent Plugin problem: ~/.agents/plugins/${name}/plugin.json`
+        )
+    )
   );
   await page.within(60000, () => window.skills().some(({ name }) => name === 'skill:ok'));
   const seen = await page.evaluate(async () => {

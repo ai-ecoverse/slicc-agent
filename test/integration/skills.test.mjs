@@ -189,12 +189,12 @@ test('boot salvages a skill with a stray line and preserves another full descrip
         () => connection.commands.value.some((command) => command.name === 'skill:linkedin'),
         'the unaffected skill'
       );
-      const result = {
-        commands: connection.commands.value,
-        warnings: agent
+      const warnings = () =>
+        agent
           .messages()
-          .filter((message) => message.role === 'lick' && message.severity === 'warn'),
-      };
+          .filter((message) => message.role === 'lick' && message.severity === 'warn');
+      await when([every(100)], () => warnings().length > 0, 'the warning about the stray line');
+      const result = { commands: connection.commands.value, warnings: warnings() };
       await owner.release();
       return result;
     },
