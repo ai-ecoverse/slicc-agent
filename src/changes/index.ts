@@ -347,8 +347,11 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
     }).catch(async (error: unknown) => {
       throw await displayError(error);
     });
-  const start = async (context: Context) => {
-    await refresh(context);
+  const watch = async (context: Context) => {
+    stop = options.agents.onChange(() => {
+      moved = true;
+      later(context);
+    });
     const watched = await env.watch(
       WATCHED.map((path) => ({ path, recursive: true, exclude: { names: ['node_modules'] } })),
       (change) => {
@@ -360,10 +363,12 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
       context
     );
     watcher = watched.ok ? watched.value : undefined;
-    stop = options.agents.onChange(() => {
-      moved = true;
-      later(context);
-    });
+  };
+  let watching: Promise<void> | undefined;
+  const start = async (context: Context) => {
+    watching ??= watch(context);
+    await watching;
+    await refresh(context);
   };
   return {
     view: panel.view,

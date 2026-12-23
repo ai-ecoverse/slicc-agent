@@ -250,30 +250,79 @@ test('changes with kernel users: repos in a folder shared by a linked computer a
   await page.evaluate(() => globalThis.r.owner.release());
 });
 
-test('changes with kernel users: a repo that appears, or comes back with its linked computer, while another one is read is listed', async (t) => {
-  const page = await chrome.page(t);
-  const git = fakeGit.replace(
-    '  status) ',
-    '  status) if [ "$root" = /mnt/slow/repo ] && [ -e /tmp/hold ]; then touch /tmp/held; while [ -e /tmp/hold ]; do sleep 0.1; done; fi; '
-  );
-  assert.notEqual(git, fakeGit);
-  await boot(page, {
-    packages: {},
-    prepare: [
-      `mkdir -p ~/.local/share/pnpm/bin; cat > ~/.local/share/pnpm/bin/git << 'END'\n${git}\nEND\nchmod 755 ~/.local/share/pnpm/bin/git`,
-    ],
-  });
-  const seen = await staged(page, 'repos that move during a scan', async () => {
-    const { sh, listed, until, revert, mount, linked, owner } = globalThis.r;
-    const pause = () => new Promise((resolve) => setTimeout(resolve, 2000));
-    const exists = async (path) => (await sh('root', `ls -d ${path} 2>&1`)) === path;
-    const make = (repo) =>
+const HELD_GIT = {
+  packages: {},
+  prepare: [
+    `mkdir -p ~/.local/share/pnpm/bin; cat > ~/.local/share/pnpm/bin/git << 'END'\n${fakeGit.replace(
+      '  status) ',
+      `  status) if [ "$root" = /mnt/slow/repo ] && [ -e /tmp/hold ]; then touch /tmp/held; while [ -e /tmp/hold ]; do sleep 0.1; done; fi; `
+    )}\nEND\nchmod 755 ~/.local/share/pnpm/bin/git`,
+  ],
+};
+
+const making = () => {
+  const { sh, listed, until } = globalThis.r;
+  const exists = async (path) => (await sh('root', `ls -d ${path} 2>&1`)) === path;
+  const paths = () => listed().map(({ path }) => path);
+  Object.assign(globalThis.r, {
+    exists,
+    paths,
+    pause: () => new Promise((resolve) => setTimeout(resolve, 2000)),
+    make: (repo) =>
       sh(
         'cone',
         `mkdir -p ${repo}/.git/index-files; cd ${repo}; echo one > .git/index-files/a.txt; echo two > a.txt; echo ' M a.txt' > .git/status`
-      );
-    const paths = () => listed().map(({ path }) => path);
-    const lists = (count) => until(() => paths().length === count, `${count} changes`);
+      ),
+    lists: (count) => until(() => paths().length === count, `${count} changes`),
+  });
+};
+
+const firstScan = async (t, appears) => {
+  const page = await chrome.page(t);
+  await boot(page, HELD_GIT);
+  await page.evaluate(making);
+  return staged(
+    page,
+    'the first scan',
+    async (appears) => {
+      const { sh, listed, until, exists, paths, pause, make, lists, owner } = globalThis.r;
+      await sh('root', 'mkdir -p /mnt/slow /mnt/new; chown cone: /mnt/slow /mnt/new');
+      await make('/mnt/slow/repo');
+      await sh('cone', 'touch /tmp/hold');
+      listed();
+      await until(() => exists('/tmp/held'), 'the first scan to wait');
+      if (appears) await make('/mnt/new/repo');
+      await pause();
+      await sh('cone', 'rm /tmp/hold');
+      await lists(appears ? 2 : 1);
+      await pause();
+      const out = { paths: paths() };
+      out.reads = (await sh('cone', 'cat /tmp/fake-git.log'))
+        .split('\n')
+        .filter((line) => line.startsWith('/mnt/slow/repo status')).length;
+      await owner.release();
+      return out;
+    },
+    appears
+  );
+};
+
+test('changes with kernel users: a repo that appears while Changes reads for the first time is listed', async (t) => {
+  const seen = await firstScan(t, true);
+  assert.deepEqual(seen.paths, ['/mnt/new/repo/a.txt', '/mnt/slow/repo/a.txt']);
+});
+
+test('changes with kernel users: Changes that opens without anything new reads each repo once', async (t) => {
+  assert.deepEqual(await firstScan(t, false), { paths: ['/mnt/slow/repo/a.txt'], reads: 1 });
+});
+
+test('changes with kernel users: a repo that appears, or comes back with its linked computer, while another one is read is listed', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, HELD_GIT);
+  await page.evaluate(making);
+  const seen = await staged(page, 'repos that move during a scan', async () => {
+    const { sh, until, revert, mount, linked, owner, exists, paths, pause, make, lists } =
+      globalThis.r;
     const during = async (work) => {
       await sh('cone', 'rm -f /tmp/held; touch /tmp/hold; date > /mnt/slow/repo/a.txt');
       await until(() => exists('/tmp/held'), 'a scan to wait');
