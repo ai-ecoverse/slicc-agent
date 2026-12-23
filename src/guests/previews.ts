@@ -9,6 +9,7 @@ import { type Around, absent } from './compare.ts';
 import { type FolderPreview, Refusal, said } from './folder-types.ts';
 import type { OwnerSide, Target } from './into.ts';
 import { listed } from './listing.ts';
+import { isCredentials } from './suspects.ts';
 
 export type Previewed = {
   agentId: string;
@@ -36,6 +37,7 @@ const LOCKED =
   "Unlock the vault first. Without it, SLICC can't check these files for your secrets.";
 const WAITING = "The vault isn't ready yet, and SLICC needs it to check these files. Try again.";
 const NO_FOLDER = 'There is no such folder.';
+const CREDENTIALS = "This folder holds credentials, so it can't be copied for a guest.";
 const REPLACED = 'Another folder was picked since.';
 const TOO_SLOW = 'Checking this folder takes more than 5 minutes. Pick a smaller one.';
 
@@ -87,15 +89,16 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
   const kept = new Map<string, Previewed>();
   const going = new Map<string, (reason: Error) => void>();
   const open = unlocked(floor);
-  const placed = async (agentId: string, path: string, context: Context): Promise<Target> => {
-    const to = await owner.place(path, { agentId }, await around(context));
+  const placed = async (agentId: string, path: string, near: Around): Promise<Target> => {
+    const to = await owner.place(path, { agentId }, near);
+    if (isCredentials(to.into)) throw new Refusal(CREDENTIALS);
     const stat = await to.client.fs.lstat(to.into).catch((error: unknown) => absent(error, null));
     if (!stat?.isDirectory) throw new Refusal(NO_FOLDER);
     return to;
   };
   const look = async (agentId: string, path: string, context: Context): Promise<FolderPreview> => {
     open();
-    const { client, into, home } = await placed(agentId, path, context);
+    const { client, into, home } = await placed(agentId, path, await around(context));
     const listing = await listed(client, into, home, context);
     const seen = await checked(client.fs, into, listing, { open }, context);
     const bytes = sizeOf(seen.files);
@@ -142,14 +145,17 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
       within(OFFER_MS, context, async (using) => {
         open();
         const { client, home } = await owner.homeOf({ agentId });
+        const near = await around(using);
         const found: string[] = [];
         for (const dir of [home, '/mnt']) {
           const names = await client.fs.readdir(dir).catch(() => []);
-          for (const name of names.sort()) {
+          for (const name of names.filter((one) => !one.startsWith('.')).sort()) {
+            using.abortSignal?.throwIfAborted();
             if (found.length >= OFFERED) break;
             const path = `${dir}/${name}`;
-            const to = await placed(agentId, path, using).catch(() => null);
-            if (to?.into === path) found.push(path);
+            const stat = await client.fs.lstat(path).catch(() => null);
+            const to = stat?.isDirectory && (await placed(agentId, path, near).catch(() => null));
+            if (to && to.into === path) found.push(path);
           }
         }
         const shown = await scrubValues(found);

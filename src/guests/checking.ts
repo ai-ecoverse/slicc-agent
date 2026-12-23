@@ -7,6 +7,7 @@ import { scrubTexts } from '../secrets/scrub.ts';
 import { absent, each } from './compare.ts';
 import { Refusal } from './folder-types.ts';
 import type { Left, Listing } from './listing.ts';
+import { MAX_SIZE, type OwnersFiles, ownersFiles } from './owners.ts';
 import { keyIn, namedSecret, type Suspect } from './suspects.ts';
 
 export type Entry = { path: string; sha: string; size: number; executable: boolean };
@@ -23,7 +24,6 @@ export type Checked = {
   ignored: number;
 };
 
-export const MAX_SIZE = 10 * 1024 * 1024;
 export const MAX_TOTAL = 500 * 1024 * 1024;
 const AT_ONCE = 100;
 const BYTES_AT_ONCE = 8 * 1024 * 1024;
@@ -72,11 +72,21 @@ function suspectOf(path: string, bytes: Uint8Array): Suspect | null {
   return namedSecret(basename(path)) ? 'name' : null;
 }
 
-async function linkAt(fs: KernelFs, root: string, path: string): Promise<Link | null> {
-  const target = await fs.readlink?.(`${root}/${path}`);
+async function linkAt(files: OwnersFiles, root: string, path: string): Promise<Link | null> {
+  const target = await files.readlink(path);
   if (!target || target.startsWith('/')) return null;
   return within(resolve(dirname(`${root}/${path}`), target), root) ? { path, target } : null;
 }
+
+function whyOut(stat: KernelStat): Left['why'] | null {
+  if (stat.isSymbolicLink) return 'link';
+  if (stat.isDirectory) return 'repository';
+  if (!stat.isFile) return 'special';
+  return stat.size > MAX_SIZE ? 'large' : null;
+}
+
+const unasked = (path: string, { size }: KernelStat, peek: boolean): boolean =>
+  !namedSecret(basename(path)) && !(peek && size <= PEEKED_SIZE);
 
 export async function checked(
   fs: KernelFs,
@@ -92,49 +102,55 @@ export async function checked(
     left: [...listing.left],
     ignored: listing.skipped,
   };
+  const files = ownersFiles(fs, root);
   const candidates: Candidate[] = [];
+  const turned = new Set<string>();
   const leave = (path: string, why: Left['why'], ignored: boolean) => {
     if (ignored) found.ignored += 1;
     else found.left.push({ path, why });
   };
   const look = (ignored: boolean, peek: boolean) => async (path: string) => {
     signal?.throwIfAborted();
-    const at = `${root}/${path}`;
-    const stat = await fs
-      .lstat(at)
+    const looked = await files
+      .lstat(path)
       .catch((error: unknown) => absent(error, null))
       .catch(() => leave(path, 'unreadable', ignored));
-    if (!stat) return;
-    if (stat.isSymbolicLink && !ignored) {
-      const link = await linkAt(fs, root, path);
-      if (link) found.links.push(link);
-      else leave(path, 'link', ignored);
-    } else if (!stat.isFile) leave(path, stat.isDirectory ? 'repository' : 'special', ignored);
-    else if (stat.size > MAX_SIZE) leave(path, 'large', ignored);
-    else if (ignored && !namedSecret(basename(path)) && !(peek && stat.size <= PEEKED_SIZE))
-      leave(path, 'hidden', ignored);
+    if (!looked) return;
+    if ('turned' in looked) {
+      if (ignored) found.ignored += 1;
+      else turned.add(looked.turned);
+      return;
+    }
+    const { stat } = looked;
+    const link = stat.isSymbolicLink && !ignored ? await linkAt(files, root, path) : null;
+    if (link) {
+      found.links.push(link);
+      return;
+    }
+    const why = whyOut(stat) ?? (ignored && unasked(path, stat, peek) ? 'hidden' : null);
+    if (why) leave(path, why, ignored);
     else candidates.push({ path, size: stat.size, executable: isExecutable(stat), ignored });
   };
   await each(listing.files, look(false, true));
   await each(listing.ignored, look(true, listing.ignored.length <= PEEKED));
+  const shown = new Set([...found.left, ...found.links].map(({ path }) => path));
+  for (const path of turned) if (!shown.has(path)) leave(path, 'link', false);
   if (candidates.reduce((sum, { size }) => sum + size, 0) > MAX_TOTAL) throw new Refusal(TOO_LARGE);
   for (const chunk of chunked(candidates)) {
     signal?.throwIfAborted();
     open();
     const read: (Candidate & { bytes: Uint8Array })[] = [];
     await each(chunk, async (one) => {
-      const bytes = await fs
-        .readFile(`${root}/${one.path}`)
-        .catch(() => leave(one.path, 'unreadable', one.ignored));
+      const bytes = await files.read(one.path).catch(() => null);
       if (bytes) read.push({ ...one, bytes });
+      else leave(one.path, 'unreadable', one.ignored);
     });
     const held = await vaultFinds(read, signal);
     open();
     for (const [at, { path, bytes, executable, ignored }] of read.entries()) {
       const entry = { path, sha: await shaOf(bytes), size: bytes.length, executable };
       const suspect = held[at] ? 'vault' : suspectOf(path, bytes);
-      if (bytes.length > MAX_SIZE) leave(path, 'large', ignored);
-      else if (suspect) found.secrets.push({ ...entry, found: suspect });
+      if (suspect) found.secrets.push({ ...entry, found: suspect });
       else if (ignored) found.ignored += 1;
       else found.files.push(entry);
     }

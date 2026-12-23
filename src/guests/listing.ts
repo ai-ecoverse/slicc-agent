@@ -7,13 +7,19 @@ import { dirname } from '../kernel/paths.ts';
 import { each } from './compare.ts';
 import { Refusal } from './folder-types.ts';
 import { folded } from './names.ts';
-import { holdsCredentials, namedSecret } from './suspects.ts';
+import { credentialsIn, namedSecret } from './suspects.ts';
 
 export type Why = 'secret' | 'link' | 'large' | 'special' | 'hidden' | 'repository' | 'unreadable';
 
 export type Left = { path: string; why: Why };
 
-export type Listing = { files: string[]; ignored: string[]; skipped: number; left: Left[] };
+export type Listing = {
+  files: string[];
+  ignored: string[];
+  folders: string[];
+  skipped: number;
+  left: Left[];
+};
 
 export const MAX_COPIED = 20_000;
 
@@ -50,26 +56,29 @@ async function named(repo: Repo, args: readonly string[], context: Context): Pro
 
 const isFolder = (path: string): boolean => path.endsWith('/');
 
+const folderAt = (path: string): string => path.slice(0, -1);
+
 async function withGit(repo: Repo, context: Context): Promise<Listing> {
   const all = await named(repo, ['--cached', '--others'], context);
   const ignored = await named(repo, ['--others', '--ignored', '--directory'], context);
   return {
     files: all.filter((path) => !isFolder(path)),
     ignored: ignored.filter((path) => !isFolder(path)),
-    skipped: ignored.filter(isFolder).length,
-    left: all.filter(isFolder).map((path) => ({ path: path.slice(0, -1), why: 'repository' })),
+    folders: ignored.filter(isFolder).map(folderAt),
+    skipped: 0,
+    left: all.filter(isFolder).map((path) => ({ path: folderAt(path), why: 'repository' })),
   };
 }
 
 async function withoutGit(fs: KernelFs, root: string, signal?: AbortSignal): Promise<Listing> {
-  const found: Listing = { files: [], ignored: [], skipped: 0, left: [] };
+  const found: Listing = { files: [], ignored: [], folders: [], skipped: 0, left: [] };
   let level = [''];
   const entry = async (dir: string, name: string): Promise<string | undefined> => {
     const path = dir ? `${dir}/${name}` : name;
     const { isDirectory } = await fs.lstat(`${root}/${path}`);
     if (isInstalled(name)) found.skipped += 1;
     else if (name.startsWith('.') && (isDirectory || !namedSecret(name)))
-      found.left.push({ path, why: holdsCredentials(name) ? 'secret' : 'hidden' });
+      found.left.push({ path, why: credentialsIn(path) === undefined ? 'hidden' : 'secret' });
     else if (isDirectory) return path;
     else found.files.push(path);
     return undefined;
@@ -94,30 +103,39 @@ async function withoutGit(fs: KernelFs, root: string, signal?: AbortSignal): Pro
   return found;
 }
 
-function folderNamed(path: string, wanted: (name: string) => boolean): string | undefined {
-  const parts = path.split('/');
-  const at = parts.findIndex((part, i) => i < parts.length - 1 && wanted(part));
-  return at < 0 ? undefined : parts.slice(0, at + 1).join('/');
+const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
+
+function installedIn(folder: string): string | undefined {
+  const names = folder.split('/');
+  const at = names.findIndex(isInstalled);
+  return at < 0 ? undefined : names.slice(0, at + 1).join('/');
 }
 
-function sorted({ files, ignored, skipped, left }: Listing): Listing {
+function sorted({ files, ignored, folders, skipped, left }: Listing): Listing {
   const installed = new Set<string>();
   const credentials = new Set<string>();
+  const open = (folder: string): boolean => {
+    const secret = credentialsIn(folder);
+    if (secret !== undefined) credentials.add(secret);
+    return secret === undefined;
+  };
   const environments = files
     .filter((path) => path.endsWith(`/${ENVIRONMENT}`))
     .map((path) => path.slice(0, -ENVIRONMENT.length - 1));
   const plain = files.filter((path) => {
-    const secret = folderNamed(path, holdsCredentials);
-    if (secret !== undefined) credentials.add(secret);
+    if (!open(folderOf(path))) return false;
     const packages =
-      folderNamed(path, isInstalled) ?? environments.find((folder) => within(path, folder));
+      installedIn(folderOf(path)) ?? environments.find((folder) => within(path, folder));
     if (packages !== undefined) installed.add(packages);
-    return secret === undefined && packages === undefined;
+    return packages === undefined;
   });
+  const others = ignored.filter((path) => open(folderOf(path)));
+  const counted = folders.filter(open);
   return {
     files: plain,
-    ignored,
-    skipped: skipped + installed.size,
+    ignored: others,
+    folders: [],
+    skipped: skipped + installed.size + counted.length,
     left: [...left, ...[...credentials].map((path): Left => ({ path, why: 'secret' }))],
   };
 }

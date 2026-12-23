@@ -106,12 +106,13 @@ test("before a folder is copied for a guest, the owner sees how much it is and e
     packages: GIT,
     vault: VAULT,
     owner: [
-      'mkdir -p ~/site/docs ~/site/node_modules/x ~/site/.ssh ~/site/inner ~/away; cd ~/site',
-      'printf "node_modules\\n.env\\n*.log\\n" > .gitignore; echo KEY=1 > .env; echo x > .env.example; echo x > a.log',
+      'mkdir -p ~/site/docs ~/site/node_modules/x ~/site/.ssh ~/site/inner ~/away ~/private/deep ~/gcloud; cd ~/site',
+      'mkdir -p old/deep lost .aws; echo x > lost/a.md; echo x > old/readme.md; echo x > old/deep/b.md; echo "[default]" > .aws/credentials; echo PRIVATE > ~/private/readme.md; echo PRIVATE > ~/private/deep/b.md',
+      'printf "node_modules\\n.env\\n*.log\\n.aws/credentials\\n" > .gitignore; echo KEY=1 > .env; echo x > .env.example; echo x > a.log',
       `echo x > node_modules/x/i.js; echo x > .ssh/config; echo "key ${KEY}" > docs/notes.txt; echo "it is ${VALUE}" > docs/plan.txt`,
       'echo one > docs/a.md; echo two > "docs/b c.md"; ln -s docs/a.md link.md; ln -s ~/away out; head -c 11000000 /dev/zero > film.bin; echo x > gone.txt',
       COMMIT,
-      'rm gone.txt; echo new > new.txt; (cd inner; git init -q; echo x > x)',
+      'rm -r gone.txt old lost; ln -s ~/private old; echo new > new.txt; (cd inner; git init -q; echo x > x)',
       'printf "#!/bin/bash\\ntouch ~/started-by-git\\n" > ~/monitor; chmod +x ~/monitor; git config core.fsmonitor ~/monitor',
     ].join('; '),
   });
@@ -119,6 +120,9 @@ test("before a folder is copied for a guest, the owner sees how much it is and e
     const { port, as } = r;
     const out = { prepared: r.prepared, offered: await port.offered('cone') };
     out.preview = await port.preview('cone', '~/site');
+    await as('cone', 'cd ~/site; echo old >> .git/info/exclude');
+    out.quiet = await port.preview('cone', '~/site');
+    out.credentials = await port.preview('cone', '~/gcloud');
     out.started = await as('cone', 'ls ~/started-by-git');
     out.guests = await as('root', 'ls /home; ls -A /home/cone/site');
     await as('cone', 'cd ~/site; git ls-files > /dev/null');
@@ -127,18 +131,27 @@ test("before a folder is copied for a guest, the owner sees how much it is and e
     return out;
   });
   assert.equal(seen.prepared, '');
-  assert.deepEqual(seen.offered, ['/home/cone/away', '/home/cone/site', '/mnt/linked']);
+  assert.deepEqual(seen.offered, [
+    '/home/cone/away',
+    '/home/cone/private',
+    '/home/cone/site',
+    '/mnt/linked',
+  ]);
   assert.deepEqual(leftOf(seen.preview), [
     ['.env', 'secret', 'name', true],
     ['docs/notes.txt', 'secret', 'key', true],
     ['docs/plan.txt', 'secret', 'vault', true],
+    ['.aws', 'secret', null, false],
     ['.ssh', 'secret', null, false],
     ['film.bin', 'large', null, false],
     ['inner', 'repository', null, false],
+    ['old', 'link', null, false],
     ['out', 'link', null, false],
   ]);
+  assert.deepEqual(leftOf(seen.quiet), leftOf(seen.preview));
+  assert.match(seen.credentials.refused, /holds credentials/);
   const { path, files, bytes, ignored, handle } = seen.preview;
-  assert.deepEqual([path, files, bytes, ignored], ['/home/cone/site', 6, 38, 2]);
+  assert.deepEqual([path, files, bytes, ignored], ['/home/cone/site', 6, 55, 2]);
   assert.equal(typeof handle, 'string');
   assert.match(seen.started, /No such file/);
   assert.equal(seen.control, '/home/cone/started-by-git');
