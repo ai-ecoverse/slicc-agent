@@ -385,7 +385,7 @@ const steps = [
     const calls = tools ?? (tool ? [tool] : null);
     const called = calls
       ? fauxAssistantMessage(
-          calls.map((call) => fauxToolCall(call.name, call.args)),
+          calls.map((call) => fauxToolCall(call.name, call.args, call.id ? { id: call.id } : {})),
           { stopReason: 'toolUse' }
         )
       : fauxAssistantMessage(answer);

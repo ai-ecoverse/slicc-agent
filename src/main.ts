@@ -849,7 +849,7 @@ async function installCoding(
   registry.install(codemodeExtension(codemode));
   const intents = intentsOn(await settingsFile(client, agentDir));
   registry.install(intentExtension([...coding, ...codemode], intents));
-  registry.install(ranExtension(coding));
+  registry.install(ranExtension(coding, client));
   if (chosen.toolSearch) registry.install(createToolSearchExtension());
   return intents;
 }

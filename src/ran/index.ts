@@ -3,18 +3,22 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import {
   defineExtension,
   type Extension,
+  hook,
   type ToolExecutionApi,
   type ToolExecutionResult,
   type ToolPark,
   type ToolRegistration,
+  ToolTask,
   type Wrap,
   wrapTool,
 } from '@earendil-works/pi-durable';
 import type { ShellExecOptions } from '@earendil-works/pi-durable/env';
 import { gatedRun } from '../guests/guard.ts';
+import type { KernelClient } from '../kernel/client.ts';
 import type { TracedExecOptions } from '../kernel/exec.ts';
-import { CALL_TAG, type Ran } from '../kernel/trace.ts';
+import type { Ran } from '../kernel/trace.ts';
 import { withExec } from '../kernel/with-exec.ts';
+import { callTag, interruptedHook } from './interrupted.ts';
 import { RAN_KEY, saidIntent } from './shown.ts';
 
 export const RAN = 'slicc-ran';
@@ -42,7 +46,7 @@ function traced(bash: ToolRegistration): Wrap {
       const env = api.env;
       if (!env) return inner.execute(args, api, context);
       let ran: Ran | undefined;
-      const trace = { tag: `${CALL_TAG}${api.callId}`, report: (facts: Ran) => void (ran = facts) };
+      const trace = { tag: callTag(api), report: (facts: Ran) => void (ran = facts) };
       const exec = withExec(env, (command, options, at) =>
         env.exec(command, { ...options, trace } as TracedExecOptions as ShellExecOptions, at)
       );
@@ -65,7 +69,14 @@ function traced(bash: ToolRegistration): Wrap {
   }));
 }
 
-export function ranExtension(tools: readonly ToolRegistration[]): Extension {
+export function ranExtension(
+  tools: readonly ToolRegistration[],
+  client: Pick<KernelClient, 'ps'>
+): Extension {
   const bash = tools.find((tool) => tool.name === 'bash');
-  return defineExtension({ name: RAN, wraps: bash ? [traced(bash)] : [] });
+  return defineExtension({
+    name: RAN,
+    wraps: bash ? [traced(bash)] : [],
+    hooks: [hook(ToolTask, { afterTool: interruptedHook(client) })],
+  });
 }
