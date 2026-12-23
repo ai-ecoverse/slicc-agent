@@ -181,8 +181,9 @@ async function sideOf(
   const path = joined(repo.path, pending.path);
   const read = pending.status === 'deleted' ? null : await repo.env.readBinaryFile(path, context);
   const after = read?.ok ? textOf(read.value) : null;
+  const conflict = pending.kind === 'conflict';
   const index =
-    before === null && pending.status !== 'added'
+    before === null && pending.status !== 'added' && !conflict
       ? await repo.git(['rev-parse', '--verify', `:0:${pending.path}`], context)
       : null;
   const work =
@@ -194,7 +195,7 @@ async function sideOf(
         )
       : after;
   const revision =
-    (read && !read.ok) || (index && index.code !== 0)
+    !conflict && ((read && !read.ok) || (index && index.code !== 0))
       ? null
       : await textHash(
           JSON.stringify([
@@ -333,6 +334,8 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
         await scan(context);
         throw new Error(STALE);
       }
+      if (item.kind === 'conflict')
+        throw new Error(`${item.path} has a merge conflict; resolve it with git first.`);
       panel.resolve(handle);
       await act(item, repo);
       await scan(context);
@@ -378,8 +381,6 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
     revert: (path, context) =>
       change(path, context, async (found, repo) => {
         const rel = relative(found.path, found.repo);
-        if (found.kind === 'conflict')
-          throw new Error(`${found.path} has a merge conflict; resolve it with git first.`);
         if (found.kind === 'untracked') {
           const removed = await repo.env.remove(found.path, { force: true }, context);
           if (!removed.ok) throw removed.error;

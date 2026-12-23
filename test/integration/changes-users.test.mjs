@@ -436,6 +436,57 @@ test('changes with kernel users: a file that needs a git filter is listed withou
   assert.equal(seen.files, 'a.psd\nb.psd\nc.raw\nnew.psd\nchanged');
 });
 
+test('changes with kernel users: accept and revert say that a file has a merge conflict and leave it, while other files work, and so does the file once it is resolved', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    packages: { [WASM_GIT]: gitFiles },
+    prepare: [
+      [
+        IDENTITY,
+        'mkdir -p ~/site && cd ~/site && git init -q -b main',
+        "for name in both.txt gone.txt moved.txt; do printf '%s\\n' $name one > $name; done; git add -A; git commit -qm init",
+        "git checkout -q -b other; printf 'theirs\\n' > both.txt; git rm -q gone.txt; git mv moved.txt theirs.txt; git commit -qam other",
+        "git checkout -q main; printf 'ours\\n' > both.txt; printf 'ours\\n' > gone.txt; git mv moved.txt ours.txt; git commit -qam main",
+        "git merge other > /dev/null 2>&1; printf 'hi\\n' > new.txt",
+      ].join('; '),
+    ],
+  });
+  const seen = await staged(page, 'a merge with conflicts', async () => {
+    const { sh, listed, until, accept, revert, owner } = globalThis.r;
+    const at = (name) => `/home/cone/site/${name}`;
+    const state = () => sh('cone', 'cd ~/site; git status --short; cat both.txt');
+    const has = (name) => listed().some(({ path }) => path === at(name));
+    listed();
+    await until(() => has('both.txt') && has('new.txt'), 'the changes');
+    const out = { before: await state(), rows: listed().map(({ path }) => path.slice(16)) };
+    out.said = [];
+    for (const name of ['both.txt', 'gone.txt', 'moved.txt'])
+      out.said.push([await accept(at(name)), await revert(at(name))]);
+    out.after = await state();
+    out.other = await accept(at('new.txt'));
+    await sh(
+      'cone',
+      "cd ~/site; printf 'both\\n' > both.txt; git add both.txt; echo more >> both.txt"
+    );
+    await until(() => listed().some(({ after }) => after === 'both\nmore\n'), 'the resolved file');
+    out.resolved = await revert(at('both.txt'));
+    out.text = await sh('cone', 'cat ~/site/both.txt');
+    await owner.release();
+    return out;
+  });
+  assert.match(seen.before, /^UU both\.txt\nUD gone\.txt\nDD moved\.txt\n/);
+  for (const name of ['both.txt', 'gone.txt', 'moved.txt']) assert.ok(seen.rows.includes(name));
+  assert.deepEqual(
+    seen.said,
+    ['both.txt', 'gone.txt', 'moved.txt'].map((name) => {
+      const told = `/home/cone/site/${name} has a merge conflict; resolve it with git first.`;
+      return [`Couldn't accept changes: ${told}`, told];
+    })
+  );
+  assert.equal(seen.after, seen.before);
+  assert.deepEqual([seen.other, seen.resolved, seen.text], [null, null, 'both']);
+});
+
 test('changes with kernel users: git that only a cone has installed is found', async (t) => {
   const page = await chrome.page(t);
   await boot(page, { packages: {} });
