@@ -12,7 +12,15 @@ export const MAX_FOUND = 5000;
 const AT_ONCE = 8;
 
 export type Blocked =
-  'link' | 'special' | 'git' | 'name' | 'clash' | 'large' | 'unreadable' | 'owner-changed';
+  | 'link'
+  | 'special'
+  | 'git'
+  | 'name'
+  | 'clash'
+  | 'large'
+  | 'unreadable'
+  | 'owner-changed'
+  | 'not-copied';
 
 export type Source = { fs: KernelFs; home: string; uid: number };
 
@@ -98,8 +106,10 @@ export async function readGuests(
 }
 
 export async function readOwners(fs: KernelFs, path: string): Promise<Read | null> {
-  const stat = await fs.lstat(path).catch((error: unknown) => absent(error, null));
-  if (!stat) return null;
+  const real = await fs.realpath(path).catch((error: unknown) => absent(error, null));
+  if (real === null) return null;
+  if (real !== path) throw Object.assign(new Error(`${path} leads to ${real}`), { code: 'ELOOP' });
+  const stat = await fs.lstat(path);
   if (stat.size <= MAX_FILE) return seen(await fs.readFile(path), stat);
   const none = await seen(new Uint8Array(), stat);
   return { ...none, sha: `${stat.size} ${Number(stat.mtime)}`, text: null, size: stat.size };
@@ -135,15 +145,20 @@ export function remembering() {
   };
 }
 
-const listedAt = (dir: string, name: string): boolean =>
-  dir !== '' || (!name.startsWith('.') && name !== 'tmp');
+export type Walk = { listed(name: string): boolean; most: number };
 
-export async function walked({ fs, home, uid }: Source): Promise<{ found: Found[]; cut: boolean }> {
+export async function walked(
+  { fs, home, uid }: Source,
+  { listed, most }: Walk
+): Promise<{ found: Found[]; cut: boolean }> {
   const found: Found[] = [];
   let met = 0;
   let level = [''];
   const entry = async (path: string, name: string): Promise<string | undefined> => {
-    const stat = await fs.lstat(`${home}/${path}`).catch(() => null);
+    const stat = await fs
+      .lstat(`${home}/${path}`)
+      .catch((error: unknown) => absent(error, null))
+      .catch(() => void found.push({ path, size: 0, blocked: 'unreadable' }));
     if (!stat) return undefined;
     const { size } = stat;
     if (folded(name) === '.git') found.push({ path, size: 0, blocked: 'git' });
@@ -151,20 +166,20 @@ export async function walked({ fs, home, uid }: Source): Promise<{ found: Found[
     else found.push({ path, size, stat, blocked: kindOf(stat, uid) });
     return undefined;
   };
-  while (level.length && met < MAX_FOUND) {
+  while (level.length && met < most) {
     const next: string[] = [];
     await each(level, async (dir) => {
       const names = await fs.readdir(dir ? `${home}/${dir}` : home).catch(() => null);
       if (!names) found.push({ path: dir, size: 0, blocked: 'unreadable' });
-      for (const name of (names ?? []).filter((one) => listedAt(dir, one)).sort()) {
-        if (++met > MAX_FOUND) return;
+      for (const name of (names ?? []).filter((one) => dir || listed(one)).sort()) {
+        if (++met > most) return;
         const inner = await entry(dir ? `${dir}/${name}` : name, name);
         if (inner) next.push(inner);
       }
     });
     level = next;
   }
-  return { found, cut: met > MAX_FOUND || level.length > 0 };
+  return { found, cut: met > most || level.length > 0 };
 }
 
 export async function realTo(fs: KernelFs, path: string): Promise<string | null> {

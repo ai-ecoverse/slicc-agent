@@ -1,56 +1,62 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { WatchHandle } from '@earendil-works/chord/watch';
 import type { Harness } from '@earendil-works/pi-durable';
+import type { Agents } from '../agents.ts';
 import { queue } from '../files/trust.ts';
 import { textHash } from '../memory/origin.ts';
 import { Projection } from '../secrets/projection.ts';
-import { scrubHold, scrubValues } from '../secrets/scrub.ts';
+import { scrubValues } from '../secrets/scrub.ts';
 import { type VaultState, WAITING } from '../secrets/vault.ts';
 import { vaultHold } from '../secrets/view.ts';
 import { createState, type State } from '../state.ts';
-import { accountOf } from './account.ts';
+import { accountOf, copiesText } from './account.ts';
 import type { GuestAccounts } from './accounts.ts';
+import { adder } from './adding.ts';
 import { within } from './clean-up.ts';
-import {
-  landing,
-  MAX_FOUND,
-  MAX_TEXT,
-  type Read,
-  readGuests,
-  readOwners,
-  remembering,
-} from './compare.ts';
+import { remembering } from './compare.ts';
+import { copying, unfinished } from './copying.ts';
 import {
   ALONE,
-  CHANGED,
-  equal,
+  type CopyRecord,
   GONE,
   type GuestFolder,
   type GuestFolderRecord,
   type GuestFolders,
   GuestFoldersDoc,
   type GuestFoldersState,
-  type Looked,
   type Outcome,
   Refusal,
   type Seen,
   said,
-  wasOf,
 } from './folder-types.ts';
-import { type OwnerSideOptions, ownerSide, type Target } from './into.ts';
-import { unseenIn } from './names.ts';
+import { type OwnerSideOptions, ownerSide } from './into.ts';
+import { looking } from './looking.ts';
+import { planStore, type Rooted } from './plans.ts';
 import { DAY_MS } from './policy.ts';
 import { type PreviewsOptions, previews } from './previews.ts';
-import { groupOf, type Row, rowsOf, settledIn, versionOf } from './rows.ts';
-import { GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
+import { type Row, rowsOf } from './rows.ts';
+import { GuestsDoc, liveSeat, seatIn } from './seats.ts';
+import {
+  copyingOf,
+  isFolder,
+  noteOf,
+  type Spot,
+  type Spots,
+  spotsOf,
+  stateOf,
+  walkOf,
+} from './spots.ts';
 
 export interface GuestFoldersOptions extends OwnerSideOptions {
   harness: Pick<Harness, 'commit' | 'snapshot' | 'watchDoc'>;
-  accounts: Pick<GuestAccounts, 'files' | 'around' | 'onWork'>;
+  agents: Pick<Agents, 'state' | 'onChange'>;
+  accounts: Pick<GuestAccounts, 'files' | 'around' | 'onWork' | 'describe'>;
+  root: Rooted;
   floor?: State<VaultState>;
   now?: () => number;
   reloadMs?: number;
   free?: PreviewsOptions['free'];
+  retryMs?: number;
 }
 
 export const KEPT_MS = 7 * DAY_MS;
@@ -58,12 +64,12 @@ const SETTLED = 5000;
 const HANDLES = 5000;
 const SCAN_MS = 60_000;
 const FILE_MS = 15_000;
-const VAULT_MS = 5000;
 const RELOAD_MS = 500;
 
 const LOCKED = "Unlock the vault to see these files. Until then, secrets in them can't be masked.";
 const CHECKING = 'SLICC is checking these names for secrets.';
-const CUT = `There are more than ${MAX_FOUND} files, so not all of them are compared.`;
+const COPY_GONE = "The guest's copy isn't there any more, or it has another name now.";
+const A_COPY = "This is a copy of your folder, so its files can't go anywhere else.";
 
 type Raw = Omit<GuestFolder, 'changes'> & { changes: Row[] };
 
@@ -86,9 +92,15 @@ function handles() {
 }
 
 async function shownOf(raw: Raw, signal: AbortSignal): Promise<Shown> {
-  const { seat, into, note, changes } = raw;
+  const { seat, path: from, into, note, changes } = raw;
   const texts = await scrubValues(
-    { label: seat.label, into, note: note ?? '', paths: changes.map(({ raw: path }) => path) },
+    {
+      label: seat.label,
+      from,
+      into,
+      note: note ?? '',
+      paths: changes.map(({ raw: path }) => path),
+    },
     { signal }
   );
   const rows = new Map<string, Row>();
@@ -101,6 +113,7 @@ async function shownOf(raw: Raw, signal: AbortSignal): Promise<Shown> {
   const folder: GuestFolder = {
     ...raw,
     seat: { ...seat, label: texts.label },
+    path: texts.from,
     into: texts.into,
     ...(note === undefined ? {} : { note: texts.note }),
     changes: [...rows.values()].map(({ raw: _raw, seen: _seen, ...change }) => change),
@@ -122,6 +135,7 @@ function panelOf(floor: State<VaultState> | undefined) {
     folder: {
       ...raw,
       seat: { ...raw.seat, label: WAITING },
+      path: raw.path && WAITING,
       into: null,
       state: 'failed',
       note: locked() ? LOCKED : CHECKING,
@@ -147,7 +161,11 @@ function panelOf(floor: State<VaultState> | undefined) {
   };
 }
 
-type DocValue = { since: number | null; folders: Record<string, GuestFolderRecord> };
+type DocValue = {
+  since: number | null;
+  folders: Record<string, GuestFolderRecord>;
+  copies?: Record<string, CopyRecord>;
+};
 
 function recordsOf(harness: GuestFoldersOptions['harness']) {
   const none = (): GuestFolderRecord => ({ into: null, settled: [] });
@@ -168,78 +186,75 @@ function recordsOf(harness: GuestFoldersOptions['harness']) {
         change(record);
         folders[seat] = { ...record, settled: record.settled.slice(-SETTLED) };
       }, BACKGROUND_CONTEXT),
+    copies: async (context: Context): Promise<CopyRecord[]> =>
+      Object.values((await all(context)).copies ?? {}).sort((a, b) => a.at - b.at),
+    addCopy: (copy: CopyRecord) =>
+      harness.commit(async (tx) => {
+        const doc = await tx.doc(GuestFoldersDoc);
+        doc.copies = { ...doc.copies, [copy.id]: copy };
+      }, BACKGROUND_CONTEXT),
+    changeCopy: (id: string, change: (copy: CopyRecord) => void) =>
+      harness.commit(async (tx) => {
+        const copy = (await tx.doc(GuestFoldersDoc)).copies?.[id];
+        if (!copy) return;
+        change(copy);
+        copy.settled = copy.settled.slice(-SETTLED);
+      }, BACKGROUND_CONTEXT),
   };
-}
-
-type Sides = { path: string; file: Read; theirs: Read | null; to: Target | null; free: boolean };
-
-function problemOf({ file, theirs }: Sides, readable: boolean): Looked['problem'] {
-  if (!readable) return 'locked';
-  const hidden = [file, theirs].find((one) => one?.text === null);
-  if (!hidden) return undefined;
-  return hidden.size > MAX_TEXT ? 'too-large' : 'not-text';
-}
-
-function lookedAt(sides: Sides, texts: readonly (string | null)[] | null) {
-  const { path, file, theirs, to, free } = sides;
-  const problem = problemOf(sides, texts !== null);
-  const group = groupOf(path, to, file);
-  const [before = null, after = null] = texts ?? [];
-  const was = theirs?.executable ?? false;
-  const same = before === (theirs?.text ?? null) && after === file.text;
-  const looked: Omit<Looked, 'version'> = {
-    before,
-    after,
-    ...(problem ? { problem } : {}),
-    ...(file.executable === was ? {} : { executable: { before: was, after: file.executable } }),
-    ...(texts && !same ? { redacted: true } : {}),
-  };
-  const can = free && problem !== 'locked' && !(problem && group === 'steers');
-  return { looked, can, alone: group !== null || !file.plain };
 }
 
 function comparer({
-  accounts,
+  spots,
   records,
-  picked,
+  why,
   files,
   issue,
   now,
-}: Pick<GuestFoldersOptions, 'accounts'> & {
+}: {
+  spots: Spots;
   records: ReturnType<typeof recordsOf>;
-  picked(seat: SeatRecord, context: Context): Promise<Target | null>;
+  why(id: string): string | undefined;
   files: ReturnType<typeof remembering>;
   issue(seen: Seen): Promise<string>;
   now(): number;
 }) {
-  return async (seat: SeatRecord, since: number): Promise<Raw | null> => {
+  return async (
+    { seat, copy }: Spot,
+    own: readonly CopyRecord[],
+    since: number
+  ): Promise<Raw | null> => {
     const { id, label, agentId } = seat;
     const ended = liveSeat(seat, now()) ? null : (seat.revoked ?? (seat.expiresAt as number));
     const until = ended === null ? undefined : Math.max(ended, since) + KEPT_MS;
     if (until !== undefined && until <= now()) return null;
-    const { key } = await accountOf(id);
+    const key = copy?.id ?? (await accountOf(id)).key;
     const base = {
       id: key,
       seat: { id, label, agentId, ended },
-      path: null,
-      into: null,
+      path: copy?.path ?? null,
+      into: copy?.path ?? null,
       ...(until === undefined ? {} : { until }),
     };
+    if (copy && ended === null && unfinished(copy))
+      return { ...base, ...copyingOf(copy, why(copy.id)) };
     const failed = (note: string): Raw => ({ ...base, state: 'failed', note, changes: [] });
     const work = async (using: Context): Promise<Raw | null> => {
-      const source = await accounts.files(seat, using);
+      const source = await spots.sourceOf({ seat, copy }, using);
       if (!source) return null;
       if ('why' in source) return failed(source.why);
-      const [place] = await Promise.allSettled([picked(seat, using)]);
+      if (copy && !(await isFolder(source))) return failed(COPY_GONE);
+      const copied = await spots.known(copy);
+      const [place] = await Promise.allSettled([spots.picked({ seat, copy }, using)]);
       const to = place.status === 'fulfilled' ? place.value : null;
-      const settled = new Set((await records.of(id, using)).settled);
-      const parts = { key, source, to, settled, files, issue };
+      const settled = new Set((copy ?? (await records.of(id, using))).settled);
+      const walk = walkOf(own, copied?.files.size);
+      const parts = { key, source, to, settled, walk, base: copied, files, issue };
       const { cut, ...rows } = await rowsOf(parts, using.abortSignal);
-      const note = place.status === 'rejected' ? said(place.reason) : cut ? CUT : undefined;
+      const note = place.status === 'rejected' ? said(place.reason) : noteOf(copy, cut);
       return {
         ...base,
-        into: to?.into ?? null,
-        state: ended === null ? 'ready' : 'kept',
+        into: copy?.path ?? to?.into ?? null,
+        state: ended === null ? stateOf(copy) : 'kept',
         ...(note === undefined ? {} : { note }),
         ...rows,
       };
@@ -248,104 +263,56 @@ function comparer({
   };
 }
 
-export async function createGuestFolders(options: GuestFoldersOptions): Promise<GuestFolders> {
+type Listing = Omit<Parameters<typeof comparer>[0], 'files'> & {
+  options: Pick<GuestFoldersOptions, 'harness' | 'accounts' | 'reloadMs'>;
+  show(raws: readonly Raw[]): void;
+  serial: ReturnType<typeof queue>;
+};
+
+function lister({ options, show, serial, ...parts }: Listing) {
   const { harness, accounts } = options;
-  const now = options.now ?? Date.now;
-  await harness.commit(async (tx) => {
-    (await tx.doc(GuestFoldersDoc)).since ??= now();
-  }, BACKGROUND_CONTEXT);
-  const panel = panelOf(options.floor);
+  const { spots, records, why } = parts;
   const files = remembering();
-  const { find, issue } = handles();
-  const serial = queue();
-  const owner = ownerSide(options);
-  const records = recordsOf(harness);
-  const { floor, free } = options;
-  const { offered, preview } = previews({ owner, around: accounts.around, floor, free });
-
-  const pickedFor = async (seat: SeatRecord, context: Context): Promise<Target | null> => {
-    const { into } = await records.of(seat.id, context);
-    return into ? owner.picked(into, seat, await accounts.around(context)) : null;
-  };
-  const compared = comparer({ accounts, records, picked: pickedFor, files, issue, now });
-  const scan = async () => {
-    const { seats = {} } = (await harness.snapshot(GuestsDoc, BACKGROUND_CONTEXT)) ?? {};
-    const since = await records.since(BACKGROUND_CONTEXT);
-    const raws: Raw[] = [];
-    files.turn();
-    for (const seat of Object.values(seats).sort((a, b) => a.createdAt - b.createdAt)) {
-      const raw = await compared(seat, since);
-      if (raw) raws.push(raw);
-    }
-    panel.set(raws);
-  };
-  const rescan = () => scan().catch(() => undefined);
-
-  const located = async (id: string, context: Context) => {
-    const shown = panel.find(id);
-    const seats = (await harness.snapshot(GuestsDoc, context))?.seats;
-    const seat = seatIn(seats, shown?.folder.seat.id ?? null);
-    if (!shown || !seat) throw new Refusal(GONE);
-    return { seat, rows: shown.rows };
-  };
-  const reading = async (seat: SeatRecord, path: string, context: Context): Promise<Read> => {
-    const source = await accounts.files(seat, context);
-    if (!source || 'why' in source) throw new Refusal(source?.why ?? GONE);
-    const file = await readGuests(source, path);
-    if (!file || 'blocked' in file) throw new Refusal(CHANGED);
-    return file;
-  };
-  const shownTexts = async ({ file, theirs }: Sides, context: Context) => {
-    if (panel.locked()) return null;
-    return within(VAULT_MS, context, async ({ abortSignal }) => {
-      await scrubHold().ready(abortSignal);
-      const signal = abortSignal ? { signal: abortSignal } : {};
-      return scrubValues([theirs?.text ?? null, file.text], signal);
-    }).catch(() => null);
-  };
-
-  const look = async (id: string, shownPath: string, context: Context): Promise<Looked> => {
-    const { seat, rows } = await located(id, context);
-    const path = rows.get(shownPath)?.raw;
-    if (path === undefined) throw new Refusal(GONE);
-    const file = await reading(seat, path, context);
-    const to = await pickedFor(seat, context);
-    const end = to && `${to.into}/${path}`;
-    const spot = to && (await landing(to.client.fs, to.into)(path));
-    const theirs = to && end && spot === 'file' ? await readOwners(to.client.fs, end) : null;
-    const free = spot !== null && spot !== 'clash' && !unseenIn(path, to?.mounted ?? false);
-    const sides = { path, file, theirs, to, free };
-    const { looked, can, alone } = lookedAt(sides, await shownTexts(sides, context));
-    const version = await versionOf(path, file);
-    if (!can || !end) return { version, ...looked };
-    const { sha, executable } = file;
-    const about = { folder: id, path, version, sha, executable, to: end };
-    return { version, ...looked, handle: await issue({ ...about, was: wasOf(theirs), alone }) };
-  };
-
-  const settling = async (
-    seat: SeatRecord,
-    items: readonly { path: string; settle(): Promise<string> }[]
-  ): Promise<Outcome> => {
-    const failed: Outcome['failed'] = [];
-    const done: string[] = [];
-    for (const { path, settle } of items)
-      await settle().then(
-        (settled) => done.push(settled),
-        (error: unknown) => failed.push({ path, why: said(error) })
-      );
-    if (done.length) await records.change(seat.id, ({ settled }) => void settled.push(...done));
-    await rescan();
-    return { failed };
-  };
-
+  const compared = comparer({ ...parts, files });
+  let raws: readonly Raw[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let opened: Promise<void> | undefined;
   let watch: WatchHandle<unknown> | undefined;
+  const publish = (next: readonly Raw[]) => {
+    raws = next;
+    show(raws);
+  };
+  const scan = async () => {
+    const seats = await spots.seatsNow(BACKGROUND_CONTEXT);
+    const since = await records.since(BACKGROUND_CONTEXT);
+    const all = await spots.copies();
+    const next: Raw[] = [];
+    files.turn();
+    for (const seat of Object.values(seats).sort((a, b) => a.createdAt - b.createdAt)) {
+      const own = all.filter((copy) => copy.seat === seat.id);
+      for (const copy of [undefined, ...own]) {
+        const raw = await compared({ seat, copy }, own, since);
+        if (raw) next.push(raw);
+      }
+    }
+    publish(next);
+  };
+  const rescan = () => scan().catch(() => undefined);
   const later = () => {
     if (!opened) return;
     clearTimeout(timer);
     timer = setTimeout(() => void serial(rescan), options.reloadMs ?? RELOAD_MS);
+  };
+  const progress = async (id: string) => {
+    const copy = (await spots.copies()).find((one) => one.id === id);
+    if (!copy || !unfinished(copy)) return later();
+    publish(
+      raws.map((raw) => {
+        if (raw.id !== id || raw.state !== 'copying') return raw;
+        const { note: _note, ...rest } = raw;
+        return { ...rest, ...copyingOf(copy, why(id)) };
+      })
+    );
   };
   const off = accounts.onWork(later);
   const start = async () => {
@@ -353,46 +320,145 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     watch?.start(async () => later());
     await serial(scan);
   };
-  const plainly = (error: unknown): never => {
-    throw new Refusal(said(error));
-  };
-
   return {
-    state: panel.state,
+    rescan,
+    changed: (id: string) => void serial(() => progress(id)).catch(() => undefined),
     open() {
       opened ??= start().catch((error: unknown) => {
         opened = undefined;
-        plainly(error);
+        throw error;
       });
       return opened;
     },
+    close() {
+      opened = undefined;
+      off();
+      clearTimeout(timer);
+      void watch?.stop();
+    },
+  };
+}
+
+export async function createGuestFolders(options: GuestFoldersOptions): Promise<GuestFolders> {
+  const { harness, accounts, floor, free, agents, root, retryMs } = options;
+  const now = options.now ?? Date.now;
+  await harness.commit(async (tx) => {
+    (await tx.doc(GuestFoldersDoc)).since ??= now();
+  }, BACKGROUND_CONTEXT);
+  const panel = panelOf(floor);
+  const { find, issue } = handles();
+  const serial = queue();
+  const owner = ownerSide(options);
+  const records = recordsOf(harness);
+  const plans = planStore(root);
+  const seen = previews({ owner, around: accounts.around, floor, free });
+
+  const spots = spotsOf({ harness, accounts, owner, records, plans, now });
+  const { seatsNow, seated, copies } = spots;
+
+  const list = lister({
+    options,
+    show: panel.set,
+    serial,
+    spots,
+    records,
+    why: (id) => copier.why(id),
+    issue,
+    now,
+  });
+  const copier = copying({
+    owner,
+    accounts,
+    agents,
+    floor,
+    plans,
+    copies,
+    change: records.changeCopy,
+    seated,
+    changed: list.changed,
+    ...(retryMs === undefined ? {} : { retryMs }),
+  });
+  const add = adder({
+    find: seen.find,
+    accounts,
+    plans,
+    copies: records.copies,
+    record: records.addCopy,
+    seated,
+    floor,
+    free,
+  });
+  accounts.describe(async ({ id }, home) =>
+    copiesText(
+      (await copies()).filter(({ seat, failed }) => seat === id && failed === undefined),
+      home
+    )
+  );
+
+  const viewer = looking({ spots, owner, locked: panel.locked, issue });
+  const located = async (id: string, context: Context) => {
+    const shown = panel.find(id);
+    const seat = seatIn(await seatsNow(context), shown?.folder.seat.id ?? null);
+    if (!shown || !seat) throw new Refusal(GONE);
+    const copy = (await records.copies(context)).find((one) => one.id === id);
+    return { seat, copy, rows: shown.rows };
+  };
+  const settling = async (
+    { seat, copy }: Spot,
+    items: readonly { path: string; settle(): Promise<string[]> }[]
+  ): Promise<Outcome> => {
+    const failed: Outcome['failed'] = [];
+    const done: string[] = [];
+    for (const { path, settle } of items)
+      await settle().then(
+        (settled) => done.push(...settled),
+        (error: unknown) => failed.push({ path, why: said(error) })
+      );
+    const settle = ({ settled }: { settled: string[] }) => void settled.push(...done);
+    if (done.length)
+      await (copy ? records.changeCopy(copy.id, settle) : records.change(seat.id, settle));
+    await list.rescan();
+    return { failed };
+  };
+
+  const plainly = (error: unknown): never => {
+    throw new Refusal(said(error));
+  };
+  copier.begin();
+
+  return {
+    state: panel.state,
+    open: () => list.open().catch(plainly),
     place: (id, into, context) =>
       serial(async () => {
-        const { seat } = await located(id, context);
+        const { seat, copy } = await located(id, context);
+        if (copy) throw new Refusal(A_COPY);
         const to = await owner.place(String(into), seat, await accounts.around(context));
         await records.change(seat.id, (record) => {
           record.into = to.into;
         });
-        await rescan();
+        await list.rescan();
       }).catch(plainly),
     look: (id, path, context) =>
-      within(FILE_MS, context, (using) => look(id, path, using)).catch(plainly),
+      within(FILE_MS, context, async (using) => {
+        const { rows, ...spot } = await located(id, using);
+        const row = rows.get(path);
+        if (!row) throw new Refusal(GONE);
+        return viewer.look(spot, id, row, using);
+      }).catch(plainly),
     accept: (id, items, context) =>
       serial(async () => {
-        const { seat } = await located(id, context);
+        const { rows: _rows, ...spot } = await located(id, context);
         const wanted = items.map(({ path, handle }) => ({ path, seen: find(handle) }));
         if (wanted.length > 1 && wanted.some(({ seen }) => seen?.alone)) throw new Refusal(ALONE);
-        const { into } = await records.of(seat.id, context);
+        const into = await spots.intoOf(spot, context);
         const around = await accounts.around(context);
         const take = async (seen: Seen | undefined, using: Context) => {
           if (seen?.folder !== id) throw new Refusal(GONE);
-          const file = await reading(seat, seen.path, using);
-          if (!equal(file, seen)) throw new Refusal(CHANGED);
-          await owner.put(file.bytes, { into, seen, seat }, around, using);
-          return settledIn(seen.version, into as string);
+          return viewer.take(spot, { seen, into }, around, using);
         };
         return settling(
-          seat,
+          spot,
           wanted.map(({ path, seen }) => ({
             path,
             settle: () => within(FILE_MS, context, (using) => take(seen, using)),
@@ -401,26 +467,30 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
       }).catch(plainly),
     discard: (id, items, context) =>
       serial(async () => {
-        const { seat, rows } = await located(id, context);
+        const { rows, ...spot } = await located(id, context);
         return settling(
-          seat,
+          spot,
           items.map(({ path, version }) => ({
             path,
             async settle() {
               if (rows.get(path)?.version !== version) throw new Refusal(GONE);
-              return version;
+              return [version];
             },
           }))
         );
       }).catch(plainly),
-    offered: (agentId, context) => offered(String(agentId), context).catch(plainly),
-    preview: (agentId, path, context) => preview(String(agentId), String(path), context),
+    offered: (agentId, context) => seen.offered(String(agentId), context).catch(plainly),
+    preview: (agentId, path, context) => seen.preview(String(agentId), String(path), context),
+    add: (seat, folder, context) =>
+      serial(async () => {
+        await add(String(seat), folder, context);
+        copier.begin();
+        await list.rescan();
+      }).catch(plainly),
     close() {
-      opened = undefined;
-      off();
-      clearTimeout(timer);
+      list.close();
+      copier.close();
       panel.close();
-      void watch?.stop();
     },
   };
 }

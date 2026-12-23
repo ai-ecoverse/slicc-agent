@@ -29,6 +29,7 @@ const AT_ONCE = 100;
 const BYTES_AT_ONCE = 8 * 1024 * 1024;
 const PEEKED = 2000;
 const PEEKED_SIZE = 1024 * 1024;
+const PEEKED_TOTAL = 100 * 1024 * 1024;
 
 export const TOO_LARGE = 'This folder has more than 500 MB of files. Pick a smaller one.';
 
@@ -77,6 +78,9 @@ async function linkAt(files: OwnersFiles, root: string, path: string): Promise<L
   if (!target || target.startsWith('/')) return null;
   return within(resolve(dirname(`${root}/${path}`), target), root) ? { path, target } : null;
 }
+
+export const sizeOf = (files: readonly { size: number }[]): number =>
+  files.reduce((sum, { size }) => sum + size, 0);
 
 function whyOut(stat: KernelStat): Left['why'] | null {
   if (stat.isSymbolicLink) return 'link';
@@ -135,8 +139,13 @@ export async function checked(
   await each(listing.ignored, look(true, listing.ignored.length <= PEEKED));
   const shown = new Set([...found.left, ...found.links].map(({ path }) => path));
   for (const path of turned) if (!shown.has(path)) leave(path, 'link', false);
-  if (candidates.reduce((sum, { size }) => sum + size, 0) > MAX_TOTAL) throw new Refusal(TOO_LARGE);
-  for (const chunk of chunked(candidates)) {
+  const { wanted = [], peeked = [] } = Object.groupBy(candidates, ({ path, ignored }) =>
+    ignored && !namedSecret(basename(path)) ? 'peeked' : 'wanted'
+  );
+  if (sizeOf(wanted.filter(({ ignored }) => !ignored)) > MAX_TOTAL) throw new Refusal(TOO_LARGE);
+  if (sizeOf(peeked) <= PEEKED_TOTAL) wanted.push(...peeked);
+  else found.ignored += peeked.length;
+  for (const chunk of chunked(wanted)) {
     signal?.throwIfAborted();
     open();
     const read: (Candidate & { bytes: Uint8Array })[] = [];

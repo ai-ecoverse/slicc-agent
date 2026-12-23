@@ -245,9 +245,10 @@ A guest seat is a revocable seat on one cone: the guest sees that cone's convers
 
 **What came before the invitation never reaches the guest's page.** Sliccy still knows it, so a guest can ask about it. To keep it apart, start a new conversation first.
 
-Tools in a guest's run work as a kernel user of the guest's own, in an empty folder, `/home/guest-<id>`:
+Tools in a guest's run work as a kernel user of the guest's own, in a folder that is empty at first, `/home/guest-<id>`:
 
 - **Your files:** they can't be changed. You are asked, with the path, each time the agent needs to read one for a guest. It can't read linked folders yet.
+- **Copies of your folders:** you can give a guest a copy of a folder, also of a linked one. You first see how many files it has and which stay out: what git ignores, the history, installed packages, links that lead out, files over 10 MB, and files that look like secrets, which you can add one by one. No check finds every secret. You see what the guest changed, added or deleted, and take over what you want; a file you changed too stays yours.
 - **The guest's files:** your own runs can't open them. You get a list, compare each file with yours, and accept it into a folder you pick or discard it, which only hides it. Files that steer Sliccy, can run or can't be shown are accepted one by one. An accepted file counts as yours.
 - **Not available:** the internet (so no installs from npm or PyPI), `sudo`, the browser, memory and scoops. MCP servers work, with your review.
 - **When the seat ends** (revoked, expired or its conversations deleted for good), the guest's run and programs stop, and you can accept files for 7 more days. The Freezer stops them too, until thawed, and so does restarting the agent.

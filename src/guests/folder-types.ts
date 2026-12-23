@@ -23,6 +23,7 @@ export type GuestFolder = {
   path: string | null;
   into: string | null;
   state: 'copying' | 'ready' | 'failed' | 'kept';
+  progress?: { done: number; total: number };
   note?: string;
   until?: number;
   changes: GuestChange[];
@@ -57,9 +58,24 @@ export type GuestFoldersState = { folders: GuestFolder[] };
 
 export type GuestFolderRecord = { into: string | null; settled: string[] };
 
+export type CopyRecord = {
+  id: string;
+  seat: string;
+  path: string;
+  name: string;
+  mounted: boolean;
+  at: number;
+  done: number;
+  total: number;
+  missed: string[];
+  settled: string[];
+  failed?: string;
+};
+
 export const GuestFoldersDoc = defineDoc<{
   since: number | null;
   folders: Record<string, GuestFolderRecord>;
+  copies?: Record<string, CopyRecord>;
 }>({
   kind: 'slicc.guest-folders',
   checkpointWhen: boundedDeltas,
@@ -85,6 +101,11 @@ export interface GuestFolders {
   ): Promise<Outcome>;
   offered(agentId: string, context: Context): Promise<string[]>;
   preview(agentId: string, path: string, context: Context): Promise<FolderPreview>;
+  add(
+    seat: string,
+    folder: { preview: string; secrets?: readonly string[] },
+    context: Context
+  ): Promise<void>;
   close(): void;
 }
 
@@ -115,6 +136,7 @@ export type Seen = {
   to: string;
   was: Was;
   alone: boolean;
+  gone?: true;
 };
 
 export const equal = (a: Was, b: Was): boolean =>

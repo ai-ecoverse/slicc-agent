@@ -1,6 +1,6 @@
 import { toolResults } from '@ai-ecoverse/pi-durable-extras/tool-results';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Provider } from '@earendil-works/pi-ai';
 import type { Models } from '@earendil-works/pi-ai/models';
 import {
@@ -45,6 +45,7 @@ import { type PiExtensions, setupPiExtensions } from './extensions/index.ts';
 import { createTrust, type Trust } from './files/trust.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
+import { rooted } from './guests/account.ts';
 import { type GuestAccounts, guestAccounts } from './guests/accounts.ts';
 import { createGuestFolders } from './guests/folders.ts';
 import { clearLeftovers, leftoversShown } from './guests/leftovers.ts';
@@ -722,12 +723,17 @@ async function guestParts(
   { harness, agents }: Agent,
   accounts: GuestAccounts,
   people: AgentUsers | undefined,
-  more: { trust: Trust; activity: Activity; vault: Vault }
+  more: { trust: Trust; activity: Activity; vault: Vault; client: KernelClient; home: ExecutionEnv }
 ) {
   if (!people || !accounts.active) return { guestAccounts: accounts };
   const clientOf = (cone: string) => people.accounts.client(`cone:${cone}`);
-  const { trust, activity, vault } = more;
-  const options = { harness, agents, accounts, clientOf, trust, activity, floor: vault.state };
+  const { trust, activity, vault, client, home } = more;
+  const root = {
+    fs: client.fs,
+    run: (script: string, context: Context) => rooted(home, script, context),
+  };
+  const guests = { harness, agents, accounts, root };
+  const options = { ...guests, clientOf, trust, activity, floor: vault.state };
   return { guestAccounts: accounts, guestFolders: await createGuestFolders(options) };
 }
 
@@ -909,7 +915,7 @@ export async function start(
     memory: memoryRuntime,
     freezer,
     changes: changesOf(agent, home, vault, people?.layout),
-    ...(await guestParts(agent, envs.accounts, people, { trust, vault, ...parts })),
+    ...(await guestParts(agent, envs.accounts, people, { trust, vault, client, home, ...parts })),
     pages,
     labels: await attachLabels({ ...agent, label: titles.label, vault: vault.state, intents }),
     previews: createPreviews({ fetch: transport }),
