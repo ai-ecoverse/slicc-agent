@@ -2,6 +2,12 @@
 dir=/var/lib/slicc/agent/requests
 as="${0##*/}"
 case "$as" in subagent|memory|gelatiere|freezer|models|panel) ;; *) as=agent ;; esac
+case "${USER:-}" in
+  guest-*)
+    echo "$as: a guest's programs can't use $as in SLICC" >&2
+    exit 1
+    ;;
+esac
 if [ -n "${USER:-}" ] && [ -d "$dir/$USER" ]; then
   if [ ! -w "$dir/$USER/in" ]; then
     echo "$as: can't write to $dir/$USER/in: USER=$USER doesn't choose who you are; sudo -u <user> $as … does" >&2

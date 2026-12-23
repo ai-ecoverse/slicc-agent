@@ -1,7 +1,9 @@
 import type { Notice, NoticesPort } from '@ai-ecoverse/slicc-spectrum/ui';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { GuestSeat } from '../guests/seats.ts';
 import type { MovedName } from '../secrets/legacy.ts';
 import type { AgentSettings } from '../services.ts';
+import type { State } from '../state.ts';
 import { attempt, type Report } from './attempt.ts';
 import { Emitter } from './emitter.ts';
 
@@ -30,30 +32,57 @@ export function movedNotice(accounts: readonly MovedName[]): Notice {
   };
 }
 
+const GUEST_PAUSED = 'guest-paused:';
+
+export const pausedNotice = ({ id, label, paused }: GuestSeat): Notice => ({
+  id: `${GUEST_PAUSED}${id}`,
+  tone: 'warning',
+  title: `Tools for the guest ${label} are paused.`,
+  body: `${paused} SLICC tries again when the guest needs a tool next.`,
+  actions: [],
+});
+
 export type HostNotices = Pick<NoticesPort, 'list' | 'act' | 'dismiss' | 'on'>;
 
 export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> implements NoticesPort {
   readonly #settings: AgentSettings;
   readonly #report: Report;
   readonly #host: HostNotices | undefined;
+  readonly #guests: State<GuestSeat[]> | undefined;
+  readonly #seen = new Map<string, string | undefined>();
   #hidden = false;
 
-  constructor(settings: AgentSettings, report: Report, host?: HostNotices) {
+  constructor(
+    settings: AgentSettings,
+    report: Report,
+    host?: HostNotices,
+    guests?: State<GuestSeat[]>
+  ) {
     super();
     this.#settings = settings;
     this.#report = report;
     this.#host = host;
+    this.#guests = guests;
+    guests?.subscribe((seats) => {
+      for (const { id, paused } of seats) if (paused === undefined) this.#seen.delete(id);
+      this.emit('notices', this.list());
+    });
     settings.state.subscribe(() => this.emit('notices', this.list()));
     host?.on('notices', () => this.emit('notices', this.list()));
   }
 
   list(): readonly Notice[] {
-    return [...(this.#host?.list() ?? []), ...this.#agent()];
+    return [...(this.#host?.list() ?? []), ...this.#agent(), ...this.#paused().map(pausedNotice)];
   }
 
   #agent(): readonly Notice[] {
     const moved = this.#settings.state.value?.moved;
     return moved?.length && !this.#hidden ? [movedNotice(moved)] : [];
+  }
+
+  #paused(): readonly GuestSeat[] {
+    const seats = this.#guests?.value ?? [];
+    return seats.filter(({ id, paused }) => paused !== undefined && this.#seen.get(id) !== paused);
   }
 
   #hosts(id: string): Notice | undefined {
@@ -69,6 +98,11 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
     if (hosted) {
       if (hosted.dismissible !== false) this.#host?.dismiss(id);
       return;
+    }
+    const seat = this.#paused().find((one) => pausedNotice(one).id === id);
+    if (seat) {
+      this.#seen.set(seat.id, seat.paused);
+      this.emit('notices', this.list());
     }
     if (id !== KEYS_MOVED) return;
     this.#hidden = true;

@@ -497,7 +497,7 @@ test('when every cone is frozen, a start that stops right after making the fresh
   );
 });
 
-test('a session left with no cone and no frozen record but with a guest seat starts a fresh cone on a new conversation, says so in the monitor once, and keeps the seat refused', async (t) => {
+test('a session left with no cone and no frozen record but with a guest seat starts a fresh cone on a new conversation, says so in the monitor once, and ends the seat, so its link is refused and nothing of the guest reaches the fresh cone', async (t) => {
   const page = await chrome.page(t);
   const directory = `/.slicc/freezer-orphan-${Date.now()}`;
   const seat = {
@@ -524,7 +524,12 @@ test('a session left with no cone and no frozen record but with a guest seat sta
     await until(() => cones().length, 'the cones');
     const out = { cones: cones(), holding: await holding('First.') };
     out.problems = await problems();
-    out.guest = await guestSays('seat-old', 'Are you there?');
+    const sent = guestSays('seat-old', 'Are you there?');
+    out.guest = await sent.catch(({ code, message }) => `${code}: ${message}`);
+    const { local } = globalThis.f;
+    out.seats = local.guests.value.map(({ id, agentId }) => `${id} on ${agentId}`);
+    out.fresh = local.views.value['cone-3'].entries.map(({ kind }) => kind);
+    out.waiting = local.views.value['cone-3'].docs['pi.inbox']?.items?.length ?? 0;
     const again = await restart();
     await until(() => globalThis.f.cones().length, 'the cones after the restart');
     out.afterRestart = globalThis.f.cones();
@@ -538,7 +543,13 @@ test('a session left with no cone and no frozen record but with a guest seat sta
   assert.deepEqual(seen.problems, [
     'cone-3: No cone was left but scoops or guest seats were, so sliccy (cone-3) started on a new conversation instead of the first cone’s.',
   ]);
-  assert.equal(seen.guest, GONE);
+  assert.equal(seen.guest, "EACCES: This guest link isn't valid any more.");
+  assert.deepEqual(seen.seats, []);
+  assert.deepEqual(
+    seen.fresh.filter((kind) => /^pi\.user$|guest|tainted/.test(kind)),
+    []
+  );
+  assert.equal(seen.waiting, 0);
   assert.deepEqual(seen.afterRestart, ['cone-3']);
   assert.equal(seen.reportedAgain, 0);
 });

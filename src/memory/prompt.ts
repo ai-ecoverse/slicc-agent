@@ -18,6 +18,11 @@ import { GLOBAL, type MemoryFiles, type Place, placeOf, rolePlace, type Written 
 
 export const MEMORY_WRITE = 'memory_write';
 
+export const folderOf = (
+  env: { instructions?: string | undefined; cwd: string } | undefined,
+  home: string
+): string => env?.instructions ?? env?.cwd ?? home;
+
 export type Host = {
   harness: Harness;
   agents: Agents;
@@ -108,7 +113,7 @@ export function contextSection(ready: Promise<Host>) {
     const loaded = await loadContextFiles(
       host.env,
       {
-        cwd: input.env?.cwd ?? host.home,
+        cwd: folderOf(input.env, host.home),
         agentDir: host.agentDir ?? `${host.home}/.pi/agent`,
         ...flags,
         check: (path, bytes) => host.trust.file(path, bytes, context),
@@ -172,7 +177,7 @@ export function memorySection(ready: Promise<Host>) {
       host,
       who,
       writes,
-      input.env?.cwd ?? host.home,
+      folderOf(input.env, host.home),
       context
     );
     const rendered = await scrubTexts(

@@ -18,10 +18,12 @@ import {
 } from '@earendil-works/pi-durable';
 import { canonical, scrubbedArguments, shownArguments, summaryOf } from '../approvals/arguments.ts';
 import type { Approval, Approvals } from '../approvals/index.ts';
-import { REASONS, scoopTier } from '../approvals/record.ts';
+import { type ApprovalRequester, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
 import { withoutIntent } from '../intent/said.ts';
+import type { GuestAccounts } from './accounts.ts';
 import { GATED_KIND, TAINTED_KIND } from './attribution.ts';
+import { type Asked, type FileMemo, GUEST_FILE_MEMO, guestReads } from './files.ts';
 import { type GuestPolicy, gateKind, gateRefusal } from './policy.ts';
 import { type AlwaysTool, GuestsDoc, isGate, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
@@ -41,9 +43,17 @@ export const GATE_REASONS = {
   unanswered: 'Nobody approved this tool call in a run a guest started in time.',
   unroutable: "The cone can't review a tool call it is itself waiting on.",
   withdrawn: 'The review of this tool call was withdrawn.',
+  several:
+    "This run has messages of two guests, so its tool calls don't run. Ask again in a new one.",
+  outdated: "This SLICC can't run a guest's tools yet. Reload SLICC to update it.",
+  tool: "This tool isn't available in a run a guest started.",
+  paused: 'Tools for guests are paused. The owner can see why.',
 } as const;
 
+export type GuestWork = Pick<GuestAccounts, 'active' | 'refusal' | 'asked' | 'file'>;
+
 export interface GateHost {
+  accounts?: GuestWork | undefined;
   approvals: Pick<Approvals, 'state' | 'request' | 'settled' | 'withdraw'>;
   policy(): GuestPolicy;
   now?: () => number;
@@ -57,6 +67,17 @@ export interface GuestToolGate {
 type Held = Pick<Harness, 'submission' | 'commit' | 'waitForTask' | 'snapshot'>;
 
 type Taint = { seat: SeatRecord | null; tier: string };
+
+export type Work = { seat: SeatRecord } | { why: string };
+
+export function workOf(seats: readonly (SeatRecord | null | undefined)[], at: number): Work {
+  const [seat, ...others] = new Map(seats.map((one) => [one?.id, one])).values();
+  if (others.length) return { why: GATE_REASONS.several };
+  if (!seat) return { why: GATE_REASONS.unknown };
+  return liveSeat(seat, at) ? { seat } : { why: GATE_REASONS.ended };
+}
+
+type Ready = { why: string; file?: undefined } | { why?: undefined; file?: Asked } | undefined;
 
 export { canonical, scrubbedArguments, summaryOf };
 
@@ -259,6 +280,18 @@ function settledEarly(
   return policy.always.tools && kept ? '' : null;
 }
 
+const requesterOf = ({ id, label }: SeatRecord, person: boolean): ApprovalRequester => ({
+  kind: 'guest',
+  name: label,
+  seat: id,
+  ...(person ? { guests: [id] } : {}),
+});
+
+function argumentsOf(call: ToolHookCall, file: Asked | undefined): Record<string, unknown> {
+  const given = withoutIntent(call.name, call.arguments);
+  return file ? { ...given, path: file.real ?? file.path } : given;
+}
+
 const ended = (status: string) => status === 'terminal' || status === 'completing';
 
 export function taskWatcher(harness: () => Pick<Held, 'waitForTask'> | undefined) {
@@ -298,17 +331,18 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
     taint: Taint,
     call: ToolHookCall,
     api: HookApi,
-    context: Context
+    context: Context,
+    file?: Asked
   ): Promise<string | undefined> => {
     const { seat } = taint;
     if (seat === null || !isGate(taint.tier)) return GATE_REASONS.unknown;
     const host = await awaitWithContext(bound, context);
     const policy = host.policy();
     const now = host.now ?? Date.now;
-    const args = withoutIntent(call.name, call.arguments);
+    const args = argumentsOf(call, file);
     const hash = await argumentsHash(canonical(args));
     const always = policy.always.tools;
-    const early = settledEarly(seat, taint.tier, policy, now(), call.name, hash);
+    const early = file ? null : settledEarly(seat, taint.tier, policy, now(), call.name, hash);
     if (early !== null) return early || undefined;
     const id = await api.memo<string>(
       `${GUEST_TOOL_MEMO}:${seat.id}:${taint.tier}`,
@@ -323,7 +357,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
         kind: 'guest-tool',
         seat: seat.id,
         agentId: seat.agentId,
-        requester: { kind: 'guest', name: seat.label, seat: seat.id },
+        requester: requesterOf(seat, file !== undefined),
         tier: taint.tier,
         detail: {
           tool: call.name,
@@ -345,7 +379,8 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
     const item = asked.state === 'pending' ? await host.approvals.settled(id, context) : asked;
     if (item.state !== 'approved') return reasonOf(item);
     if (!(await live())) return GATE_REASONS.ended;
-    if (item.answer === 'always' && always)
+    if (file) await api.memo<FileMemo>(GUEST_FILE_MEMO, { ...file, seat: seat.id }, context);
+    else if (item.answer === 'always' && always)
       await remember(seat.id, {
         approval: item.id,
         tool: call.name,
@@ -355,6 +390,24 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
         at: item.decidedAt ?? now(),
       });
     return undefined;
+  };
+  const ready = async (
+    taints: readonly Taint[],
+    call: ToolHookCall,
+    context: Context
+  ): Promise<Ready> => {
+    const { accounts, now = Date.now } = await awaitWithContext(bound, context);
+    if (!accounts?.active) return undefined;
+    const work = workOf(
+      taints.map(({ seat }) => seat),
+      now()
+    );
+    if ('why' in work) return work;
+    const why = await accounts.refusal(work.seat, call.name, context);
+    if (why !== undefined) return { why };
+    if (call.name !== 'read') return undefined;
+    const file = await accounts.asked(work.seat, call.arguments.path, context);
+    return file && ('why' in file ? file : { file });
   };
   const marked = async (conversationId: ConversationId, context: Context) => {
     const held = harness();
@@ -376,6 +429,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
   return {
     extension: defineExtension({
       name: GUEST_GUARD,
+      wraps: [guestReads(async () => (await bound).accounts)],
       hooks: [
         hook(GenerationTask, {
           async beforeRequest(_request, api, context) {
@@ -399,8 +453,10 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
             if (!taints.length) return undefined;
             await api.memo(GUEST_GATED_MEMO, true, context);
             if (!call.parent) await gatedCall(api.conversationId, call.id, context);
-            for (const taint of taints) {
-              const block = await review(taint, call, api, context);
+            const work = await ready(taints, call, context);
+            if (work?.why) return { block: work.why };
+            for (const taint of work?.file ? taints.slice(0, 1) : taints) {
+              const block = await review(taint, call, api, context, work?.file);
               if (block) return { block };
             }
             return undefined;

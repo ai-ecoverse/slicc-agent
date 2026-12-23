@@ -47,7 +47,7 @@ One tab at a time owns the worker (a Web Lock); other tabs and devices follow it
 
 - **Secrets never reach the worker or a model.** The agent sees placeholders, and every text that could reach a model or a device is scrubbed through the vault first, or held while the vault is unreachable. See [Credentials](#credentials).
 - **Seats decide powers.** A link's seat comes from the page that opened it, never from the client. View-only followers watch and answer approvals but can't drive; guests see one cone and can propose messages. See [Guest seats](#guest-seats).
-- **Guest work is reviewed.** Every tool call in a run a guest started, nested ones included, waits for a review. Revoking a seat withdraws its pending work.
+- **Guest work is reviewed and kept apart.** Every tool call in a run a guest started, nested ones included, waits for a review and works in a folder of the guest's own. Revoking a seat withdraws its pending work and stops its programs.
 - **Approvals have one authority.** The first decision wins, the judge never approves without a verdict, and sudo goes to a person by default. See [Approvals](#approvals).
 - **Scoops are confined by the kernel** only when kernel users are `enforce`, and are told so otherwise.
 - **Nothing third-party starts on its own.** Plugin MCP servers start off, and pi extensions load only after the owner approves their exact code.
@@ -84,7 +84,7 @@ serveConnections(self, openAgent({ models, model, storage }).then((agent) => hos
 
 The page owns the one kernel and the worker attaches to it (pass `kernel: { connect }` to `startAgent`), so a terminal's `ps` and `kill` reach what the agent started; `kill -- -<pgid>` stops a whole scoop.
 
-**Kernel users.** Give the kernel source `users` too, and each cone (`cone`, `cone-2`, …, in `sudo`) and scoop (`scoop-<handle>`, in its cone's group) works as its own kernel user. A cone reads its scoops' work; a scoop reads only what its cone shares (`chmod g+r`). Only `users: 'enforce'` confines a scoop. Shared configuration (settings, `mcp.json`, `AGENTS.md`, prompts, roles) is in `/etc/slicc/agent/`, which only root writes.
+**Kernel users.** Give the kernel source `users`, `groups` and `supports` too, and each cone (`cone`, `cone-2`, …, in `sudo`) and scoop (`scoop-<handle>`, in its cone's group) works as its own kernel user. A guest works as `guest-<id>` (see [Guest seats](#guest-seats)). A cone reads its scoops' work; a scoop reads only what its cone shares (`chmod g+r`). Only `users: 'enforce'` confines a scoop. Shared configuration (settings, `mcp.json`, `AGENTS.md`, prompts, roles) is in `/etc/slicc/agent/`, which only root writes.
 
 **Images from command output.** A stdout line that is exactly `<img:/absolute/path>` makes `bash` attach that PNG, JPEG, GIF or WebP to its result, read with the agent's own permissions, at most 4 per command. [slicc-capture](https://github.com/ai-ecoverse/slicc-capture) and [slicc-open](https://github.com/ai-ecoverse/slicc-open) print such lines. Runs a guest started never honour them.
 
@@ -226,7 +226,7 @@ Approvals cover a guest's message, every tool call in a guest's run, the owner's
 
 **A program SLICC can't identify is untrusted.** That is one running as a cone or scoop that carries no mark of the run, person or sprinkle that started it. Its `sudo` waits for a person and is shown as such a program, without the judge, Always or Run now, and starts no sudo timestamp. It can't capture the screen, camera or microphone, and `agent`, `memory` and SLICC's other commands refuse it. A cron job from before this rule keeps sending its cron licks; its cone is told once when anything else is refused, and setting the job up again fixes that.
 
-**A `sudo` from a guest's run says so.** It names the guest and the cone, and waits for a person, without the judge, Always or a sudo timestamp. When the guest's seat ends, it's withdrawn. A guest's run can't start a dream, change the cone's model or thaw a conversation.
+**A guest's programs have no `sudo`,** and can't start a dream, change the cone's model or thaw a conversation.
 
 **Changed instructions aren't followed.** SLICC doesn't use `AGENTS.md` files, skills, role memory, watches, webhooks or a `~/.slicc/crontab` changed while a guest's program, or one it can't identify, was running. It tells you which; to use one, save it again once that program has ended (in a skill, each changed file), also if you changed it in SLICC's file view.
 
@@ -240,9 +240,19 @@ Owner devices set it with `approvalPolicySet`: `sudo.approver` (`user`, or `agen
 
 ### Guest seats
 
-A guest seat is a revocable seat on one cone: the guest sees that cone's conversation from the invitation on, with the output of the owner's commands, and has a composer, nothing else. The owner mints one with a label, an expiry and two gates (who approves the guest's messages, and who approves tool calls in runs they start); the guest's page calls `connectGuest(endpoint)`. The model reads guest messages as a guest's, not the owner's.
+A guest seat is a revocable seat on one cone: the guest sees that cone's conversation from the invitation on, with the output of the owner's commands, and has a composer, nothing else. The owner mints one with a label, an expiry and two gates (who approves the guest's messages, and who approves tool calls in runs they start); the guest's page calls `connectGuest(endpoint)`. The model reads guest messages as a guest's, not the owner's, and a guest's message always gets a run of its own.
 
 **What came before the invitation never reaches the guest's page.** A line at the top says that the conversation began earlier. Sliccy still knows that part, so a guest can ask about it. To keep it apart, start a new conversation before inviting someone.
+
+Tools in a guest's run work as a kernel user of the guest's own, in an empty folder, `/home/guest-<id>`:
+
+- **Your files:** they can't be changed. When the agent needs to read one for a guest, you are asked each time, with the path. Files in linked folders can't be read for a guest yet.
+- **The guest's files:** your own runs can't open them, so results come in the conversation.
+- **Not available:** the internet (so nothing can be installed from npm or PyPI), `sudo`, the browser, memory and scoops. MCP servers work, with your review.
+- **When the seat ends,** because you revoke it, it expires or its conversations are deleted for good, the guest's run and programs stop. The folder stays. Moving the cone to the Freezer stops them too, and the seat goes on after thawing; restarting the agent stops a guest's programs.
+- **Paused:** while a folder you mounted is open to the guest, their tools don't run. A notice only you see names the folder.
+
+This needs `users: 'enforce'` and a kernel and page that support it; otherwise a guest's tools are refused, and the message says to reload SLICC. Without kernel users, guests' tools work as the agent, with your review.
 
 ### Credentials
 

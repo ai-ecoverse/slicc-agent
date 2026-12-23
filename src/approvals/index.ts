@@ -148,6 +148,7 @@ function mark(item: Approval, how: Settle, at: number) {
 
 const offered = (options: ApprovalsAttach, draft: ApprovalDraft): boolean => {
   if (draft.kind === 'owner-tool') return true;
+  if (personOnly(draft)) return false;
   return guestKind(draft.kind) && draft.kind !== 'capture'
     ? options.guestAlways?.(draft.kind) === true
     : false;

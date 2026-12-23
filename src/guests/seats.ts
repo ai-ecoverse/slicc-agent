@@ -68,6 +68,7 @@ export interface GuestSeat {
   gates: GuestGates;
   connected: boolean;
   pending: number;
+  paused?: string;
   alwaysTools: ShownAlwaysTool[];
   alwaysCaptures: AlwaysCapture[];
 }
@@ -128,9 +129,9 @@ export function checkDraft(
 
 export function seatIn(
   seats: Readonly<Record<string, SeatRecord>> | undefined,
-  id: string
+  id: string | null
 ): SeatRecord | undefined {
-  return seats && Object.hasOwn(seats, id) ? seats[id] : undefined;
+  return seats && id !== null && Object.hasOwn(seats, id) ? seats[id] : undefined;
 }
 
 export function liveSeat(seat: SeatRecord | undefined, now: number): boolean {

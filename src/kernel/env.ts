@@ -60,6 +60,8 @@ export interface KernelEnvOptions {
   tag?: (context: Context) => Promise<string | undefined>;
   writing?: Writing;
   abandonOnAbort?: boolean;
+  instructions?: string;
+  apart?: boolean;
 }
 
 export const STREAMED_READ = 8 * 1024 * 1024;
@@ -105,6 +107,7 @@ type FileResult<T> = Promise<Result<T, FileError>>;
 export class SliccKernelEnv implements ExecutionEnv {
   readonly id: string;
   readonly tmp: string;
+  readonly instructions: string | undefined;
   cwd: string;
   readonly #client: KernelClient;
   readonly #watchers = new Set<FileWatcher>();
@@ -113,6 +116,7 @@ export class SliccKernelEnv implements ExecutionEnv {
   readonly #groups: ProcessGroups | undefined;
   readonly #jobs: Jobs | undefined;
   readonly #owner: number | undefined;
+  readonly #apart: boolean;
   readonly #exports: Readonly<Record<string, string>> | undefined;
   readonly #hooks: ExecHooks;
   readonly #scrub: Scrub | undefined;
@@ -123,6 +127,8 @@ export class SliccKernelEnv implements ExecutionEnv {
     this.cwd = options.cwd;
     this.id = options.id ?? 'slicc-kernel';
     this.tmp = options.tmp ?? TMP;
+    this.instructions = options.instructions;
+    this.#apart = options.apart === true;
     this.#poll = options.watch ?? {};
     this.#activity = options.activity;
     this.#groups = options.groups;
@@ -467,11 +473,13 @@ export class SliccKernelEnv implements ExecutionEnv {
     context: Context,
     tracked: ((process: KernelProcess, tag?: string) => void) | undefined
   ): Promise<Result<ShellExecResult, ExecutionError>> {
-    for (let wait = groups.pending(owner); wait; wait = groups.pending(owner)) await wait;
-    const pgid = groups.shared(owner);
-    const release = pgid === undefined && groups.joins() ? groups.reserve(owner) : () => undefined;
+    const joins = groups.joins() && !this.#apart;
+    if (joins)
+      for (let wait = groups.pending(owner); wait; wait = groups.pending(owner)) await wait;
+    const pgid = joins ? groups.shared(owner) : undefined;
+    const release = pgid === undefined && joins ? groups.reserve(owner) : () => undefined;
     const spawned = (process: KernelProcess, tag?: string) => {
-      groups.track(owner, process, tag);
+      groups.track(owner, process, tag, this.#apart);
       tracked?.(process, tag);
       release();
     };
@@ -508,7 +516,13 @@ export type EnvTargetLike = {
   reads?: boolean;
 };
 
-export type EnvRoute = { client: KernelClient; home: string; cwd?: string; tmp?: string };
+export type EnvRoute = {
+  client: KernelClient;
+  home: string;
+  cwd?: string;
+  tmp?: string;
+  instructions?: string;
+};
 
 export function kernelEnvironment(
   client: KernelClient,
@@ -526,6 +540,7 @@ export function kernelEnvironment(
       ...rest,
       cwd: routed?.cwd ?? target.cwd ?? routed?.home ?? HOME,
       ...(routed?.tmp ? { tmp: routed.tmp } : {}),
+      ...(routed?.instructions ? { instructions: routed.instructions } : {}),
       ...(owner === undefined ? {} : { owner }),
       ...(owner !== undefined && tagOf ? { tag: (context: Context) => tagOf(owner, context) } : {}),
       ...(owner !== undefined && writingBy ? { writing: writingBy(owner) } : {}),

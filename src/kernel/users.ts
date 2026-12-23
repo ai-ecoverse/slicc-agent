@@ -39,7 +39,13 @@ export interface KernelGroups {
   removeMember(group: string, user: string): Promise<unknown>;
 }
 
-export interface UserConnect {
+export interface Limits {
+  sudo?: false;
+  spawn?: false;
+  readonly?: true;
+}
+
+export interface UserConnect extends Limits {
   user?: string;
   agentId?: string;
 }
@@ -48,10 +54,12 @@ export interface KernelSource {
   connect(options?: UserConnect): Promise<Transferable>;
   users?: KernelUsers;
   groups?: KernelGroups;
+  supports?(name: string): boolean;
 }
 
 export interface KernelAdmin {
   connect(options: UserConnect): Promise<MessagePort>;
+  supports(name: string): Promise<boolean>;
   users: KernelUsers;
   groups: KernelGroups;
   close(): void;
@@ -59,6 +67,7 @@ export interface KernelAdmin {
 
 type Op =
   | 'connect'
+  | 'supports'
   | 'users.add'
   | 'users.remove'
   | 'users.list'
@@ -88,6 +97,7 @@ function grouped(groups: KernelGroups | undefined, call: Call): Promise<unknown>
 async function perform(source: KernelSource, call: Call): Promise<unknown> {
   const users = source.users;
   if (call.op === 'connect') return source.connect(call.args[0] as UserConnect);
+  if (call.op === 'supports') return source.supports?.(call.args[0] as string) === true;
   if (call.op.startsWith('groups.')) return grouped(source.groups, call);
   if (!users) throw missing('users');
   if (call.op === 'users.add') return users.add(call.args[0] as UserSpec);
@@ -135,6 +145,7 @@ export function adminOver(port: PortEndpoint): KernelAdmin {
     });
   return {
     connect: (options) => call<MessagePort>('connect', options),
+    supports: async (name) => (await call<unknown>('supports', name)) === true,
     users: {
       add: (spec) => call<KernelUser>('users.add', spec),
       remove: (name, options) => call<boolean>('users.remove', name, options),
@@ -162,7 +173,8 @@ export type UserClient = KernelClient & {
 export interface UserClients {
   readonly users: KernelUsers;
   readonly groups: KernelGroups;
-  client(agentId: string, user: string): Promise<UserClient>;
+  supports(name: string): Promise<boolean>;
+  client(agentId: string, user: string, limits?: Limits): Promise<UserClient>;
   drop(agentId: string): Promise<void>;
   close(): Promise<void>;
 }
@@ -184,13 +196,14 @@ export function userClients(
   return {
     users: admin.users,
     groups: admin.groups,
-    client(agentId, user) {
+    supports: (name) => admin.supports(name),
+    client(agentId, user, limits = {}) {
       const known = held.get(agentId);
       if (known?.user === user) return known.client;
       if (known) void end(known, true);
       const entry: Held = {
         user,
-        client: admin.connect({ user, agentId }).then(attach),
+        client: admin.connect({ user, agentId, ...limits }).then(attach),
       };
       held.set(agentId, entry);
       entry.client.then(

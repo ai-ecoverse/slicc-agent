@@ -18,7 +18,7 @@ async function boot(page, { steps, clock = false, sudo = false }) {
       start.setDate(start.getDate() + 1);
       start.setHours(10, 59, 0, 0);
       const base = start.getTime();
-      const { bootKernel } = await import('/kernel.js');
+      const { agentSource, bootKernel, leftover } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const kernel = await bootKernel(
         {},
@@ -39,10 +39,7 @@ async function boot(page, { steps, clock = false, sudo = false }) {
             ])}`,
             { type: 'module' }
           ),
-        kernel: {
-          connect: (options) => kernel.connect(options?.user ? { user: options.user } : undefined),
-          users: kernel.users,
-        },
+        kernel: agentSource(kernel),
       });
       const until = (check, what) => when([changed, every(100)], check, what);
       const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -102,6 +99,7 @@ async function boot(page, { steps, clock = false, sudo = false }) {
         await until(() => !r.asked().some((item) => item.id === first.id), 'the answer');
         return first.summary;
       };
+      r.left = (command) => leftover(kernel, command);
       r.exists = async (path) => (await r.sh(`test -e ${path}`)).status === 0;
       globalThis.r = r;
     },
@@ -109,76 +107,88 @@ async function boot(page, { steps, clock = false, sudo = false }) {
   );
 }
 
-test("a guest run's background job that calls agent after the run ended still starts a gated scoop: its bash is asked, and a denied one never runs", async (t) => {
+test("a background job with a guest's mark that calls agent after the run ended starts a gated scoop: its bash is asked, and a denied one never runs", async (t) => {
   const page = await chrome.page(t);
   const left = "(sleep 2; agent --prompt 'bash touch /tmp/late-bg') > /dev/null 2>&1 &";
-  await boot(page, { steps: [bash(left), answer('Left.')] });
-  const seen = await staged(page, "a guest run's background job", async () => {
-    const { until, pause, open, guest, send, said, asked, decide, exists } = globalThis.r;
-    await open();
-    const anna = await guest();
-    await send(anna, 'Leave a job behind.');
-    const out = { asked: [await decide('once')] };
-    await until(() => said().includes('Left.'), 'the guest run to end');
-    await until(
-      async () =>
-        asked().some((item) => item.summary === 'touch /tmp/late-bg') ||
-        (await exists('/tmp/late-bg')),
-      'the late scoop'
-    );
-    out.ranUnasked = await exists('/tmp/late-bg');
-    if (!out.ranUnasked) out.asked.push(await decide('deny', 'Not after the run.'));
-    await pause(1000);
-    out.ran = await exists('/tmp/late-bg');
-    await anna.close();
-    return out;
-  });
+  await boot(page, { steps: [bash('sleep 3'), answer('Left.')] });
+  const seen = await staged(
+    page,
+    "a guest run's background job",
+    async (left) => {
+      const { until, pause, open, guest, send, said, asked, decide, exists } = globalThis.r;
+      await open();
+      const anna = await guest();
+      await send(anna, 'Leave a job behind.');
+      const out = { asked: [await decide('once')] };
+      await globalThis.r.left(left);
+      await until(() => said().includes('Left.'), 'the guest run to end');
+      await until(
+        async () =>
+          asked().some((item) => item.summary === 'touch /tmp/late-bg') ||
+          (await exists('/tmp/late-bg')),
+        'the late scoop'
+      );
+      out.ranUnasked = await exists('/tmp/late-bg');
+      if (!out.ranUnasked) out.asked.push(await decide('deny', 'Not after the run.'));
+      await pause(1000);
+      out.ran = await exists('/tmp/late-bg');
+      await anna.close();
+      return out;
+    },
+    left
+  );
   assert.equal(seen.ranUnasked, false);
-  assert.deepEqual(seen.asked, [left, 'touch /tmp/late-bg']);
+  assert.deepEqual(seen.asked, ['sleep 3', 'touch /tmp/late-bg']);
   assert.equal(seen.ran, false);
 });
 
-test("a crontab line a guest run's bash installs fires after the run as a gated cron lick: the cone run it starts has its bash asked", async (t) => {
+test("a crontab line a program with a guest's mark installs fires after the run as a gated cron lick: the cone run it starts has its bash asked", async (t) => {
   const page = await chrome.page(t);
   const install =
     "printf '# name: late\\n0 * * * * agent send cone --lick=cron after-run\\n' | crontab -";
   await boot(page, {
     clock: true,
-    steps: [bash(install), answer('Scheduled.'), bash('echo after-lick'), answer('Licked.')],
+    steps: [bash('sleep 3'), answer('Scheduled.'), bash('echo after-lick'), answer('Licked.')],
   });
-  const seen = await staged(page, 'a crontab line a guest run', async () => {
-    const { until, open, guest, send, said, asked, decide, sh, clock, base } = globalThis.r;
-    await open();
-    const anna = await guest();
-    await send(anna, 'Schedule a job.');
-    const out = { asked: [await decide('once')] };
-    await until(() => said().includes('Scheduled.'), 'the guest run to end');
-    out.table = (await sh('crontab -l', 'cone')).stdout;
-    await until(
-      async () => (await sh('cat /var/spool/cron/stamp')).stdout.includes('late'),
-      'the late job to be armed'
-    );
-    clock(base + 61_000);
-    const ran = () =>
-      (globalThis.r.local.views.value?.cone?.entries ?? []).some(
-        (entry) => entry.kind === 'pi.tool-result' && JSON.stringify(entry).includes('after-lick')
+  const seen = await staged(
+    page,
+    'a crontab line a guest run',
+    async (install) => {
+      const { until, open, guest, send, said, asked, decide, sh, clock, base } = globalThis.r;
+      await open();
+      const anna = await guest();
+      await send(anna, 'Schedule a job.');
+      const out = { asked: [await decide('once')] };
+      await (await globalThis.r.left(install)).exited;
+      await until(() => said().includes('Scheduled.'), 'the guest run to end');
+      out.table = (await sh('crontab -l', 'cone')).stdout;
+      await until(
+        async () => (await sh('cat /var/spool/cron/stamp')).stdout.includes('late'),
+        'the late job to be armed'
       );
-    await until(
-      () => asked().some((item) => item.summary === 'echo after-lick') || ran(),
-      'the cone run the cron lick starts'
-    );
-    out.ranUnasked = ran();
-    if (!out.ranUnasked) out.asked.push(await decide('once'));
-    await until(() => said().includes('Licked.'), 'the licked run');
-    await anna.close();
-    return out;
-  });
+      clock(base + 61_000);
+      const ran = () =>
+        (globalThis.r.local.views.value?.cone?.entries ?? []).some(
+          (entry) => entry.kind === 'pi.tool-result' && JSON.stringify(entry).includes('after-lick')
+        );
+      await until(
+        () => asked().some((item) => item.summary === 'echo after-lick') || ran(),
+        'the cone run the cron lick starts'
+      );
+      out.ranUnasked = ran();
+      if (!out.ranUnasked) out.asked.push(await decide('once'));
+      await until(() => said().includes('Licked.'), 'the licked run');
+      await anna.close();
+      return out;
+    },
+    install
+  );
   assert.match(seen.table, /agent send cone --lick=cron after-run/);
   assert.equal(seen.ranUnasked, false);
-  assert.deepEqual(seen.asked, [install, 'echo after-lick']);
+  assert.deepEqual(seen.asked, ['sleep 3', 'echo after-lick']);
 });
 
-test("a guest run's bash can't replay a clean agent call that is running: a request naming that call's pid starts a gated scoop, and the clean scoop isn't asked", async (t) => {
+test("a program with a guest's mark can't replay a clean agent call that is running: a request naming that call's pid starts a gated scoop, and the clean scoop isn't asked", async (t) => {
   const page = await chrome.page(t);
   const prompt = 'bash touch /tmp/replay-$$; while [ ! -e /tmp/release ]; do sleep 0.2; done';
   const forge = [
@@ -188,11 +198,11 @@ test("a guest run's bash can't replay a clean agent call that is running: a requ
     `printf '%s\\0' slicc-agent/2 agent '' / "$pid" '' 2 --prompt '${prompt}' > $dir/in/.tmp-$id`,
     'mv $dir/in/.tmp-$id $dir/in/$id',
   ].join('; ');
-  await boot(page, { steps: [bash(forge), answer('Forged.')] });
+  await boot(page, { steps: [bash('sleep 3'), answer('Forged.')] });
   const seen = await staged(
     page,
     "a guest run's bash can't replay",
-    async (prompt) => {
+    async ({ prompt, forge }) => {
       const { until, pause, open, guest, send, said, asked, decide, sh } = globalThis.r;
       await open();
       const clean = sh(`echo $$ > /tmp/clean-pid; exec agent --prompt '${prompt}'`, 'cone');
@@ -205,6 +215,7 @@ test("a guest run's bash can't replay a clean agent call that is running: a requ
       const anna = await guest();
       await send(anna, 'Replay it.');
       out.asked = [await decide('once')];
+      await globalThis.r.left(forge);
       await until(() => said().includes('Forged.'), 'the forging run');
       await until(
         async () =>
@@ -224,7 +235,7 @@ test("a guest run's bash can't replay a clean agent call that is running: a requ
       await anna.close();
       return out;
     },
-    prompt
+    { prompt, forge }
   );
   assert.equal(seen.cleanAsked, 0);
   assert.equal(seen.starts, 1);
@@ -234,7 +245,7 @@ test("a guest run's bash can't replay a clean agent call that is running: a requ
   assert.equal(seen.after, 1);
 });
 
-test("a guest run's leftover job can't replay a clean root agent call through sudo: the replayed scoop is asked, and the clean one isn't", async (t) => {
+test("a leftover job with a guest's mark can't replay a clean root agent call through sudo: the replayed scoop is asked, and the clean one isn't", async (t) => {
   const page = await chrome.page(t);
   const prompt = 'bash touch /tmp/root-replay-$$; while [ ! -e /tmp/release ]; do sleep 0.2; done';
   const forge = [
@@ -245,11 +256,11 @@ test("a guest run's leftover job can't replay a clean root agent call through su
     'mv $dir/in/.tmp-$id $dir/in/$id',
   ].join('; ');
   const left = `cat > /tmp/forge.sh <<'X'\n${forge}\nX\n(sleep 3; sudo bash /tmp/forge.sh) > /dev/null 2>&1 &`;
-  await boot(page, { sudo: true, steps: [bash(left), answer('Left.')] });
+  await boot(page, { sudo: true, steps: [bash('sleep 3'), answer('Left.')] });
   const seen = await staged(
     page,
     "a guest run's leftover job can't replay a clean root",
-    async (prompt) => {
+    async ({ prompt, left }) => {
       const { until, pause, open, guest, send, said, asked, decide, sh } = globalThis.r;
       await open();
       await until(
@@ -264,6 +275,7 @@ test("a guest run's leftover job can't replay a clean root agent call through su
       const anna = await guest();
       await send(anna, 'Leave a job behind.');
       out.asked = [await decide('once')];
+      await globalThis.r.left(left);
       await until(() => said().includes('Left.'), 'the guest run to end');
       await until(
         async () =>
@@ -278,7 +290,7 @@ test("a guest run's leftover job can't replay a clean root agent call through su
       await anna.close();
       return out;
     },
-    prompt
+    { prompt, left }
   );
   assert.equal(seen.cleanAsked, 0);
   assert.equal(seen.starts, 1);
