@@ -83,6 +83,9 @@ const over = ({ expiresAt }: Pick<Seat, 'expiresAt'>, at: number): boolean =>
 const TOOLS = new Set(['bash', 'read', 'write', 'edit', CODEMODE, TOOL_SEARCH_TOOL_NAME]);
 const OLD = new Set(['EPERM', 'ENOSYS']);
 
+type Opening = (account: Account) => [string, string, Limits];
+type Connected = { account: Account; client: UserClient };
+
 class Refused extends Error {}
 
 function reasonOf(error: unknown): string | undefined {
@@ -99,7 +102,8 @@ function pausing() {
     const { [id]: _, ...others } = paused.value;
     paused.replace(BACKGROUND_CONTEXT, why === undefined ? others : { ...others, [id]: why });
   };
-  const why = (id: string, error: unknown): string => {
+  const why = (id: string, error: unknown, context: Context): string => {
+    if (context.abortSignal?.aborted) throw error;
     const reason = reasonOf(error);
     if (reason === undefined) pause(id, (error as Error).message);
     return reason ?? GATE_REASONS.paused;
@@ -150,15 +154,15 @@ function onceStarted(start: Starting, seats: (context: Context) => Promise<SeatR
   return {
     begin: (records: readonly SeatRecord[], context: Context) =>
       run(records, context).finally(tried.resolve),
-    async begun(context: Context) {
-      await awaitWithContext(tried.promise, context);
+    async begun() {
+      await tried.promise;
       if (started) return;
       again ??= seats(BACKGROUND_CONTEXT)
         .then((records) => run(records, BACKGROUND_CONTEXT))
         .finally(() => {
           again = undefined;
         });
-      await awaitWithContext(again, context);
+      await again;
     },
   };
 }
@@ -174,23 +178,23 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const { paused, pause, why: whyNot } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
   const mounts = (context: Context) => rooted(root, 'cat /proc/mounts', context);
-  const prepare = async (seat: Seat, account: Account, context: Context) => {
+  const prepare = async (seat: Seat, account: Account) => {
     for (const [name, help] of Object.entries(NEEDED)) {
       if (await has(name)) continue;
       pause(seat.id, help);
       throw new Refused(GATE_REASONS.outdated);
     }
-    const kept = await readSeat(root, account, context);
+    const kept = await readSeat(root, account, BACKGROUND_CONTEXT);
     if (kept && over(kept, now())) throw new Refused(GATE_REASONS.ended);
-    if (!kept)
-      await writeSeat(root, account, { cone: seat.agentId, expiresAt: seat.expiresAt }, context);
+    const { agentId: cone, expiresAt } = seat;
+    if (!kept) await writeSeat(root, account, { cone, expiresAt }, BACKGROUND_CONTEXT);
     await users.users.add(specOf(account));
   };
-  const prepared = async (seat: Seat, context: Context): Promise<Account> => {
-    await begun(context);
+  const prepared = async (seat: Seat): Promise<Account> => {
+    await begun();
     const account = await accountOf(seat.id);
     if (gone.has(account.key)) throw new Refused(GATE_REASONS.ended);
-    const known = ready.get(account.key) ?? prepare(seat, account, context);
+    const known = ready.get(account.key) ?? prepare(seat, account);
     ready.set(account.key, known);
     await known.catch((error: unknown) => {
       if (ready.get(account.key) === known) ready.delete(account.key);
@@ -198,12 +202,8 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     });
     return account;
   };
-  const connected = async (
-    seat: Seat,
-    context: Context,
-    open: (account: Account) => [string, string, Limits]
-  ): Promise<{ account: Account; client: UserClient }> => {
-    const account = await prepared(seat, context);
+  const connect = async (seat: Seat, open: Opening): Promise<Connected> => {
+    const account = await prepared(seat);
     await rests.get(account.key);
     const [agentId, user, limits] = open(account);
     const made = await users.client(agentId, user, limits);
@@ -212,6 +212,8 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     await users.drop(agentId);
     throw new Refused(GATE_REASONS.ended);
   };
+  const connected = (seat: Seat, context: Context, open: Opening) =>
+    awaitWithContext(connect(seat, open), context);
   const work = (seat: Seat, context: Context) =>
     connected(seat, context, ({ work: id, user }) => [id, user, WORK]);
   const reads = (seat: Seat, context: Context) =>
@@ -260,14 +262,14 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
         const route = { client: theirs, home, cwd: home, tmp: `${home}/tmp` };
         return await guests({ ...route, instructions: own.cwd })(target, context);
       } catch (error) {
-        return refusing(own, whyNot(found.seat.id, error));
+        return refusing(own, whyNot(found.seat.id, error, context));
       }
     },
     refusal: async (seat, tool, context) => {
       if (!TOOLS.has(tool) && !mcpTool(tool)) return GATE_REASONS.tool;
       return work(seat, context).then(
         () => undefined,
-        (error: unknown) => whyNot(seat.id, error)
+        (error: unknown) => whyNot(seat.id, error, context)
       );
     },
     async asked(seat, raw, context) {
@@ -279,7 +281,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
         const { client: reader } = await reads(seat, context);
         return { path, real: await realOf(reader.fs, path) };
       } catch (error) {
-        return { why: whyNot(seat.id, error) };
+        return { why: whyNot(seat.id, error, context) };
       }
     },
     async file({ seat: id, real }, context) {
@@ -295,7 +297,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
         const env = new SliccKernelEnv(reader, { cwd: account.home, scrub: options.scrub });
         return { env: onlyFile(env, real), path: real };
       } catch (error) {
-        return { why: whyNot(id, error) };
+        return { why: whyNot(id, error, context) };
       }
     },
     async told(seat) {

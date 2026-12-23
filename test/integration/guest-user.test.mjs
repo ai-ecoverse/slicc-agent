@@ -49,6 +49,8 @@ async function boot(
       const { memoryFolder } = await import('/hostfs-memory.js');
       const r = {
         open: null,
+        held: {},
+        waiting: 0,
         broken: false,
         tries: 0,
         calls: {},
@@ -120,6 +122,11 @@ async function boot(
         port.start();
         return far;
       };
+      r.hold = async (what) => {
+        if (!r.held[what]) return;
+        r.waiting += 1;
+        await r.held[what].promise;
+      };
       const source = {
         connect: async (options) => {
           if (!options?.user) return kernel.connect();
@@ -129,6 +136,7 @@ async function boot(
             throw Object.assign(new Error(`${r.open} is open to guests, so none can work.`), {
               code: 'ENOTSUP',
             });
+          if (options.user.startsWith('guest-')) await r.hold('connect');
           const port = await kernel.connect({
             ...rest,
             tag: JSON.stringify({ kind: 'agent', agentId }),
@@ -141,6 +149,7 @@ async function boot(
         users: {
           mode: kernel.users.mode,
           list: async () => {
+            await r.hold('list');
             r.tries += Number(r.broken);
             if (r.broken) throw new Error('the users can’t be read');
             return kernel.users.list();
@@ -1029,3 +1038,53 @@ test("a guest's run that a restart interrupts goes on over a new connection once
   assert.deepEqual(seen.left, []);
   assert.equal(seen.late, 1);
 });
+
+for (const [what, held] of [
+  ['SLICC tries its start again', 'list'],
+  ['it connects', 'connect'],
+])
+  test(`a guest's call that is stopped while ${what} ends at once, doesn't tell the owner that tools are paused, and the next call works`, async (t) => {
+    const page = await chrome.page(t);
+    const script = [bash('echo first; id -un'), bash('echo second; id -un'), answer('Guest done.')];
+    await boot(page, { seats: [], tools: 'off', steps: script });
+    const seen = await staged(
+      page,
+      'a stopped call',
+      async ({ held, script }) => {
+        const { ask, said, until, results, userOf, start, seat } = r;
+        const { error } = await r.local.control.approvalPolicySet(
+          { guests: { allowedToolGates: ['user', 'off'] } },
+          BACKGROUND_CONTEXT
+        );
+        if (error) throw new Error(error);
+        await seat('Anna');
+        if (held === 'list') {
+          r.broken = true;
+          await r.owner.release();
+          await start(script);
+          r.broken = false;
+        }
+        const told = [];
+        r.model.notices.on('notices', (list) => told.push(...list.map(({ body }) => body)));
+        r.held[held] = Promise.withResolvers();
+        await ask('Anna', 'Go.');
+        await until(() => r.waiting, 'the call to wait');
+        await r.local.control.abort(BACKGROUND_CONTEXT);
+        await until(() => !r.local.views.value.cone.docs['pi.live']?.run, 'the run to end');
+        const out = { user: await userOf('Anna'), stopped: results() };
+        r.held[held].resolve();
+        r.held = {};
+        await ask('Anna', 'Again.');
+        await said('Guest done.');
+        Object.assign(out, { results: results(), told });
+        out.paused = r.local.guests.value.map(({ paused }) => paused ?? null);
+        await r.stop();
+        return out;
+      },
+      { held, script }
+    );
+    assert.doesNotMatch(seen.stopped.join('\n'), /paused|first/);
+    assert.equal(seen.results.at(-1), `second\n${seen.user}\n`);
+    assert.deepEqual(seen.told, []);
+    assert.deepEqual(seen.paused, [null]);
+  });
