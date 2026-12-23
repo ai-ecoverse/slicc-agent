@@ -1,0 +1,140 @@
+import type { Context } from '@earendil-works/chord/context';
+import { type Repo, reposOf } from '../changes/repo.ts';
+import { within } from '../dreams/paths.ts';
+import type { KernelClient, KernelFs } from '../kernel/client.ts';
+import { SliccKernelEnv } from '../kernel/env.ts';
+import { dirname } from '../kernel/paths.ts';
+import { each } from './compare.ts';
+import { Refusal } from './folder-types.ts';
+import { folded } from './names.ts';
+import { holdsCredentials, namedSecret } from './suspects.ts';
+
+export type Why = 'secret' | 'link' | 'large' | 'special' | 'hidden' | 'repository' | 'unreadable';
+
+export type Left = { path: string; why: Why };
+
+export type Listing = { files: string[]; ignored: string[]; skipped: number; left: Left[] };
+
+export const MAX_COPIED = 20_000;
+
+const GIT_FAILED =
+  "Git couldn't list the files of this folder, so SLICC can't tell which ones it ignores. Try `git status` there first.";
+export const TOO_MANY = `This folder has more than ${MAX_COPIED.toLocaleString('en-US')} files. Pick a smaller one.`;
+
+const ENVIRONMENT = 'pyvenv.cfg';
+
+const isGit = (name: string): boolean => folded(name) === '.git';
+
+const isInstalled = (name: string): boolean => folded(name) === 'node_modules';
+
+const topOf = (root: string): string => root.split('/').slice(0, 3).join('/');
+
+async function inRepository(fs: KernelFs, root: string): Promise<boolean> {
+  const top = topOf(root);
+  for (let at = root; within(at, top); at = dirname(at))
+    if ((await fs.readdir(at)).some(isGit)) return true;
+  return false;
+}
+
+function repositoryAt(client: KernelClient, root: string, home: string, context: Context) {
+  const env = new SliccKernelEnv(client, { cwd: '/' });
+  const users = { users: true, homeOf: () => home, envFor: async () => env };
+  return reposOf(env, users).open(root, context);
+}
+
+async function named(repo: Repo, args: readonly string[], context: Context): Promise<string[]> {
+  const ran = await repo.git(['ls-files', '-z', '--exclude-standard', ...args], context);
+  if (ran.code !== 0) throw new Refusal(GIT_FAILED);
+  return [...new Set(ran.out.split('\0').filter(Boolean))];
+}
+
+const isFolder = (path: string): boolean => path.endsWith('/');
+
+async function withGit(repo: Repo, context: Context): Promise<Listing> {
+  const all = await named(repo, ['--cached', '--others'], context);
+  const ignored = await named(repo, ['--others', '--ignored', '--directory'], context);
+  return {
+    files: all.filter((path) => !isFolder(path)),
+    ignored: ignored.filter((path) => !isFolder(path)),
+    skipped: ignored.filter(isFolder).length,
+    left: all.filter(isFolder).map((path) => ({ path: path.slice(0, -1), why: 'repository' })),
+  };
+}
+
+async function withoutGit(fs: KernelFs, root: string, signal?: AbortSignal): Promise<Listing> {
+  const found: Listing = { files: [], ignored: [], skipped: 0, left: [] };
+  let level = [''];
+  const entry = async (dir: string, name: string): Promise<string | undefined> => {
+    const path = dir ? `${dir}/${name}` : name;
+    const { isDirectory } = await fs.lstat(`${root}/${path}`);
+    if (isInstalled(name)) found.skipped += 1;
+    else if (name.startsWith('.') && (isDirectory || !namedSecret(name)))
+      found.left.push({ path, why: holdsCredentials(name) ? 'secret' : 'hidden' });
+    else if (isDirectory) return path;
+    else found.files.push(path);
+    return undefined;
+  };
+  while (level.length) {
+    const next: string[] = [];
+    await each(level, async (dir) => {
+      signal?.throwIfAborted();
+      const names = await fs.readdir(dir ? `${root}/${dir}` : root).catch(() => null);
+      if (!names) found.left.push({ path: dir, why: 'unreadable' });
+      else if (dir && names.includes(ENVIRONMENT)) found.skipped += 1;
+      else if (names.some(isGit)) found.left.push({ path: dir, why: 'repository' });
+      else
+        for (const name of names) {
+          const inner = await entry(dir, name);
+          if (inner) next.push(inner);
+        }
+      if (found.files.length > MAX_COPIED) throw new Refusal(TOO_MANY);
+    });
+    level = next;
+  }
+  return found;
+}
+
+function folderNamed(path: string, wanted: (name: string) => boolean): string | undefined {
+  const parts = path.split('/');
+  const at = parts.findIndex((part, i) => i < parts.length - 1 && wanted(part));
+  return at < 0 ? undefined : parts.slice(0, at + 1).join('/');
+}
+
+function sorted({ files, ignored, skipped, left }: Listing): Listing {
+  const installed = new Set<string>();
+  const credentials = new Set<string>();
+  const environments = files
+    .filter((path) => path.endsWith(`/${ENVIRONMENT}`))
+    .map((path) => path.slice(0, -ENVIRONMENT.length - 1));
+  const plain = files.filter((path) => {
+    const secret = folderNamed(path, holdsCredentials);
+    if (secret !== undefined) credentials.add(secret);
+    const packages =
+      folderNamed(path, isInstalled) ?? environments.find((folder) => within(path, folder));
+    if (packages !== undefined) installed.add(packages);
+    return secret === undefined && packages === undefined;
+  });
+  return {
+    files: plain,
+    ignored,
+    skipped: skipped + installed.size,
+    left: [...left, ...[...credentials].map((path): Left => ({ path, why: 'secret' }))],
+  };
+}
+
+export async function listed(
+  client: KernelClient,
+  root: string,
+  home: string,
+  context: Context
+): Promise<Listing> {
+  const { fs } = client;
+  const plain = !(await inRepository(fs, root));
+  const repo = plain ? null : await repositoryAt(client, root, home, context);
+  if (!plain && !repo) throw new Refusal(GIT_FAILED);
+  const found = sorted(
+    repo ? await withGit(repo, context) : await withoutGit(fs, root, context.abortSignal)
+  );
+  if (found.files.length > MAX_COPIED) throw new Refusal(TOO_MANY);
+  return found;
+}

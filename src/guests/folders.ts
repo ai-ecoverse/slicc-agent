@@ -40,6 +40,7 @@ import {
 import { type OwnerSideOptions, ownerSide, type Target } from './into.ts';
 import { unseenIn } from './names.ts';
 import { DAY_MS } from './policy.ts';
+import { type PreviewsOptions, previews } from './previews.ts';
 import { groupOf, type Row, rowsOf, settledIn, versionOf } from './rows.ts';
 import { GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
@@ -49,6 +50,7 @@ export interface GuestFoldersOptions extends OwnerSideOptions {
   floor?: State<VaultState>;
   now?: () => number;
   reloadMs?: number;
+  free?: PreviewsOptions['free'];
 }
 
 export const KEPT_MS = 7 * DAY_MS;
@@ -258,6 +260,8 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
   const serial = queue();
   const owner = ownerSide(options);
   const records = recordsOf(harness);
+  const { floor, free } = options;
+  const { offered, preview } = previews({ owner, around: accounts.around, floor, free });
 
   const pickedFor = async (seat: SeatRecord, context: Context): Promise<Target | null> => {
     const { into } = await records.of(seat.id, context);
@@ -409,6 +413,8 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
           }))
         );
       }).catch(plainly),
+    offered: (agentId, context) => offered(String(agentId), context).catch(plainly),
+    preview: (agentId, path, context) => preview(String(agentId), String(path), context),
     close() {
       opened = undefined;
       off();

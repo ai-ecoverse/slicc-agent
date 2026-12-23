@@ -1,0 +1,161 @@
+import { awaitWithContext, type Context, withCancel } from '@earendil-works/chord/context';
+import { scrubValues } from '../secrets/scrub.ts';
+import type { VaultState } from '../secrets/vault.ts';
+import { vaultHold } from '../secrets/view.ts';
+import type { State } from '../state.ts';
+import { type Checked, checked, type Entry, type Link } from './checking.ts';
+import { within } from './clean-up.ts';
+import { type Around, absent } from './compare.ts';
+import { type FolderPreview, Refusal, said } from './folder-types.ts';
+import type { OwnerSide, Target } from './into.ts';
+import { listed } from './listing.ts';
+
+export type Previewed = {
+  agentId: string;
+  path: string;
+  files: Entry[];
+  links: Link[];
+  secrets: ReadonlyMap<string, Entry>;
+};
+
+export interface PreviewsOptions {
+  owner: Pick<OwnerSide, 'place' | 'homeOf'>;
+  around(context: Context): Promise<Around>;
+  floor?: State<VaultState> | undefined;
+  free?: (() => Promise<number | undefined>) | undefined;
+}
+
+const KEPT = 10;
+const SHOWN = 200;
+const OFFERED = 100;
+const PREVIEW_MS = 5 * 60_000;
+const OFFER_MS = 15_000;
+const MB = 1024 * 1024;
+
+const LOCKED =
+  "Unlock the vault first. Without it, SLICC can't check these files for your secrets.";
+const WAITING = "The vault isn't ready yet, and SLICC needs it to check these files. Try again.";
+const NO_FOLDER = 'There is no such folder.';
+const REPLACED = 'Another folder was picked since.';
+const TOO_SLOW = 'Checking this folder takes more than 5 minutes. Pick a smaller one.';
+
+class Held extends Refusal {}
+
+export async function freeSpace(): Promise<number | undefined> {
+  const estimate = await globalThis.navigator?.storage?.estimate?.().catch(() => undefined);
+  if (estimate?.quota === undefined || estimate.usage === undefined) return undefined;
+  return estimate.quota - estimate.usage;
+}
+
+export async function spaceFor(
+  bytes: number,
+  free: PreviewsOptions['free'] = freeSpace
+): Promise<void> {
+  const left = await free();
+  const needed = 2 * bytes;
+  if (left === undefined || left >= needed) return;
+  const [want, have] = [needed, left].map((size) => Math.ceil(size / MB));
+  throw new Refusal(`A copy needs ${want} MB of free space, and this browser has ${have} MB.`);
+}
+
+export const unlocked = (floor: State<VaultState> | undefined) => (): void => {
+  const hold = vaultHold(floor?.value);
+  if (hold) throw new Held(hold.reason === 'locked' ? LOCKED : WAITING);
+};
+
+const none = (path: string): FolderPreview => ({ path, files: 0, bytes: 0, ignored: 0, left: [] });
+
+const sizeOf = (files: readonly Entry[]): number => files.reduce((sum, { size }) => sum + size, 0);
+
+function rowsOf({ secrets, left }: Checked, handles: ReadonlyMap<Entry, string>) {
+  const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : 1);
+  const never = left.filter(({ why }) => why === 'secret');
+  const others = left.filter(({ why }) => why !== 'secret');
+  return [
+    ...[...secrets].sort(byPath).map((secret) => ({
+      path: secret.path,
+      why: 'secret' as const,
+      found: secret.found,
+      handle: handles.get(secret) as string,
+    })),
+    ...never.sort(byPath),
+    ...others.sort(byPath),
+  ];
+}
+
+export function previews({ owner, around, floor, free }: PreviewsOptions) {
+  const kept = new Map<string, Previewed>();
+  const going = new Map<string, (reason: Error) => void>();
+  const open = unlocked(floor);
+  const placed = async (agentId: string, path: string, context: Context): Promise<Target> => {
+    const to = await owner.place(path, { agentId }, await around(context));
+    const stat = await to.client.fs.lstat(to.into).catch((error: unknown) => absent(error, null));
+    if (!stat?.isDirectory) throw new Refusal(NO_FOLDER);
+    return to;
+  };
+  const look = async (agentId: string, path: string, context: Context): Promise<FolderPreview> => {
+    open();
+    const { client, into, home } = await placed(agentId, path, context);
+    const listing = await listed(client, into, home, context);
+    const seen = await checked(client.fs, into, listing, { open }, context);
+    const bytes = sizeOf(seen.files);
+    await spaceFor(bytes, free);
+    const handles = new Map(seen.secrets.map((secret) => [secret, crypto.randomUUID()]));
+    const rows = rowsOf(seen, handles);
+    const signal = context.abortSignal ? { signal: context.abortSignal } : {};
+    const shown = await scrubValues({ path: into, left: rows.slice(0, SHOWN) }, signal);
+    open();
+    const { files, links, ignored } = seen;
+    const result: FolderPreview = {
+      ...shown,
+      files: files.length + links.length,
+      bytes,
+      ignored,
+      ...(rows.length > SHOWN ? { more: rows.length - SHOWN } : {}),
+    };
+    if (!result.files && !seen.secrets.length) return result;
+    const handle = crypto.randomUUID();
+    const secrets = new Map([...handles].map(([entry, one]) => [one, entry]));
+    kept.set(handle, { agentId, path: into, files, links, secrets });
+    const [oldest] = kept.keys();
+    if (kept.size > KEPT) kept.delete(oldest as string);
+    return { ...result, handle };
+  };
+  return {
+    find: (handle: string): Previewed | undefined => kept.get(handle),
+    async preview(agentId: string, path: string, context: Context): Promise<FolderPreview> {
+      going.get(agentId)?.(new Refusal(REPLACED));
+      const { context: using, cancel } = withCancel(context);
+      going.set(agentId, cancel);
+      const timer = setTimeout(() => cancel(new Refusal(TOO_SLOW)), PREVIEW_MS);
+      try {
+        return await awaitWithContext(look(agentId, path, using), using);
+      } catch (error) {
+        const locked = error instanceof Held && vaultHold(floor?.value)?.reason === 'locked';
+        return { ...none(path), refused: said(error), ...(locked ? { locked: true } : {}) };
+      } finally {
+        clearTimeout(timer);
+        if (going.get(agentId) === cancel) going.delete(agentId);
+      }
+    },
+    offered: (agentId: string, context: Context): Promise<string[]> =>
+      within(OFFER_MS, context, async (using) => {
+        open();
+        const { client, home } = await owner.homeOf({ agentId });
+        const found: string[] = [];
+        for (const dir of [home, '/mnt']) {
+          const names = await client.fs.readdir(dir).catch(() => []);
+          for (const name of names.sort()) {
+            if (found.length >= OFFERED) break;
+            const path = `${dir}/${name}`;
+            const to = await placed(agentId, path, using).catch(() => null);
+            if (to?.into === path) found.push(path);
+          }
+        }
+        const shown = await scrubValues(found);
+        return found.filter((path, at) => shown[at] === path);
+      }),
+  };
+}
+
+export type Previews = ReturnType<typeof previews>;
