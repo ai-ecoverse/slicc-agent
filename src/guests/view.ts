@@ -126,8 +126,8 @@ export function guestView(
 ): ConversationView {
   if (!view) return EMPTY_VIEW;
   const since = sinceStart(seat, placed);
-  const told = view.entries.filter((entry) => SHOWN.has(entry.kind));
-  const entries = told.filter(since.entry);
+  const told = view.entries.filter((entry) => SHOWN.has(entry.kind) || entry.kind === 'slicc.v6');
+  const entries = told.filter((entry) => SHOWN.has(entry.kind) && since.entry(entry));
   const docs: Record<string, JsonObject> = {};
   const live = view.docs['pi.live'] as Live | undefined;
   if (live) docs['pi.live'] = since.live(live) as JsonObject;

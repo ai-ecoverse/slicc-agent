@@ -569,6 +569,7 @@ export async function createAgentSettings(
       budget: held[0] ?? null,
       budgets: held,
       ...(options.intents ? { toolIntents: true } : {}),
+      guestsFromInvite: true,
       ...(moved?.state.value?.length
         ? { moved: moved.state.value.map((name) => ({ ...name })) }
         : {}),

@@ -1702,3 +1702,35 @@ test('a failed import shows its path and error to devices only scrubbed, and mas
   for (const text of seen.after) assert.ok(!text.includes('LATE-IMPORT'), text);
   assert.equal(seen.last, `${dir}/${proxyId(791)} isn't a SLICC 6 upgrade in /slicc-v6-upgrade`);
 });
+
+test('a guest invited to a conversation imported from SLICC 6 gets the line that it began earlier and nothing of it, then what follows', async (t) => {
+  const page = await booted(t);
+  await upload(page, '/tmp/profile.zip', profile());
+  const seen = await staged(page, 'a guest on an imported conversation', async () => {
+    await window.imported('/tmp/profile.zip');
+    const { connection, owner, agent } = window;
+    const { id } = await connection.control.thaw('frozen-1', BACKGROUND_CONTEXT);
+    await agent.select(id);
+    const guest = { id: 'seat-1', label: 'Anna' };
+    const { error } = await connection.control.guestOpen(
+      { ...guest, agentId: id, expiresAt: null, gates: { messages: 'off', tools: 'user' } },
+      BACKGROUND_CONTEXT
+    );
+    if (error) throw new Error(error);
+    const link = await connectGuest(await owner.port({ guest }));
+    const { agent: shown } = createAgentModel(link);
+    await shown.ready();
+    const texts = () => shown.messages(id).map((message) => [message.role, message.text ?? '']);
+    const out = { joined: texts() };
+    await connection.prompt('later-ask');
+    await when([link.transcript], () => texts().length === 3, 'the guest to see the answer');
+    out.sees = texts();
+    out.owner = agent.messages(id).some((message) => message.text?.includes('deploy script'));
+    await link.close();
+    return out;
+  });
+  const line = ['system', 'The conversation began earlier.'];
+  assert.deepEqual(seen.joined, [line]);
+  assert.deepEqual(seen.sees, [line, ['user', 'later-ask'], ['assistant', '']]);
+  assert.equal(seen.owner, true);
+});

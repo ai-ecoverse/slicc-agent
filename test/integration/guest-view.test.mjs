@@ -516,3 +516,26 @@ test('a guest seat from an older version starts at the time it was created: its 
   assert.deepEqual(seen.leaks, [false, false]);
   assert.ok(seen.owner.includes('owner: First.'));
 });
+
+for (const [agent, options, shown] of [
+  ['this agent', { steps: [] }, true],
+  ['this agent without accounts', { query: 'answer=Hello.' }, true],
+  ['an older agent', { query: 'older-settings' }, false],
+])
+  test(`the page on every owner device learns whether guests see the conversation only from their invitation on: ${shown} with ${agent}`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(page, options);
+    const seen = await staged(page, 'the owner devices', async () => {
+      const { owner, model } = globalThis.r;
+      const out = [model.guests.fromInvite()];
+      for (const more of [{ pages: false }, { pages: false, readOnly: true }]) {
+        const device = track(await connectAgent(await owner.port(more)));
+        const other = createAgentModel(device);
+        await other.agent.ready();
+        out.push(other.guests.fromInvite());
+        await device.close();
+      }
+      return out;
+    });
+    assert.deepEqual(seen, [shown, shown, shown]);
+  });

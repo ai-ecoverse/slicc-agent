@@ -9,6 +9,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 import { createRegistry, defineExtension, section } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
+import { noSettings } from '../../../src/host.ts';
 import {
   attachApprovals,
   hostAgent,
@@ -18,6 +19,7 @@ import {
   openOpfsSqliteStorage,
   serveConnections,
 } from '../../../src/index.ts';
+import { createState } from '../../../src/state.ts';
 
 const params = new URL(self.location.href).searchParams;
 const faux = fauxProvider(
@@ -155,6 +157,9 @@ async function start() {
     ...(clock ? { now: clock.now, setTimer: clock.setTimer } : {}),
   };
   if (params.has('native')) return hostAgent(agent);
+  const older = params.has('older-settings')
+    ? { settings: { ...noSettings, state: createState({ models: [], accounts: [] }) } }
+    : {};
   const level = Number(params.get('judge-level'));
   const judge = level
     ? {
@@ -173,6 +178,7 @@ async function start() {
       }
     : undefined;
   return hostAgent(agent, {
+    ...older,
     approvals: await attachApprovals({
       harness,
       ...ttlMs,
