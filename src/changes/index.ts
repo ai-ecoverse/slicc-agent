@@ -263,7 +263,8 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
   const { env } = options;
   const panel = new ChangePanel(options.floor);
   const places = reposOf(env, options.users);
-  let repos: string[] | null = null;
+  let repos: string[] = [];
+  let moved = true;
   let opened: Promise<void> | null = null;
   let watcher: FileWatcher | undefined;
   let stop = () => undefined as void;
@@ -277,12 +278,19 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
   const hasGit = (context: Context) =>
     places.hasGit(Object.keys(options.agents.state().cones), context);
   const missing = () => {
-    repos = null;
+    repos = [];
+    moved = true;
     panel.load({ unavailable: NO_GIT, changes: [] });
   };
   const scan = async (context: Context) => {
-    if (!repos?.length && !(await hasGit(context))) return missing();
-    repos ??= await discover(options, places, context);
+    if ((moved || !repos.length) && !(await hasGit(context))) return missing();
+    if (moved) {
+      moved = false;
+      repos = await discover(options, places, context).catch((error: unknown) => {
+        moved = true;
+        throw error;
+      });
+    }
     const changes: Working[] = [];
     const live: string[] = [];
     let checked = false;
@@ -344,17 +352,16 @@ export function attachChanges(options: ChangesOptions): ChangesRuntime {
     const watched = await env.watch(
       WATCHED.map((path) => ({ path, recursive: true, exclude: { names: ['node_modules'] } })),
       (change) => {
-        const known = repos ?? [];
-        const paths = 'paths' in change ? change.paths.filter((path) => !noise(path, known)) : null;
+        const paths = 'paths' in change ? change.paths.filter((path) => !noise(path, repos)) : null;
         if (paths?.length === 0) return;
-        if (!paths || rediscovers(paths, known)) repos = null;
+        if (!paths || rediscovers(paths, repos)) moved = true;
         later(context);
       },
       context
     );
     watcher = watched.ok ? watched.value : undefined;
     stop = options.agents.onChange(() => {
-      repos = null;
+      moved = true;
       later(context);
     });
   };

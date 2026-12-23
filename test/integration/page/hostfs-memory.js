@@ -1,5 +1,6 @@
 import { serveHostfsPort } from '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js';
 
+const PING_MS = 15_000;
 const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code });
 const namesOf = (path) => path.split('/').filter(Boolean);
 const MODES = { directory: 0o40755, file: 0o100644, symlink: 0o120777 };
@@ -85,9 +86,12 @@ export function memoryFolder() {
     release: ({ fh }) => void handles.delete(fh),
     statfs: () => ({ bsize: 4096, blocks: 1 << 20, bfree: 1 << 20 }),
   };
-  return async () => {
+  let away = false;
+  const links = new Set();
+  const connect = async () => {
+    if (away) throw fail('ENOTCONN', 'the linked computer');
     const { port1, port2 } = new MessageChannel();
-    serveHostfsPort(port2, {
+    const stop = serveHostfsPort(port2, {
       capabilities: { checkedMkdir: true },
       token: 'memory',
       maxIo: 1 << 20,
@@ -103,12 +107,28 @@ export function memoryFolder() {
         all.set(bytes, offset);
         Object.assign(file, { bytes: all, mtime: Date.now() });
       },
-      watch: (signal, _onEvent, onOpen) =>
+      watch: (signal, onEvent, onOpen) =>
         new Promise((resolve) => {
-          signal.addEventListener('abort', resolve, { once: true });
+          const alive = setInterval(() => onEvent({ ping: 1 }), PING_MS);
+          const end = () => {
+            clearInterval(alive);
+            links.delete(stop);
+            resolve();
+          };
+          signal.addEventListener('abort', end, { once: true });
+          links.add(stop);
           onOpen();
         }),
     });
     return { port: port1, token: 'memory', capabilities: { checkedMkdir: true } };
   };
+  return Object.assign(connect, {
+    leave() {
+      away = true;
+      for (const stop of [...links]) stop();
+    },
+    comeBack() {
+      away = false;
+    },
+  });
 }
