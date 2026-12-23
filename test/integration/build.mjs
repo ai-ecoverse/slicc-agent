@@ -1,6 +1,8 @@
-import { copyFile, rm } from 'node:fs/promises';
+import { copyFile, readFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
+
+import { logged } from './changes-log.mjs';
 
 await rm('dist-test', { recursive: true, force: true });
 const page = {
@@ -36,6 +38,15 @@ const page = {
     'node:crypto': './test/integration/shims/node-only.js',
   },
   plugins: [
+    {
+      name: 'changes-log',
+      setup(build) {
+        build.onLoad({ filter: /src\/changes\/(index|git|panel)\.ts$/ }, async ({ path }) => ({
+          loader: 'ts',
+          contents: logged(path, await readFile(path, 'utf8')),
+        }));
+      },
+    },
     {
       name: 'lazy-bedrock',
       setup(build) {
