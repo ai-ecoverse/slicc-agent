@@ -143,10 +143,10 @@ async function boot(page, { guests = true, system, steps = [] } = {}) {
 }
 
 const LEAVE = [
-  ['clean', 'printf "PATH=/usr/bin:/bin\\n0 5 * * * echo mine\\n" | crontab -'],
-  ['guest', '{ crontab -l; echo "* * * * * sleep 77"; } | crontab -'],
-  ['clean', '{ crontab -l; echo "0 6 * * * echo later"; } | crontab -'],
-  ['none', '{ crontab -l; echo "0 7 * * * echo whose"; } | crontab -'],
+  ['clean', 'printf "PATH=/usr/bin:/bin\\n5 0 30 2 * echo mine\\n" | crontab -'],
+  ['guest', '{ crontab -l; echo "4 0 30 2 * sleep 77"; } | crontab -'],
+  ['clean', '{ crontab -l; echo "6 0 30 2 * echo later"; } | crontab -'],
+  ['none', '{ crontab -l; echo "7 0 30 2 * echo whose"; } | crontab -'],
   ['guest', 'sleep 1001 > /dev/null 2>&1 & disown'],
   ['none', 'sleep 1002 > /dev/null 2>&1 & disown'],
   ['clean', 'sleep 1003 > /dev/null 2>&1 & disown'],
@@ -155,7 +155,7 @@ const LEAVE = [
 
 test("after the update, SLICC ends what earlier guests' runs left running, turns off their scheduled jobs and those in /etc/crontab, and asks the owner about lines nobody is on record for", async (t) => {
   const page = await chrome.page(t);
-  await boot(page, { system: '0 8 * * * root echo system\n' });
+  await boot(page, { system: '8 0 30 2 * root echo system\n' });
   const seen = await staged(
     page,
     'the first start',
@@ -190,18 +190,18 @@ test("after the update, SLICC ends what earlier guests' runs left running, turns
   assert.deepEqual(seen.after, [1003, 1004]);
   assert.deepEqual(seen.table.split('\n'), [
     '# PATH=/usr/bin:/bin',
-    '# 0 5 * * * echo mine',
-    '# * * * * * sleep 77',
-    '0 6 * * * echo later',
-    '0 7 * * * echo whose',
+    '# 5 0 30 2 * echo mine',
+    '# 4 0 30 2 * sleep 77',
+    '6 0 30 2 * echo later',
+    '7 0 30 2 * echo whose',
   ]);
-  assert.equal(seen.system, '# 0 8 * * * root echo system');
+  assert.equal(seen.system, '# 8 0 30 2 * root echo system');
   const { programs, off, system, unknown, ...others } = seen.notices;
   assert.deepEqual(others, {});
   assert.match(programs, /: sleep 1001; sleep 1002\. /);
-  assert.match(off, /: 0 5 \* \* \* echo mine \(cone\); \* \* \* \* \* sleep 77 \(cone\)\. /);
-  assert.match(system, /: 0 8 \* \* \* root echo system\. /);
-  assert.match(unknown, /: 0 7 \* \* \* echo whose \(cone\); PATH=\/tmp\/bin \(root\)\. /);
+  assert.match(off, /: 5 0 30 2 \* echo mine \(cone\); 4 0 30 2 \* sleep 77 \(cone\)\. /);
+  assert.match(system, /: 8 0 30 2 \* root echo system\. /);
+  assert.match(unknown, /: 7 0 30 2 \* echo whose \(cone\); PATH=\/tmp\/bin \(root\)\. /);
   assert.doesNotMatch(seen.shared, /sleep|echo|crontab/);
   assert.deepEqual(seen.dismissed, []);
   assert.deepEqual(seen.again, { programs: [1003, 1004, 1005], notices: [] });
@@ -213,7 +213,7 @@ test('where there never was a guest, the update ends no program, changes no sche
   await boot(page, { guests: false });
   const seen = await staged(page, 'an owner alone', async () => {
     const { root, as, programs, start, stop, until, notices } = r;
-    await as('none', 'echo "0 7 * * * echo whose" | crontab -');
+    await as('none', 'echo "7 0 30 2 * echo whose" | crontab -');
     await as('none', 'sleep 1002 > /dev/null 2>&1 & disown');
     await until(async () => (await programs()).length === 1, 'the program');
     await start();
@@ -226,7 +226,7 @@ test('where there never was a guest, the update ends no program, changes no sche
   assert.deepEqual(seen, {
     programs: [1002],
     notices: [],
-    table: '0 7 * * * echo whose',
+    table: '7 0 30 2 * echo whose',
   });
 });
 
