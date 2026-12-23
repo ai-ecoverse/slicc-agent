@@ -528,6 +528,49 @@ test('freezer import turns a SLICC 6 profile into frozen cones, with files, memo
   assert.equal(twice.rows, 2);
 });
 
+test("the report's two ways to turn an imported cron on work: by hand with its commands, and by Sliccy in the thawed conversation", async (t) => {
+  const on =
+    'crontab -l | while IFS= read -r line; do case "$line" in "# # name: v6-task-1"|"# 30 8 "*) line="${line#\\# }";; esac; printf "%s\\n" "$line"; done > ~/on; crontab ~/on';
+  const step = JSON.stringify({ tool: { name: 'bash', args: { command: on } } });
+  const page = await booted(t, `&step=${encodeURIComponent(step)}`);
+  await upload(page, '/tmp/profile.zip', await readFile(FIXTURE));
+  const seen = await staged(page, 'turning crons on', async () => {
+    await window.imported('/tmp/profile.zip');
+    const report = (await window.sh('cat /root/v6-import-*.md')).stdout;
+    const note = report.split('\n').find((line) => line.startsWith('- To turn a cron on'));
+    const [list, install] = [...(note?.matchAll(/`([^`]+)`/g) ?? [])].map(([, command]) =>
+      command.replace('<user>', 'cone-2')
+    );
+    const table = async () => (await window.sh('crontab -u cone-2 -l')).stdout.split('\n');
+    const out = { note, before: await table() };
+    out.listed = await window.sh(list);
+    const lines = (await window.sh('cat crons.txt')).stdout.split('\n');
+    const at = lines.indexOf('# # name: standup');
+    for (const line of [at, at + 1]) lines[line] = lines[line].slice(2);
+    await window.sh(`cat > crons.txt << 'END'\n${lines.join('\n')}END`);
+    out.installed = await window.sh(install);
+    out.byHand = await table();
+    const { id } = await window.connection.control.thaw('frozen-1', BACKGROUND_CONTEXT);
+    await window.agent.select(id);
+    await window.connection.prompt('Turn the build log cron on.');
+    out.bySliccy = await table();
+    return out;
+  });
+  const standup = ['# name: standup', '0 9 * * 1-5 agent send cone --lick=cron'];
+  const logs = [
+    '# name: v6-task-1',
+    "30 8 * * * agent send scoop:helper --lick=cron 'Summarize the build logs'",
+  ];
+  const turned = (table, lines) =>
+    table.map((line) => (lines.some((job) => line === `# ${job}`) ? line.slice(2) : line));
+  assert.ok(seen.note);
+  assert.deepEqual([seen.listed.status, seen.installed.status], [0, 0], seen.installed.stderr);
+  assert.deepEqual(seen.byHand, turned(seen.before, standup));
+  assert.notDeepEqual(seen.byHand, seen.before);
+  assert.deepEqual(seen.bySliccy, turned(seen.before, [...standup, ...logs]));
+  assert.notDeepEqual(seen.bySliccy, seen.byHand);
+});
+
 test('the spectrum adapter imports a picked zip: preview, progress, the v6 badge, and a zip too big to send as data refused', async (t) => {
   const page = await booted(t, '&anthropic&openai');
   const zip = Buffer.from(await readFile(FIXTURE)).toString('base64');
