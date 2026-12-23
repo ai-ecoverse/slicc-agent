@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, test } from 'node:test';
 import { launch, staged } from './chrome.mjs';
+import { proxyId } from './fixtures/seeds.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -43,13 +44,10 @@ const helpers = () => {
   window.boot = async (steps, users, prepare, extra = []) => {
     const { bootKernel } = await import('/kernel.js');
     await import('/dist-test/page.js');
-    const kernel = await bootKernel(
-      {},
-      {
-        ...(users ? { users } : {}),
-        ...window.folder,
-      }
-    );
+    const kernel = await bootKernel(window.packages, {
+      ...(users ? { users } : {}),
+      ...window.folder,
+    });
     window.kernel = kernel;
     window.sh = (command, user) =>
       kernel.run(
@@ -1948,6 +1946,64 @@ test("dreams: a dream that was at work when SLICC stopped, and can't be cut off 
   assert.equal(seen.left, seen.before);
   assert.equal(seen.quick, 0);
   assert.match(seen.turns, /^User: I like teal\./);
+});
+
+const SHELLY = proxyId(81);
+const FNOX = `default_provider = "seven"
+
+[providers.seven]
+type = "sealed"
+
+[secrets]
+SHELLY = { provider = "seven", value = "${SHELLY}" }
+`;
+
+const GRANTED = 'shell-granted-value-0081';
+
+test("dreams: with a secret granted to every bash, a dream's commands run although the vault refuses the dream, and don't see the secret, while the cone's do", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(cuts);
+  await page.goto('/');
+  const look = tool('bash', { command: 'printenv SHELLY > secret.txt || echo none > secret.txt' });
+  const settings = {
+    idleMinutes: 0,
+    memory: false,
+    bundles: ['/home/cone/kb'],
+    allow: { commands: ['printenv'] },
+  };
+  const seen = await staged(
+    page,
+    'the granted secret',
+    async (given) => {
+      await import('/dist-test/page.js');
+      await window.write('/etc/fnox/config.toml', given.config);
+      const vault = fakeSealed(given.sealed);
+      const refused = [];
+      const sealed = async (request) => {
+        const user = request.caller?.user ?? request.stamp?.user ?? '';
+        if (!user.startsWith('dream-')) return vault(request);
+        refused.push(request.op);
+        return { v: 1, error: { code: 'EPERM', message: 'a dream gets no secrets' } };
+      };
+      window.packages = given.packages;
+      window.folder = { env: { FNOX_CONFIG_DIR: '/etc/fnox' }, sealed };
+      await window.bootCut(given);
+      await window.byHand();
+      const secret = async (path) => (await window.sh(`cat ${path}/secret.txt`)).stdout;
+      const [cone, dream] = [await secret('/home/cone'), await secret('/home/cone/kb')];
+      await window.owner.release();
+      return { cone, dream, refused };
+    },
+    {
+      steps: [look, { answer: 'Noted.' }, look, { answer: 'Filed.' }],
+      prepare: `mkdir -p /etc/slicc/agent && printf '%s' '${JSON.stringify({ ...QUIET, dream: settings })}' > /etc/slicc/agent/settings.json`,
+      config: FNOX,
+      packages: { 'node_modules/@ai-ecoverse/wasi-fnox/': ['package.json', 'bin/fnox.wasm'] },
+      sealed: [{ name: 'SHELLY', placeholder: SHELLY, value: GRANTED, exec: 'shell', rules: [] }],
+    }
+  );
+  assert.deepEqual(seen, { cone: `${GRANTED}\n`, dream: 'none\n', refused: [] });
 });
 
 const script = (code) => tool('codemode', { code });

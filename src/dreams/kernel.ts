@@ -269,7 +269,7 @@ export function dreamKernel(options: {
     async route(bundle) {
       const tmp = `${bundle.home}/${TEMP}`;
       const own = await working(bundle, client(bundle));
-      return { client: own, home: bundle.home, tmp };
+      return { client: own, home: bundle.home, tmp, secrets: false };
     },
     async readerRoute(bundle, cone) {
       return { client: await working(bundle, reader(bundle, cone)), home: `/home/${cone}` };
