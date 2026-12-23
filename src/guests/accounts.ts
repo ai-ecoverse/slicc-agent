@@ -290,8 +290,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
         if (!seat || !liveSeat(seat, now())) return { why: GATE_REASONS.ended };
         if (real === null) return { why: MISSING };
         const { account, client: reader } = await reads(seat, context);
-        const listed = await users.users.list();
-        const guests = new Set(listed.filter(({ name }) => isGuest(name)).map(({ uid }) => uid));
+        const guests = (await users.users.list()).filter(({ name }) => isGuest(name));
         const why = await problemOf(reader.fs, real, { mounts: await mounts(context), guests });
         if (why) return { why };
         const env = new SliccKernelEnv(reader, { cwd: account.home, scrub: options.scrub });

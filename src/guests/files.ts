@@ -21,6 +21,7 @@ import { ancestors } from '../dreams/kernel.ts';
 import { within } from '../dreams/paths.ts';
 import type { KernelFs } from '../kernel/client.ts';
 import { resolve } from '../kernel/paths.ts';
+import type { KernelUser } from '../kernel/users.ts';
 
 export const LINKED = "Files in a linked folder can't be read in a guest's run yet.";
 export const MISSING = 'There is no such file, or it can’t be read.';
@@ -50,14 +51,20 @@ export const realOf = (fs: Fs, path: string): Promise<string | null> =>
 export async function problemOf(
   fs: Fs,
   path: string,
-  { mounts, guests }: { mounts: string; guests: ReadonlySet<number> }
+  {
+    mounts,
+    guests,
+  }: { mounts: string; guests: readonly Pick<KernelUser, 'uid' | 'gid' | 'groups'>[] }
 ): Promise<string | null> {
   if ((await realOf(fs, path)) !== path) return CHANGED;
   if (isLinked(path, mounts)) return LINKED;
+  const uids = new Set(guests.map(({ uid }) => uid));
+  const gids = new Set(guests.flatMap(({ gid, groups }) => [gid, ...groups]));
   for (const folder of ancestors(path)) {
-    const { isDirectory, uid, mode } = await fs.lstat(folder);
-    if (!isDirectory || uid === undefined || mode === undefined) return CHANGED;
-    if (guests.has(uid) || mode & 0o002) return OPEN;
+    const { isDirectory, uid, gid, mode } = await fs.lstat(folder);
+    if (!isDirectory || uid === undefined || gid === undefined || mode === undefined)
+      return CHANGED;
+    if (uids.has(uid) || mode & 0o002 || (mode & 0o020 && gids.has(gid))) return OPEN;
   }
   return (await fs.lstat(path)).isFile ? null : NOT_FILE;
 }

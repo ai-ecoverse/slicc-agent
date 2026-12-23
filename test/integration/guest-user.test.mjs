@@ -557,6 +557,7 @@ test("a guest's read of one of the owner's files asks a person with the path it 
       read('/mnt/linked/a.txt'),
       read('/home/cone/linked/a.txt'),
       read('/home/cone/open/a.txt'),
+      read('/home/cone/team/a.txt'),
       read('/home/cone/docs'),
       bash('cat /home/cone/docs/a.txt; echo own > a.txt; ln -s /home/cone/docs/a.txt way'),
       read('a.txt'),
@@ -586,8 +587,9 @@ test("a guest's read of one of the owner's files asks a person with the path it 
     });
     await r.as(
       'cone',
-      'echo far > /mnt/linked/a.txt; ln -s /mnt/linked ~/linked; mkdir -m 777 ~/open; echo x > ~/open/a.txt; echo first > ~/docs/swapped.txt'
+      'echo far > /mnt/linked/a.txt; ln -s /mnt/linked ~/linked; mkdir -m 777 ~/open; echo x > ~/open/a.txt; mkdir -m 775 ~/team; echo x > ~/team/a.txt; echo first > ~/docs/swapped.txt'
     );
+    await root('chgrp users /home/cone/team');
     const after = async (count) => until(() => results().length === count, `result ${count}`);
     await ask('Anna', 'Read them.');
     await allow('deny');
@@ -603,12 +605,13 @@ test("a guest's read of one of the owner's files asks a person with the path it 
     await allow();
     await after(5);
     await after(6);
-    for (const count of [7, 8, 9]) {
+    for (const count of [7, 8, 9, 10]) {
       await allow();
       await after(count);
     }
     await said('Guest done.');
     const out = { results: results(), allowed, connected };
+    out.team = await root(`stat -c '%G %a' /home/cone/team; id -Gn ${await r.userOf('Anna')}`);
     await r.stop();
     return out;
   });
@@ -627,11 +630,25 @@ test("a guest's read of one of the owner's files asks a person with the path it 
       '/home/cone/docs/swapped.txt',
       '/mnt/linked/a.txt',
       '/home/cone/open/a.txt',
+      '/home/cone/team/a.txt',
       '/home/cone/docs',
     ].map((path) => ['read', path, 'user', false])
   );
-  const [denied, shown, missing, nested, swapped, linked, through, open, folder, own, mine, way] =
-    seen.results;
+  const [
+    denied,
+    shown,
+    missing,
+    nested,
+    swapped,
+    linked,
+    through,
+    open,
+    team,
+    folder,
+    own,
+    mine,
+    way,
+  ] = seen.results;
   assert.match(denied, /declined/);
   assert.equal(missing, denied);
   assert.equal(shown, 'shown\n');
@@ -640,6 +657,8 @@ test("a guest's read of one of the owner's files asks a person with the path it 
   assert.match(linked, /linked folder can't be read/);
   assert.match(through, /linked folder can't be read/);
   assert.match(open, /Others can change a folder/);
+  assert.match(team, /Others can change a folder/);
+  assert.match(seen.team, /^users 775\n(?:.* )?users(?: |$)/);
   assert.match(folder, /only regular files/);
   assert.match(own, /Permission denied/);
   assert.equal(mine, 'own\n');
