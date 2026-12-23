@@ -11,6 +11,7 @@ import { type Previewed, type PreviewsOptions, spaceFor, unlocked } from './prev
 import type { SeatRecord } from './seats.ts';
 
 const OLD = 'This preview is too old. Look at the folder again.';
+const NOTHING = 'There is nothing to copy. Choose at least one file.';
 const OTHER = 'This preview was made for another guest. Look at the folder again.';
 const ENDED = "This guest's seat has ended.";
 const HAS_IT =
@@ -57,6 +58,7 @@ export function adder(options: AddingOptions) {
       ...seen.files,
       ...[...new Set(chosen)].map((file) => ({ ...(file as Approved), secret: true as const })),
     ].sort((a, b) => (a.path < b.path ? -1 : 1));
+    if (!files.length && !links.length) throw new Refusal(NOTHING);
     await spaceFor(sizeOf(files), free);
     const to = await accounts.files(seat, context, true);
     if (!to || 'why' in to) throw new Refusal(to?.why ?? ENDED);

@@ -245,6 +245,38 @@ test('a folder that is no repository leaves out hidden files, installed packages
   }
 });
 
+test('ignored files count neither towards the size a copy may have nor as files to copy; they are read to look for keys only up to 100 MB together, and one with the name of a secret is always offered', async (t) => {
+  const page = await chrome.page(t);
+  const repository = (path, count) =>
+    [
+      `mkdir -p ${path}; cd ${path}; git init -q; echo one > a.txt`,
+      'printf "*.log\\n.env\\nlocal.txt\\n" > .gitignore; echo KEY=1 > .env',
+      `echo "key ${KEY}" > local.txt; for i in {1..${count}}; do : > $i.log; done; truncate -s 1048576 *.log`,
+    ].join('; ');
+  await boot(page, {
+    packages: GIT,
+    owner: [repository('~/large', 505), repository('~/small', 3)].join('; '),
+  });
+  const seen = await staged(page, 'ignored files', async () => {
+    const out = { prepared: r.prepared };
+    for (const name of ['large', 'small']) out[name] = await r.port.preview('cone', `~/${name}`);
+    await r.stop();
+    return out;
+  });
+  assert.equal(seen.prepared, '');
+  const { large, small } = seen;
+  assert.deepEqual(
+    [large.refused, large.files, large.bytes, large.ignored],
+    [undefined, 2, 25, 506]
+  );
+  assert.deepEqual(leftOf(large), [['.env', 'secret', 'name', true]]);
+  assert.deepEqual([small.files, small.bytes, small.ignored], [2, 25, 3]);
+  assert.deepEqual(leftOf(small), [
+    ['.env', 'secret', 'name', true],
+    ['local.txt', 'secret', 'key', true],
+  ]);
+});
+
 test('while the vault is locked no folder is previewed, and unlocking it is enough to go on', async (t) => {
   const page = await chrome.page(t);
   await boot(page, { owner: 'mkdir ~/site; echo x > ~/site/a.txt', vault: VAULT });
@@ -313,6 +345,11 @@ test("a guest works on a copy of a folder with exactly the files the owner saw a
       (error) => error.message
     );
     out.old = await port.add('seat-Anna', { preview: 'made-up' }).catch((error) => error.message);
+    await as('cone', 'mkdir ~/keys; echo 1 > ~/keys/a.key');
+    out.nothing = await give('Anna', '~/keys').then(
+      () => 'added',
+      (error) => error.message
+    );
     const guest = track(
       await connectGuest(await r.owner.port({ guest: { id: 'seat-Anna', label: 'Anna' } }))
     );
@@ -359,6 +396,7 @@ test("a guest works on a copy of a folder with exactly the files the owner saw a
   assert.match(seen.cone, /Permission denied/);
   assert.match(seen.again, /already has a copy of this folder, of one inside it/);
   assert.match(seen.old, /too old/);
+  assert.match(seen.nothing, /nothing to copy/);
   assert.ok(seen.told.includes(`/home/${user}/site`), seen.told);
   assert.match(seen.told, /no git history/);
   assert.deepEqual(seen.shown, []);
