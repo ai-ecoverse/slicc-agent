@@ -26,7 +26,7 @@ import {
   WORK,
   writeSeat,
 } from './account.ts';
-import { leftBehind, stopPrograms } from './clean-up.ts';
+import { leftBehind, ownedBy, START_MS, stopPrograms, within } from './clean-up.ts';
 import {
   type Asked,
   isLinked,
@@ -147,7 +147,7 @@ function onceStarted(start: Starting, seats: (context: Context) => Promise<SeatR
   let started = false;
   let again: Promise<unknown> | undefined;
   const run: Starting = async (records, context) => {
-    const ids = await start(records, context);
+    const ids = await within(START_MS, context, (using) => start(records, using));
     started = true;
     return ids;
   };
@@ -232,7 +232,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     async (seats, context) => {
       const { kept, closing } = await restore(root, seats, now(), context);
       const guests = (await users.users.list()).filter(({ name }) => isGuest(name));
-      if (guests.length) await stopPrograms(client, new Set(guests.map(({ uid }) => uid)));
+      if (guests.length) await stopPrograms(client, ownedBy(guests), context);
       const left = guests.filter(({ name }) => !kept.has(name));
       for (const { name } of left) gone.add(accountNamed(name).key);
       await leave(left, context);
@@ -313,7 +313,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       const account = await accountOf(seat.id);
       const resting = closed(account).then(async () => {
         const own = await named(account);
-        if (own.length) await stopPrograms(client, new Set(own.map(({ uid }) => uid)));
+        if (own.length) await stopPrograms(client, ownedBy(own), BACKGROUND_CONTEXT);
       });
       rests.set(
         account.key,

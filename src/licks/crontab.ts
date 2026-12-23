@@ -130,10 +130,19 @@ function hashOf(text: string): string {
   return FNV.map(half).join('');
 }
 
-export function jobsIn(table: string, path: string, user?: string): string[] {
-  const ids: string[] = [];
+export type ListedJob = {
+  id: string;
+  user: string;
+  schedule: string;
+  command: string;
+  line: number;
+};
+
+export function listedJobs(table: string, path: string, user: string | null): ListedJob[] {
+  const jobs: ListedJob[] = [];
+  const ids = new Set<string>();
   let name: string | undefined;
-  for (const raw of table.split('\n')) {
+  for (const [at, raw] of table.split('\n').entries()) {
     const line = raw.trim();
     const named = NAMED.exec(line);
     const pending = name;
@@ -141,14 +150,35 @@ export function jobsIn(table: string, path: string, user?: string): string[] {
     if (named || !line || line.startsWith('#') || ASSIGNED.test(line)) continue;
     const [, when, rest] = SCHEDULED.exec(line) ?? [];
     if (!when || !rest) continue;
-    const [, owner = '', command = ''] = user
-      ? (/^(\S+)\s+(.*)$/.exec(rest) ?? [])
-      : ['', '', rest];
-    if (user && owner !== user) continue;
+    const [, owner = '', command = ''] =
+      user === null ? (/^(\S+)\s+(.*)$/.exec(rest) ?? []) : ['', '', rest];
     const schedule = when.split(/\s+/).join(' ');
-    ids.push(pending ?? hashOf(`${path}\n${owner}\n${schedule}\n${command.trim()}`));
+    const hashed = hashOf(`${path}\n${owner}\n${schedule}\n${command.trim()}`);
+    let id = pending ?? hashed;
+    for (let n = 2; pending === undefined && ids.has(id); n++) id = `${hashed}.${n}`;
+    ids.add(id);
+    jobs.push({ id, user: user ?? owner, schedule, command: command.trim(), line: at });
   }
-  return ids;
+  return jobs;
+}
+
+export const settingsIn = (table: string): string[] =>
+  table
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => ASSIGNED.test(line));
+
+export function turnedOff(table: string, jobs: readonly ListedJob[]): string {
+  const off = new Set(jobs.map(({ line }) => line));
+  return table
+    .split('\n')
+    .map((line, at) => (off.has(at) || ASSIGNED.test(line.trim()) ? `# ${line}` : line))
+    .join('\n');
+}
+
+export function jobsIn(table: string, path: string, user?: string): string[] {
+  const jobs = listedJobs(table, path, user === undefined ? '' : null);
+  return jobs.filter((job) => user === undefined || job.user === user).map(({ id }) => id);
 }
 
 export async function tableHas(

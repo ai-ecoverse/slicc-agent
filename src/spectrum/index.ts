@@ -131,7 +131,13 @@ export function createAgentModel(
     sprinkles: new SprinkleAdapter(connection, report, options.page?.tab ?? null),
     memory: new MemoryAdapter(connection, report),
     changes: new ChangesAdapter(connection, report),
-    notices: new NoticesAdapter(connection.settings, report, options.notices, connection.guests),
+    notices: new NoticesAdapter(
+      connection.settings,
+      report,
+      options.notices,
+      connection.guests,
+      options.storage ?? null
+    ),
     monitor: new MonitorAdapter(connection, {
       selected,
       ...(options.monitor?.extra ? { extra: options.monitor.extra } : {}),
