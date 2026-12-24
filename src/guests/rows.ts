@@ -41,6 +41,9 @@ export const goneVersion = (path: string) => short([path, 'deleted']);
 export const acceptedAs = (path: string, theirs: Was) =>
   short(['accepted', path, theirs?.sha ?? null]);
 
+export const takenAs = (path: string, theirs: Was) =>
+  short(['taken', path, theirs?.sha ?? null, theirs?.executable ?? null]);
+
 export type Copied = NonNullable<Was> & { size: number; seen?: string | null; gone?: true };
 
 export type Base = {

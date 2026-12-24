@@ -483,7 +483,11 @@ function ofCopies({
       const { seat, copy } = await located(id, context).catch(plainly);
       const base = copy && (await spots.known(copy).catch(plainly));
       if (!copy || !base) throw new Refusal(GONE);
-      return seen.preview(seat.agentId, copy.path, context, { copy: id, base });
+      return seen.preview(seat.agentId, copy.path, context, {
+        copy: id,
+        base,
+        taken: new Set(copy.settled),
+      });
     },
     update: (id, folder, context) =>
       serial(async () => {

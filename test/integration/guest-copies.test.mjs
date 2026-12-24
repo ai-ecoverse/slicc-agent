@@ -1529,7 +1529,9 @@ test("when the owner only made a file executable, or not any more, an update bri
       out.done.push(await port.accept(id, [{ path: name, handle: looked.handle }]));
     }
     out.accepted = await as('cone', 'cd ~/site; stat -c "%n %a" *; cat tool both');
-    out.left = changes();
+    out.left = [changes(), (await port.preview('cone', path, id)).newer];
+    await as('cone', 'echo later >> ~/site/tool; chmod -x ~/site/both');
+    out.later = (await port.preview('cone', path, id)).newer.map(({ path }) => path);
     await r.stop();
     return out;
   });
@@ -1557,5 +1559,6 @@ test("when the owner only made a file executable, or not any more, an update bri
     'owner',
     'guest',
   ]);
-  assert.deepEqual(seen.left, []);
+  assert.deepEqual(seen.left, [[], []]);
+  assert.deepEqual(seen.later, ['both', 'tool']);
 });

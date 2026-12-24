@@ -9,7 +9,7 @@ import { type Around, absent, each, landing } from './compare.ts';
 import { equal, type FolderPreview, GONE, Refusal, said } from './folder-types.ts';
 import type { OwnerSide, Target } from './into.ts';
 import { listed } from './listing.ts';
-import type { Base } from './rows.ts';
+import { type Base, takenAs } from './rows.ts';
 import { isCredentials } from './suspects.ts';
 
 export type Previewed = {
@@ -29,7 +29,7 @@ export interface PreviewsOptions {
   free?: (() => Promise<number | undefined>) | undefined;
 }
 
-export type Before = { copy: string; base: Base };
+export type Before = { copy: string; base: Base; taken: ReadonlySet<string> };
 
 const KEPT = 100;
 const KEPT_FILES = 200_000;
@@ -109,11 +109,16 @@ function lately() {
 type Newer = { path: string; status: 'added' | 'modified' | 'deleted' }[];
 
 async function newerThan(
-  base: Base,
+  { base, taken }: Pick<Before, 'base' | 'taken'>,
   seen: Checked,
   { client, into }: Target
 ): Promise<{ fresh: Checked; gone: string[]; newer: Newer }> {
-  const same = (entry: Entry) => equal(base.files.get(entry.path) ?? null, entry);
+  const has = new Set<string>();
+  await each([...seen.files, ...seen.secrets], async (entry) => {
+    const known = equal(base.files.get(entry.path) ?? null, entry);
+    if (known || taken.has(await takenAs(entry.path, entry))) has.add(entry.path);
+  });
+  const same = ({ path }: Entry) => has.has(path);
   const fresh: Checked = {
     ...seen,
     files: seen.files.filter((entry) => !same(entry)),
@@ -124,7 +129,8 @@ async function newerThan(
   const spot = landing(client.fs, into);
   const gone: string[] = [];
   await each([...base.files], async ([path, copied]) => {
-    if (!known.has(path) && !copied.gone && (await spot(path)) !== 'file') gone.push(path);
+    if (known.has(path) || copied.gone || taken.has(await takenAs(path, null))) return;
+    if ((await spot(path)) !== 'file') gone.push(path);
   });
   const newer: Newer = [
     ...[...fresh.files, ...fresh.links].map(({ path }) => ({
@@ -159,7 +165,7 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
     if (before && into !== path) throw new Refusal(GONE);
     const listing = await listed(client, into, home, context);
     const all = await checked(client.fs, into, listing, { open }, context);
-    const update = before && (await newerThan(before.base, all, to));
+    const update = before && (await newerThan(before, all, to));
     const seen = update?.fresh ?? all;
     const bytes = sizeOf(seen.files);
     await spaceFor(bytes, free);

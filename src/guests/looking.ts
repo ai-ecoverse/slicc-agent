@@ -12,6 +12,7 @@ import {
   groupOf,
   type Row,
   settledIn,
+  takenAs,
   versionOf,
 } from './rows.ts';
 import { isFolder, type Spot, type Spots } from './spots.ts';
@@ -122,7 +123,8 @@ export function looking({ spots, owner, locked, busy, issue }: LookingOptions) {
     const landing = { into, seen, seat: spot.seat };
     await (file ? owner.put(file.bytes, landing, around, context) : owner.remove(landing, around));
     const settled = await settledIn(seen.version, into as string);
-    return spot.copy ? [settled, await acceptedAs(seen.path, file)] : [settled];
+    if (!spot.copy) return [settled];
+    return [settled, await acceptedAs(seen.path, file), await takenAs(seen.path, file)];
   };
   return { look, take };
 }
