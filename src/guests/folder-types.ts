@@ -77,6 +77,7 @@ export type CopyRecord = {
   path: string;
   name: string;
   source: string | null;
+  inode?: number | null;
   at: number;
   done: number;
   total: number;

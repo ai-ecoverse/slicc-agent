@@ -26,9 +26,9 @@ function folder(keyOf) {
   };
 }
 
-export function memoryFolder({ names = 'exact', rights = false } = {}) {
+export function memoryFolder({ names = 'exact', rights = false, from = 1000 } = {}) {
   const entriesOf = () => folder(FOLDS[names]);
-  let made = 0;
+  let made = from;
   const node = (kind, more = {}) => ({ kind, ino: ++made, mtime: Date.now(), ...more });
   const root = node('directory', { entries: entriesOf() });
   const handles = new Map();

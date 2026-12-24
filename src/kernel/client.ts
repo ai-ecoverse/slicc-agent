@@ -6,6 +6,7 @@ export interface KernelStat {
   mtime: Date | number;
   ctime?: Date | number;
   ino?: number;
+  pathIno?: boolean;
   mode?: number;
   uid?: number;
   gid?: number;

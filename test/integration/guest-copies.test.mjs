@@ -38,18 +38,20 @@ async function boot(
     guests = [],
     now = 0,
     source = 'device/linked',
+    from,
   }
 ) {
   await page.goto('/');
   await staged(
     page,
     'an owner with a folder',
-    async ({ owner, packages, vault, names, steps, guests, now, source }) => {
+    async ({ owner, packages, vault, names, steps, guests, now, source, from }) => {
       const { agentSource, bootKernel } = await import('/kernel.js');
       const { memoryFolder } = await import('/hostfs-memory.js');
       await import('/dist-test/page.js');
       const { fakeVault } = await import('/dist-test/scrub-receipts.js');
-      const linked = memoryFolder({ names });
+      const linked = memoryFolder({ names, from });
+      let others = 1000;
       const kernel = await bootKernel(packages, {
         users: 'enforce',
         hostfs: (...asked) => r.folder(...asked),
@@ -77,7 +79,10 @@ async function boot(
         });
       };
       r.eject = () => kernel.umount('/mnt/device/linked');
-      r.another = () => memoryFolder({ names });
+      r.another = (first) => {
+        others += 5000;
+        return memoryFolder({ names, from: first ?? others });
+      };
       await r.link();
       r.prepared = await r.as('cone', `set -e; ${owner}`);
       const transfersIn = ({ port }) => (port instanceof MessagePort ? [port] : []);
@@ -188,7 +193,7 @@ async function boot(
       for (const label of guests) await r.seat(label);
       globalThis.r = r;
     },
-    { owner, packages, vault, names, steps, guests, now, source }
+    { owner, packages, vault, names, steps, guests, now, source, from }
   );
 }
 
@@ -1785,10 +1790,11 @@ test("a file that is back in the owner's linked folder a moment before it would 
   assert.equal(seen.guests.split('\n').at(-1), 'a');
 });
 
-test('another folder under the same name is not taken for the one a copy was made from: nothing is updated, deleted or accepted, and the owner reads why and what to do', async (t) => {
+test('a whole drive under the same name, which has the same number as any other, is not taken for the one a copy was made from if most files are missing: nothing is updated, deleted or accepted, and the owner reads why and what to do', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
     source: 'none',
+    from: 0,
     guests: ['Anna', 'Ben'],
     owner:
       'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for f in a b c d e; do echo $f > $f.txt; done',
@@ -1816,7 +1822,7 @@ test('another folder under the same name is not taken for the one a copy was mad
     const items = copy('Anna', path).changes.map(({ path, handle }) => ({ path, handle }));
     const { handle } = await port.preview('cone', path, id);
 
-    const other = r.another();
+    const other = r.another(0);
     await swap({ folder: other });
     await as('cone', `mkdir ${path}; cd ${path}; echo other > c.txt; echo other > own.txt`);
     out.preview = await port.preview('cone', path, id);
@@ -1872,6 +1878,75 @@ test('another folder under the same name is not taken for the one a copy was mad
     seen.kept.changes.map(({ path, handle }) => [path, handle]),
     [['new.txt', undefined]]
   );
+});
+
+test("another folder that is linked under the same name and from the same source is noticed: the guest gets nothing of it, nothing goes into it, and the owner's own folder goes on however much they changed or restored it", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for f in a b c d; do echo $f > $f.txt; done',
+  });
+  const seen = await staged(page, 'a folder of the same source', async () => {
+    const { port, as, give, ready, userOf, until, copy, link, eject } = r;
+    const path = '/mnt/device/linked/site';
+    const user = await userOf('Anna');
+    const out = { refused: [], same: [] };
+    const told = (work) =>
+      work.then(
+        () => 'done',
+        (error) => error.message
+      );
+    const items = () => copy('Anna', path).changes.map(({ path, handle }) => ({ path, handle }));
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as(user, 'echo Anna > ~/site/new.txt; echo Anna > ~/site/a.txt');
+    await as('cone', `echo newer > ${path}/b.txt`);
+    await port.discard(id, []);
+    const [first, second] = items();
+    const { handle } = await port.preview('cone', path, id);
+    for (const texts of [
+      'for f in a b c d; do echo other > $f.txt; done',
+      'echo a > a.txt; echo other > b.txt',
+      'echo other > d.txt',
+    ]) {
+      const folder = r.another();
+      await eject();
+      await link({ folder });
+      await as('cone', `mkdir ${path}; cd ${path}; ${texts}`);
+      const before = await as('cone', `cd ${path}; cat *`);
+      out.refused.push((await port.preview('cone', path, id)).refused);
+      out.refused.push(await told(port.update(id, { preview: handle })));
+      for (const one of [first, second])
+        out.refused.push((await port.accept(id, [one])).failed[0]?.why);
+      out.same.push(before === (await as('cone', `cd ${path}; cat *`)));
+    }
+    out.guests = await as(user, 'cd ~/site; cat *.txt');
+
+    await eject();
+    await link();
+    await as('cone', `cd ${path}; rm c.txt d.txt; echo mine > b.txt`);
+    out.own = (await port.preview('cone', path, id)).newer?.map(({ path }) => path);
+    await eject();
+    await link({ folder: r.another() });
+    await as('cone', `mkdir ${path}; cd ${path}; for f in a b c; do echo $f > $f.txt; done`);
+    out.restored = (await port.preview('cone', path, id)).newer?.map(({ path }) => path);
+    await port.discard(id, []);
+    await until(() => items().every(({ handle }) => handle), 'the handles');
+    out.done = await port.accept(id, items());
+    out.owners = await as('cone', `cd ${path}; cat *.txt`);
+    await r.stop();
+    return out;
+  });
+  const why =
+    "A folder was linked here since, and SLICC can't tell whether it's the same one. Take the copy back, then share the folder again.";
+  assert.deepEqual(seen.refused, Array(12).fill(why));
+  assert.deepEqual(seen.same, [true, true, true]);
+  assert.equal(seen.guests, 'Anna\nb\nc\nd\nAnna');
+  assert.deepEqual(seen.own, ['b.txt', 'c.txt', 'd.txt']);
+  assert.deepEqual(seen.restored, ['d.txt']);
+  assert.deepEqual(seen.done, { failed: [] });
+  assert.equal(seen.owners, 'Anna\nb\nc\nAnna');
 });
 
 test("when a folder with the same file names but other content is linked in the place of the owner's, a copy or an update that wasn't done ends with that reason, what is there stays usable, and nothing goes into the folder", async (t) => {

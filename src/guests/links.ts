@@ -1,5 +1,6 @@
 import { MOUNTED, mountOf, mountsIn } from '../dreams/copy.ts';
 import { within } from '../dreams/paths.ts';
+import type { KernelStat } from '../kernel/client.ts';
 import { awayAs, each } from './compare.ts';
 import { Refusal } from './folder-types.ts';
 import type { Target } from './into.ts';
@@ -13,6 +14,7 @@ export class Relinked extends Refusal {}
 
 export type Origin = {
   source: string | null | undefined;
+  inode?: number | null | undefined;
   then: string;
   files: readonly string[];
   gone(path: string): Promise<boolean>;
@@ -25,6 +27,19 @@ export const originAt = (source: Origin['source'], then: string): Origin => ({
   files: [],
   gone: async () => false,
 });
+
+const OF_DRIVES = 5;
+export const NEVER_SEEN = -1;
+
+export function inodeOf({ ino = 0, pathIno }: Pick<KernelStat, 'ino' | 'pathIno'>): number | null {
+  const known = !pathIno && Number.isSafeInteger(ino) && ino > OF_DRIVES;
+  return known ? ino : null;
+}
+
+const relinked = (then: string): Relinked =>
+  new Relinked(
+    `A folder was linked here since, and SLICC can't tell whether it's the same one. ${then}`
+  );
 
 export const isEmpty = (path: string, mounts: string): boolean =>
   mountOf(path, mounts)?.empty === true;
@@ -52,9 +67,15 @@ export function stillLinked(
   const mount = mountOf(path, mounts);
   if (mount?.empty || (!mount && isLinkedOne(path, source))) throw new Refusal(NOT_LINKED);
   if (source === undefined || source === (mount?.source ?? null)) return;
-  throw new Relinked(
-    `A folder was linked here since, and SLICC can't tell whether it's the same one. ${then}`
-  );
+  throw relinked(then);
+}
+
+export async function sameFolder(to: Target, origin: Origin): Promise<void> {
+  const there = to.inode !== undefined && origin.inode !== undefined;
+  if (there && to.inode !== origin.inode) throw relinked(origin.then);
+  if (there && to.inode !== null) return;
+  const strange = await strangeIn(to, origin);
+  if (strange) throw new Refusal(strange);
 }
 
 const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
