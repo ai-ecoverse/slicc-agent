@@ -47,7 +47,7 @@ One tab at a time owns the worker (a Web Lock); other tabs and devices follow it
 
 - **Secrets never reach the worker or a model.** The agent sees placeholders, and every text that could reach a model or a device is scrubbed through the vault first, or held while the vault is unreachable. See [Credentials](#credentials).
 - **Seats decide powers.** A link's seat comes from the page that opened it, never from the client. View-only followers watch and answer approvals but can't drive; guests see one cone and can propose messages. See [Guest seats](#guest-seats).
-- **Guest work is reviewed and kept apart.** Every tool call in a run a guest started, nested ones included, waits for a review and works in a folder of the guest's own. Revoking a seat withdraws its pending work and stops its programs.
+- **Guest work is reviewed and kept apart.** Every tool call in a run a guest started works in a folder of the guest's own. What it does there runs without asking if the owner allowed that; everything else, nested calls included, waits for a review. Revoking a seat withdraws its pending work and stops its programs.
 - **Approvals have one authority.** The first decision wins, the judge never approves without a verdict, and sudo goes to a person by default. See [Approvals](#approvals).
 - **Scoops are confined by the kernel** only when kernel users are `enforce`, and are told so otherwise.
 - **Nothing third-party starts on its own.** Plugin MCP servers start off, and pi extensions load only after the owner approves their exact code.
@@ -235,7 +235,7 @@ Approvals cover a guest's message, every tool call in a guest's run, the owner's
 
 ### Approval policy
 
-Owner devices set it with `approvalPolicySet`: `sudo.approver` (`user`, or `agent` for the judge), `sudo.runLate.maxAgeMinutes` (1440; `0` turns Run now off), `owner.tools` (`off`, `user` or `agent`), `guests.maxSeatDays` (30) and the gates guests may use.
+Owner devices set it with `approvalPolicySet`: `sudo.approver` (`user`, or `agent` for the judge), `sudo.runLate.maxAgeMinutes` (1440; `0` turns Run now off), `owner.tools` (`off`, `user` or `agent`), `guests.maxSeatDays` (30), `guests.freeWork` (true; `false` forbids work without asking) and the gates guests may use.
 
 ### Remote control
 
@@ -249,7 +249,8 @@ A guest seat is a revocable seat on one cone: the guest sees that cone's convers
 
 Tools in a guest's run work as a kernel user of the guest's own, in a folder that is empty at first. The user's record in the kernel says where it is, by default `/home/guest-<id>`:
 
-- **Your files:** they can't be changed. You are asked, with the path, each time the agent needs to read one for a guest. It can't read linked folders yet.
+- **Without asking:** you can let a guest work in that folder without a review for each step (`work: 'free'` when inviting, `guestWork(id, 'free' | 'asks')` later). Such calls are marked in the conversation. It counts only while a run has nothing but this guest's messages, and only where SLICC can limit the guest's storage and memory. Where their programs aren't cut off from the network, commands still need a review. If SLICC ends while one of their programs is running, or they run too many, every step needs a review again until you allow it anew.
+- **Your files:** they can't be changed. You are always asked, with the path, each time the agent needs to read one for a guest. It can't read linked folders yet.
 - **Copies of your folders:** you can give a guest a copy of a folder, also of a linked one. You first see how many files it has and which stay out: what git ignores, the history, installed packages, links that lead out, files over 10 MB, and files that look like secrets, which you can add one by one. No check finds every secret. You see what the guest changed, added or deleted, and take over what you want; a file you changed too stays yours. You can update a copy with your newer files, and take it back at any time; a request that is running goes on and is told. While a linked folder isn't linked, nothing is updated or taken over. If SLICC doesn't recognise it when you link it again, take the copy back and share the folder again; you can still open what the guest changed, but not take it over.
 - **The guest's files:** your own runs can't open them. You compare each file with yours, and accept it into a folder you pick or discard it, which only hides it. Files that steer Sliccy, can run or can't be shown are accepted one by one, and deletions apart from everything else. An accepted file counts as yours. In a linked folder, other accounts on that computer may no longer be able to read it.
 - **Programs:** SLICC counts them every 2 seconds. If more than 64 run at once, it ends all of them, and you and the running request read why.

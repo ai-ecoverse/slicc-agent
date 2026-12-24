@@ -1,0 +1,43 @@
+import type { GuestPolicy } from './policy.ts';
+import type { GuestWork, SeatRecord, WorkOffer } from './seats.ts';
+
+export type Possible = { limited: boolean; offline: boolean };
+
+const AGAIN = {
+  crash:
+    "SLICC ended while one of this guest's programs was running, so each step needs approval again.",
+  programs:
+    'This guest had more than 64 programs running at once, so SLICC ended them, and each step needs approval again.',
+} as const;
+
+export type Held = keyof typeof AGAIN;
+
+export const FORBIDDEN = "Your guest policy doesn't allow work without asking.";
+const UNLIMITED =
+  "SLICC can't limit a guest's storage or memory here yet, so each step needs approval.";
+const ONLINE =
+  "Changes to files there run right away. Each command needs approval, because in this browser a guest's programs can reach your local servers and look up internet addresses. They still can't open websites or your files.";
+
+const notHere = (policy: Pick<GuestPolicy, 'freeWork'>, { limited }: Possible) => {
+  if (!policy.freeWork) return FORBIDDEN;
+  return limited ? undefined : UNLIMITED;
+};
+
+const noted = ({ offline }: Possible) => (offline ? {} : { note: ONLINE });
+
+export function offerOf(policy: Pick<GuestPolicy, 'freeWork'>, possible: Possible): WorkOffer {
+  const why = notHere(policy, possible);
+  return why === undefined ? { state: 'offered', ...noted(possible) } : { state: 'off', why };
+}
+
+export function workOfSeat(
+  { work, held }: Pick<SeatRecord, 'work' | 'held'>,
+  policy: Pick<GuestPolicy, 'freeWork'>,
+  possible: Possible
+): GuestWork {
+  if (work !== 'free') return { state: 'asks' };
+  const why = notHere(policy, possible);
+  if (why !== undefined) return { state: 'held', why, again: false };
+  if (held) return { state: 'held', why: AGAIN[held], again: true };
+  return { state: 'free', ...noted(possible) };
+}
