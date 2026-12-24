@@ -25,7 +25,6 @@ import { USAGE } from '../memory/runtime.ts';
 import { allowOf, mcpAllowOf, toolAllowed } from './allow.ts';
 import { DREAM_ENV, dreamWraps } from './env.ts';
 import { dreamFiles } from './files.ts';
-import { sweepHidden } from './hidden.ts';
 import { dreamPin } from './pin.ts';
 import { type DreamInput, type DreamKind, promptOf } from './prompts.ts';
 import { enqueuer } from './queue.ts';
@@ -41,6 +40,7 @@ import {
   queuedText,
   waits,
 } from './state.ts';
+import { sweepHidden } from './sweep.ts';
 
 export const DREAM = 'slicc.dream';
 export const DREAM_IDLE = 'slicc.dream-idle';
@@ -131,11 +131,15 @@ export function setupDreams(
     },
   });
   let cancel: () => void = () => undefined;
+  let waiting = false;
   const sweep = async (context: Context): Promise<void> => {
     const { kernel } = await bound;
     cancel();
-    if (kernel?.users && (await sweepHidden(kernel.root, context)))
-      cancel = systemTimer(() => void sweep(context), SWEEP_MS);
+    waiting = true;
+    const left = kernel?.users ? await sweepHidden(kernel.root, context) : [];
+    waiting = left.length > 0;
+    if (left.some(({ away }) => away))
+      cancel = systemTimer(() => void sweep(context).catch(() => undefined), SWEEP_MS);
   };
   const { runner, next } = dreamRunner({ ready, attached: () => bound, dreaming, sweep });
   const enqueue = enqueuer({ ready, attached: () => bound, settings, next });
@@ -157,6 +161,7 @@ export function setupDreams(
       const host = await ready;
       const minutes = (await settings(context)).idleMinutes;
       const cone = idleCone(host.agents.state(), conversationId, minutes);
+      if (waiting) await sweep(context).catch(() => undefined);
       if (cone && first) await enqueue(cone, 'idle', context);
       else if (cone) await again([cone], context);
     },
@@ -242,7 +247,7 @@ export function setupDreams(
     dreamOf,
     route,
     async retry(context: Context) {
-      await sweep(context);
+      await sweep(context).catch(() => undefined);
       await again(ranked((await ready).agents.state()), context);
     },
     attach(value: DreamAttach) {

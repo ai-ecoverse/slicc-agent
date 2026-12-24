@@ -32,6 +32,7 @@ import {
   offReason,
   problemLick,
   targetOf,
+  waitLick,
   wasTold,
 } from './state.ts';
 
@@ -84,6 +85,10 @@ async function tellOnce(
   context: Context
 ) {
   if (wasTold(await runtime.snapshot(DreamsDoc, context), job, kind)) return;
+  await tell(deps, job, lick, context);
+}
+
+async function tell(deps: RunnerDeps, job: Job, lick: LickEvent, context: Context) {
   const attached = await deps.attached();
   const marks = await marksAt(attached, [job.root as string], context);
   const all = distinctTaints([...(job.marks ?? []), ...marks]);
@@ -138,6 +143,7 @@ async function prepareKb(
     await tellOnce(deps, runtime, { job, kind: staged.kind, lick }, context);
     return ending(runtime, { state: 'failed', note: staged.problem }, context, staged.kind);
   }
+  for (const saved of staged.waiting) await tell(deps, job, waitLick(job, saved), context);
   return ahead(
     runtime,
     {
@@ -230,7 +236,7 @@ async function finish(
   await restoreBundle(kernel, input, owner);
   const { outcome, kept, problem, left } = await landCopy(kernel, input, task.checkpoint.outcome);
   if (problem) await tellOnce(deps, runtime, { job, kind: problem, lick: landLick(job) }, context);
-  if (input?.copy) void deps.sweep(BACKGROUND_CONTEXT);
+  if (input?.copy) void deps.sweep(BACKGROUND_CONTEXT).catch(() => undefined);
   const dreamt = job.kind === 'memory' && outcome.state === 'done';
   const place = placeOf(host.home, job.cone) as Place;
   const after = dreamt ? await textHash(await memoryText(host, place, context)) : '';
