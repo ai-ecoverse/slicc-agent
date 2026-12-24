@@ -606,6 +606,62 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
   assert.deepEqual(seen.after, seen.before);
 });
 
+const COUNTING_CP = [
+  '#!/bin/bash',
+  'PATH=/usr/bin; echo x >> /tmp/cps',
+  'last=; for at in "$@"; do if [ "$at" = "$(< /tmp/bad)" ]; then last=yes; fi; done',
+  'cp "$@" || exit; [ -z "$last" ] || { rm -f -- "${@: -1}/$(< /tmp/bad)"; exit 1; }',
+].join('\n');
+
+for (const [where, kb, host] of [
+  ["in the cone's home", '/home/cone/kb', false],
+  ['in a linked folder', '/mnt/kb/wiki', true],
+])
+  test(`dreams: a knowledge base ${where} with many notes is copied with a few commands, and a note that can't be copied takes no other one along`, async (t) => {
+    const page = await chrome.page(t);
+    for (const init of [helpers, folders]) await page.init(init);
+    await page.goto('/');
+    const seen = await staged(
+      page,
+      'the many notes',
+      async (given) => {
+        await window.bootFolder(given);
+        await window.sh(
+          `mkdir -p /usr/local/bin ${given.kb}; chown cone:cone ${given.kb}; : > /tmp/cps; chmod 666 /tmp/cps; printf %s '- 21.md' > /tmp/bad; printf '%s' '${given.cp}' > /usr/local/bin/cp; chmod 755 /usr/local/bin/cp`
+        );
+        await window.sh(
+          `cd ${given.kb} && for n in {1..40}; do echo $n > "- $n.md"; done; echo two > $'two\\nlines.md'`,
+          'cone'
+        );
+        await window.closeGate('looked');
+        await window.sh('memory dream', 'cone');
+        const base = '/var/lib/slicc/agent/dreams/*/base';
+        await when(
+          [every(200)],
+          async () => (await window.sh(`[ -e ${base}/../ready ]`)).status === 0,
+          'the copy'
+        );
+        const { stdout } = await window.sh(
+          `cd ${base} && set -- *; echo $#; cat -- "- 20.md" "- 22.md" $'two\\nlines.md'; ls -- "- 21.md" 2>/dev/null; wc -l < /tmp/cps`
+        );
+        await window.openGate('looked');
+        await window.owner.release();
+        return stdout.trim().split('\n');
+      },
+      {
+        kb,
+        host,
+        cp: COUNTING_CP,
+        steps: [tool('bash', { command: 'cat /tmp/looked' }), { answer: 'Filed.' }],
+        prepare: folderSettings([], kb),
+      }
+    );
+    const calls = Number(seen.pop());
+    console.log('CALLS', calls, seen);
+    assert.deepEqual(seen, ['40', '20', '22', 'two']);
+    assert.ok(calls < 20, `${calls} commands`);
+  });
+
 const longPaths = (page, count, until) =>
   staged(
     page,
