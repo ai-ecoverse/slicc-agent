@@ -90,7 +90,7 @@ export function looking({ spots, owner, locked, busy, issue }: LookingOptions) {
     const theirs = to && end && at === 'file' ? await readOwners(to.client.fs, end) : null;
     const settled = new Set(spot.copy?.settled);
     const base = await known(spot.copy);
-    const conflict = await conflictOf(path, theirs, { base, settled });
+    const conflict = await conflictOf(path, { theirs, guests: file }, { base, settled });
     const nameable = file
       ? !unseenIn(path, to?.mounted ?? false)
       : theirs !== null && base?.whole === true;

@@ -3,9 +3,13 @@ import type { KernelFs } from '../kernel/client.ts';
 import type { Entry, Link } from './checking.ts';
 import { absent } from './compare.ts';
 
-export type Approved = Entry & { secret?: true };
+export type Approved = Entry & { secret?: true; seen?: string | null; gone?: true };
 
-export type Plan = { files: Approved[]; links: Link[]; gone?: string[] };
+export type Beside = { path: string; sha: string };
+
+export type Plan = { files: Approved[]; links: Link[]; gone?: string[]; beside?: Beside[] };
+
+export const nextOf = (id: string): string => `${id}.next`;
 
 export interface Rooted {
   fs: Pick<KernelFs, 'readText' | 'writeFile' | 'rename' | 'mkdir' | 'readdir'>;
@@ -45,8 +49,9 @@ export function planStore({ fs, run }: Rooted) {
       return plan ?? null;
     },
     async forget(id: string, context: Context): Promise<void> {
-      await run(`rm -rf -- ${storeOf(id)} ${at(id)}`, context);
+      await run(`rm -rf -- ${storeOf(id)} ${at(id)} ${at(nextOf(id))}`, context);
       known.delete(id);
+      known.delete(nextOf(id));
     },
   };
 }

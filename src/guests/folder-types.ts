@@ -26,7 +26,7 @@ export type GuestFolder = {
   seat: { id: string; label: string; agentId: string; ended: number | null };
   path: string | null;
   into: string | null;
-  state: 'copying' | 'ready' | 'failed' | 'kept';
+  state: 'copying' | 'updating' | 'ready' | 'failed' | 'kept';
   progress?: { done: number; total: number };
   note?: string;
   until?: number;
@@ -54,6 +54,8 @@ export type FolderPreview = {
   ignored: number;
   left: { path: string; why: Why; found?: Suspect; handle?: string }[];
   more?: number;
+  newer?: { path: string; status: GuestChange['status'] }[];
+  moreNewer?: number;
   handle?: string;
   refused?: string;
   locked?: true;
@@ -83,6 +85,11 @@ export type CopyRecord = {
   taken?: number;
   stored?: true;
   noticed?: number;
+  updating?: { done: number; total: number };
+  beside?: number;
+  late?: string[];
+  renewed?: true;
+  short?: string;
 };
 
 export const GuestFoldersDoc = defineDoc<{
@@ -114,12 +121,18 @@ export interface GuestFolders {
   ): Promise<Outcome>;
   offered(agentId: string, context: Context): Promise<string[]>;
   preview(agentId: string, path: string, context: Context): Promise<FolderPreview>;
+  previewUpdate(id: string, context: Context): Promise<FolderPreview>;
   add(
     seat: string,
     folder: { preview: string; secrets?: readonly string[] },
     context: Context
   ): Promise<void>;
   takeBack(id: string, context: Context): Promise<void>;
+  update(
+    id: string,
+    folder: { preview: string; secrets?: readonly string[] },
+    context: Context
+  ): Promise<void>;
   close(): void;
 }
 
@@ -135,6 +148,8 @@ export const MIXED =
   'Deleting is accepted on its own, so nothing was changed. Accept the other files first, then the deleted ones.';
 export const GONE = "It isn't in the list any more, or it has changed. Open it again.";
 
+export const UNREAD =
+  "Some of this guest's files can't be read right now, so nothing was changed. SLICC tries again.";
 export const LOST = "SLICC can't read its list of this copy any more.";
 
 export const said = (error: unknown): string => {

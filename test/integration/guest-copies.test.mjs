@@ -63,6 +63,8 @@ async function boot(
       const limited = (source) => ({
         ...source,
         connect: async (options) => {
+          if (r.limit && options?.user?.startsWith('guest-'))
+            await kernel.users.setQuota(options.user, r.limit);
           const port = await source.connect(options);
           const { port1: near, port2: far } = new MessageChannel();
           near.addEventListener('message', async ({ data }) => {
@@ -87,6 +89,7 @@ async function boot(
           ['persist', '/session'],
           ['novault', ''],
           ...(r.now ? [['now', String(r.now)]] : []),
+          ...steps.map((step) => ['step', JSON.stringify(step)]),
         ]);
         r.owner = await startTracked({
           worker: () => {
@@ -792,7 +795,7 @@ test("the owner takes a copy back: the guest's programs stop, the copy goes away
     await until(() => copy('Anna', big)?.progress?.done === 100, 'the first 100');
     await as(
       user,
-      'cd ~/big; echo mine > 101.txt; printf "#!/bin/bash\\necho mine\\n" > go; chmod +x go; ln -s /etc way'
+      'cd ~/big; echo mine > 101.txt; printf "#!/bin/bash\\necho mine\\n" > go; chmod +x go; ln -s /etc way; mkdir out; head -c 27000000 /dev/zero > out/film.bin'
     );
     const other = kernel.run(
       ['bash', '-c', 'while [ ! -e ~/stop ]; do echo x >> ~/log; sleep 0.1; done'],
@@ -805,6 +808,7 @@ test("the owner takes a copy back: the guest's programs stop, the copy goes away
     out.cancelled = shown(copy('Anna', big));
     const go = await port.look(copy('Anna', big).id, 'go');
     out.go = [go.after, go.executable];
+    out.large = await as(user, 'stat -c %s ~/big-*/out/film.bin; ls ~/big-*');
     out.left = await as(user, 'touch ~/stop; ls -d ~/big ~/.slicc*');
     out.other = (await other).status;
     out.stored = (await as('root', 'ls /var/lib/slicc/agent/copies')).split('\n').length;
@@ -833,6 +837,7 @@ test("the owner takes a copy back: the guest's programs stop, the copy goes away
   ]);
   assert.deepEqual(seen.go, ['#!/bin/bash\necho mine\n', { before: false, after: true }]);
   assert.equal(seen.left.split('\n').filter((line) => line.includes('No such file')).length, 2);
+  assert.equal(seen.large, '27000000\nout');
   assert.equal(seen.other, 0);
   assert.equal(seen.stored, 4);
 });
@@ -1152,4 +1157,405 @@ test("a file or folder of the guest's that can't be read for a moment is never t
   assert.deepEqual(seen.ben, ['a.md', 'b.md', 'docs/e.md']);
   assert.match(seen.last, /^docs\/c\nx\na\nx\n.*No such file/);
   assert.equal(seen.owners, 'a\nb\ndocs/c\nx\ndocs/d');
+});
+
+test("the owner updates a copy with their newer files after seeing which ones: what the guest didn't touch is replaced, what they changed stays with the owner's version beside it, and secrets are asked about again", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir -p ~/site/docs; cd ~/site; for f in plain both mine gone left cut; do echo "$f" > docs/$f.md; done; echo 1 > a.key; echo 1 > b.key; echo same > same.txt',
+  });
+  const seen = await staged(page, 'the update', async () => {
+    const { port, as, give, ready, userOf, until, copy, shown } = r;
+    const path = '/home/cone/site';
+    const user = await userOf('Anna');
+    await give('Anna', path, ({ path }) => path === 'a.key');
+    const { id } = await ready('Anna', path);
+    const out = { none: await port.preview('cone', path, id) };
+    await as(
+      user,
+      'cd ~/site; echo guest >> docs/both.md; echo guest >> docs/mine.md; echo guest >> docs/left.md; rm docs/cut.md; echo guest > new.txt; echo own > docs/both.md.owner; echo guest > made.txt'
+    );
+    await as(
+      'cone',
+      'cd ~/site; for f in plain both cut; do echo owner >> docs/$f.md; done; rm docs/gone.md docs/left.md; echo owner > new.txt; printf "#!/bin/bash\\necho runs\\n" > go; chmod +x go; echo 2 > a.key'
+    );
+    out.preview = await port.preview('cone', path, id);
+    out.wrong = await port
+      .add('seat-Anna', { preview: out.preview.handle })
+      .catch((e) => e.message);
+    await port.update(id, { preview: out.preview.handle });
+    await until(() => copy('Anna', path)?.state === 'ready', 'the updated copy');
+    await until(
+      () => copy('Anna', path).changes.some((one) => one.path === 'made.txt'),
+      'the list'
+    );
+    out.files = await as(
+      user,
+      'cd ~/site; ls . docs; head -9 docs/both.md docs/both.md.owner docs/both.md.owner-2 docs/cut.md.owner docs/plain.md docs/left.md new.txt new.txt.owner a.key; ./go'
+    );
+    out.list = shown(copy('Anna', path));
+    out.after = await port.preview('cone', path, id);
+    await as(
+      user,
+      'cd ~/site; cat docs/both.md.owner-2 > docs/both.md; echo guest >> docs/both.md'
+    );
+    await port.discard(id, []);
+    const row = await until(
+      () => copy('Anna', path).changes.find((one) => one.path === 'docs/both.md' && one.handle),
+      'the merged file'
+    );
+    out.done = await port.accept(id, [{ path: 'docs/both.md', handle: row.handle }]);
+    out.owners = await as('cone', 'cd ~/site; ls . docs; cat docs/both.md');
+    await port.takeBack(id);
+    await until(() => copy('Anna', path)?.state === 'kept', 'what is kept');
+    await until(() => copy('Anna', path).changes.length, 'the kept list');
+    out.kept = shown(copy('Anna', path)).map(([name]) => name);
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(
+    [seen.none.newer, seen.none.files, seen.none.handle, leftOf(seen.none)],
+    [[], 0, seen.none.handle, [['b.key', 'secret', 'name', true]]]
+  );
+  assert.deepEqual(
+    seen.preview.newer.map(({ path, status }) => [path, status]),
+    [
+      ['docs/both.md', 'modified'],
+      ['docs/cut.md', 'modified'],
+      ['docs/gone.md', 'deleted'],
+      ['docs/left.md', 'deleted'],
+      ['docs/plain.md', 'modified'],
+      ['go', 'added'],
+      ['new.txt', 'added'],
+    ]
+  );
+  assert.equal(seen.preview.files, 5);
+  assert.deepEqual(leftOf(seen.preview), [
+    ['a.key', 'secret', 'name', true],
+    ['b.key', 'secret', 'name', true],
+  ]);
+  assert.match(seen.wrong, /too old/);
+  assert.equal(
+    seen.files,
+    [
+      '.:',
+      'a.key',
+      'docs',
+      'go',
+      'made.txt',
+      'new.txt',
+      'new.txt.owner',
+      'same.txt',
+      '',
+      'docs:',
+      'both.md',
+      'both.md.owner',
+      'both.md.owner-2',
+      'cut.md.owner',
+      'left.md',
+      'mine.md',
+      'plain.md',
+      '==> docs/both.md <==\nboth\nguest\n',
+      '==> docs/both.md.owner <==\nown\n',
+      '==> docs/both.md.owner-2 <==\nboth\nowner\n',
+      '==> docs/cut.md.owner <==\ncut\nowner\n',
+      '==> docs/plain.md <==\nplain\nowner\n',
+      '==> docs/left.md <==\nleft\nguest\n',
+      '==> new.txt <==\nguest\n',
+      '==> new.txt.owner <==\nowner\n',
+      '==> a.key <==\n1',
+      'runs',
+    ].join('\n')
+  );
+  assert.deepEqual(seen.list, [
+    ['docs/both.md', 'modified', 'owner-changed', false],
+    ['docs/both.md.owner', 'added', null, true],
+    ['docs/left.md', 'added', 'owner-changed', false],
+    ['docs/mine.md', 'modified', null, true],
+    ['made.txt', 'added', null, true],
+    ['new.txt', 'modified', 'owner-changed', false],
+    ['docs/cut.md', 'deleted', 'owner-changed', false],
+  ]);
+  assert.deepEqual([seen.after.newer, seen.done], [[], { failed: [] }]);
+  assert.equal(
+    seen.owners,
+    '.:\na.key\nb.key\ndocs\ngo\nnew.txt\nsame.txt\n\ndocs:\nboth.md\ncut.md\nmine.md\nplain.md\nboth\nowner\nguest'
+  );
+  assert.ok(!seen.kept.some((name) => /new\.txt\.owner|both\.md\.owner-2/.test(name)), seen.kept);
+});
+
+test("an update that SLICC's end interrupts goes on at the next start; until it is done the list stays, nothing can be accepted, and the copy can't be taken back", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir /mnt/linked/site; cd /mnt/linked/site; for i in {100..349}; do echo "$i" > $i.txt; done',
+  });
+  const seen = await staged(page, 'the update in two parts', async () => {
+    const { port, as, give, ready, userOf, until, copy, linked, stop, start } = r;
+    const path = '/mnt/linked/site';
+    const user = await userOf('Anna');
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as(user, 'cd ~/site; echo guest > 120.txt; echo guest > 300.txt');
+    await as('cone', `cd ${path}; for f in *; do echo new >> $f; done`);
+    await port.discard(id, []);
+    await until(() => copy('Anna', path).changes.length === 2, 'the changes');
+    const { handle } = await port.preview('cone', path, id);
+    const old = copy('Anna', path).changes[0].handle;
+    const held = linked.hold('250.txt');
+    await port.update(id, { preview: handle });
+    await held.reached;
+    await until(() => copy('Anna', path).progress?.done === 100, 'the first 100');
+    const out = { middle: copy('Anna', path) };
+    out.back = await port.takeBack(id).catch((error) => error.message);
+    out.accepted = await port
+      .accept(id, [{ path: '120.txt', handle: old }])
+      .catch((error) => error.message);
+    out.looked = await port.look(id, '120.txt').catch((error) => error.message);
+    await stop();
+    held.go();
+    await start();
+    out.end = await ready('Anna', path);
+    out.files = await as(
+      user,
+      'cd ~/site; ls | wc -l; cat 120.txt 120.txt.owner 300.txt 300.txt.owner 101.txt 349.txt; ls -d ~/.slicc*'
+    );
+    out.stored = await as('root', 'ls /var/lib/slicc/agent/copies');
+    await r.stop();
+    return { ...out, id };
+  });
+  const { state, progress, changes } = seen.middle;
+  assert.deepEqual([state, progress], ['updating', { done: 100, total: 250 }]);
+  assert.deepEqual(
+    changes.map(({ path, handle }) => [path, handle]),
+    [
+      ['120.txt', undefined],
+      ['300.txt', undefined],
+    ]
+  );
+  assert.match(seen.back, /is being updated/);
+  assert.match(seen.accepted, /is being updated/);
+  assert.match(seen.looked, /is being updated/);
+  assert.equal(seen.end.note, undefined);
+  const lines = seen.files.split('\n');
+  assert.deepEqual(lines.slice(0, -1), [
+    '252',
+    ...['guest', '120', 'new', 'guest', '300', 'new', '101', 'new', '349', 'new'],
+  ]);
+  assert.match(lines.at(-1), /No such file/);
+  assert.equal(seen.stored, `${seen.id}.json`);
+});
+
+test("when the guest's storage is full during an update, what was updated stays usable and the owner can go on later; a guest's run reads that its file wasn't written and what helps", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    now: Date.UTC(2030, 0, 1),
+    guests: ['Anna'],
+    steps: [
+      { tool: { name: 'write', args: { path: 'big.txt', content: 'no room' } } },
+      { answer: 'Tried.' },
+    ],
+    owner:
+      'mkdir ~/site; cd ~/site; for i in {100..249}; do echo $i > $i.txt; done; echo x > gone.txt',
+  });
+  const seen = await staged(page, 'an update without room', async () => {
+    const { port, as, give, ready, userOf, until, copy, local, model, shown } = r;
+    const path = '/home/cone/site';
+    const user = await userOf('Anna');
+    const out = {};
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    r.full = (at, bytes) => bytes.length > 2_000_000 || at.endsWith('/big.txt');
+    await as(user, 'echo guest > ~/site/120.txt');
+    await as(
+      'cone',
+      'cd ~/site; for f in *; do echo new >> $f; done; rm gone.txt; truncate -s 3000000 240.txt'
+    );
+    const first = await port.preview('cone', path, id);
+    await port.update(id, { preview: first.handle });
+    await until(() => copy('Anna', path)?.state === 'ready' && copy('Anna', path).note, 'the stop');
+    await until(() => copy('Anna', path).changes.length, 'the list');
+    out.note = copy('Anna', path).note;
+    out.changes = shown(copy('Anna', path));
+    out.files = await as(
+      user,
+      'cd ~/site; cat 100.txt 120.txt 249.txt; ls gone.txt; ls -d ~/.slicc*'
+    );
+    const second = await port.preview('cone', path, id);
+    out.newer = second.newer.map((one) => one.path);
+    r.full = null;
+    r.broken = (method, at) =>
+      method === 'readFile' && at === `/home/${user}/site/249.txt` ? 'EIO' : undefined;
+    await port.update(id, { preview: second.handle });
+    await until(() => /can't be read right now/.test(copy('Anna', path)?.note), 'the reason');
+    out.waiting = [
+      copy('Anna', path).state,
+      await as(user, 'ls ~/site | while read f; do case $f in *.owner*) echo $f;; esac; done'),
+    ];
+    r.broken = undefined;
+    new BroadcastChannel('slicc-test-clock').postMessage({ now: r.now + 600_000 });
+    await until(
+      () => copy('Anna', path)?.state === 'ready' && !copy('Anna', path).note,
+      'the rest'
+    );
+    out.rest = await as(user, 'cd ~/site; stat -c %s 240.txt; cat 249.txt');
+    out.after = (await port.preview('cone', path, id)).newer;
+    r.full = (at, bytes) => bytes.length > 2_000_000 || at.endsWith('/big.txt');
+    const guest = track(
+      await connectGuest(await r.owner.port({ guest: { id: 'seat-Anna', label: 'Anna' } }))
+    );
+    await guest.control.send(
+      { text: 'Write it.', whenBusy: 'followUp', requestId: null },
+      BACKGROUND_CONTEXT
+    );
+    const item = await until(
+      () => local.approvals.value.find(({ state }) => state === 'pending'),
+      'the review'
+    );
+    await model.approvals.decide(item.id, 'once');
+    out.said = await until(() => {
+      const found = local.views.value.cone.entries.find(({ kind }) => kind === 'pi.tool-result');
+      return found && JSON.stringify(found.model);
+    }, 'what the tool says');
+    await r.stop();
+    return out;
+  });
+  assert.match(
+    seen.note,
+    /storage is full, so updating stopped: 3 MB more are needed\. Take back another copy of this guest, then update/
+  );
+  assert.deepEqual(seen.changes, [['120.txt', 'modified', 'owner-changed', false]]);
+  assert.deepEqual(seen.files.split('\n').slice(0, 4), ['100', 'new', 'guest', '249']);
+  assert.equal(seen.files.split('\n').filter((line) => line.includes('No such file')).length, 2);
+  assert.deepEqual(
+    [seen.newer.length, seen.newer[0], seen.newer.at(-1)],
+    [50, '200.txt', '249.txt']
+  );
+  assert.deepEqual(seen.waiting, ['updating', '120.txt.owner']);
+  assert.equal(seen.rest, '3000000\n249\nnew');
+  assert.deepEqual(seen.after, []);
+  assert.match(seen.said, /storage is full, so nothing was written/);
+});
+
+test("a copy or an update that doesn't fit into the storage the guest has left is refused before anything is written, and the owner reads how much is missing", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir ~/large ~/small; for i in {1..8}; do truncate -s 1048576 ~/large/$i.bin; done; for i in {1..3}; do truncate -s 1048576 ~/small/$i.bin; done',
+  });
+  const seen = await staged(page, 'little storage', async () => {
+    const { port, as, give, ready, userOf, copy, until } = r;
+    const path = '/home/cone/small';
+    const user = await userOf('Anna');
+    r.limit = 6.5 * 2 ** 20;
+    const out = {};
+    out.large = await give('Anna', '~/large').catch((error) => error.message);
+    out.none = await as(user, 'ls ~');
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    const update = async () => {
+      const { handle } = await port.preview('cone', path, id);
+      return port.update(id, { preview: handle }).then(
+        () => 'started',
+        (error) => error.message
+      );
+    };
+    await as('cone', 'truncate -s 5242880 ~/small/1.bin');
+    out.update = await update();
+    out.state = [copy('Anna', path).state, await as(user, 'stat -c %s ~/small/*')];
+    await as(
+      'cone',
+      'cd ~/small; truncate -s 1048576 1.bin; for f in 1 2; do echo x > $f.bin; truncate -s 1048576 $f.bin; done'
+    );
+    out.fits = await update();
+    await until(() => copy('Anna', path).state === 'ready', 'the update');
+    out.after = [(await port.preview('cone', path, id)).newer, copy('Anna', path).note ?? null];
+    out.kernel = await as(user, 'head -c 5000000 /dev/zero > ~/own.bin; stat -c %s ~/small/*');
+    await r.stop();
+    return out;
+  });
+  assert.match(
+    seen.large,
+    /^This needs 8 MB, and this guest's storage has room for 6 MB\. Take back another copy of this guest, or pick a smaller folder\.$/
+  );
+  assert.equal(seen.none, '');
+  assert.match(
+    seen.update,
+    /^This needs 5 MB, .* room for 3 MB\. Take back another copy .* first\.$/
+  );
+  assert.deepEqual(seen.state, ['ready', '1048576\n1048576\n1048576']);
+  assert.equal(seen.fits, 'started');
+  assert.deepEqual(seen.after, [[], null]);
+  assert.match(seen.kernel, /quota/i);
+});
+
+test("when the owner only made a file executable, or not any more, an update brings that and nothing else: it doesn't show up as the guest's change, a text the guest changed gets no older version beside it, and accepting keeps the owner's rights", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir ~/site; cd ~/site; for f in plain off tool both; do echo $f > $f; done; printf "#!/bin/bash\\necho it runs\\n" > go; chmod +x off',
+  });
+  const seen = await staged(page, 'only the rights', async () => {
+    const { port, as, give, ready, userOf, until, copy, shown } = r;
+    const path = '/home/cone/site';
+    const user = await userOf('Anna');
+    const out = {};
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as(user, 'cd ~/site; echo guest >> tool; echo guest >> both');
+    await as('cone', 'cd ~/site; chmod +x go plain tool both; chmod -x off; echo owner >> both');
+    const { handle, newer } = await port.preview('cone', path, id);
+    out.newer = newer.map(({ path }) => path);
+    await port.update(id, { preview: handle });
+    await until(() => copy('Anna', path).state === 'ready', 'the update');
+    await port.discard(id, []);
+    const changes = () => copy('Anna', path).changes;
+    out.list = shown(copy('Anna', path));
+    const ordinary = changes().filter((one) => one.handle);
+    if (ordinary.length) await port.accept(id, ordinary);
+    out.rights = await as('cone', 'cd ~/site; stat -c "%n %a" *');
+    out.guests = await as(user, 'cd ~/site; stat -c "%n %a" *; ./go; cat tool');
+    await as(user, 'cd ~/site; cat both.owner > both; echo guest >> both');
+    await port.discard(id, []);
+    out.done = [];
+    for (const name of ['tool', 'both']) {
+      const looked = await port.look(id, name);
+      out.done.push(looked.executable ?? null);
+      out.done.push(await port.accept(id, [{ path: name, handle: looked.handle }]));
+    }
+    out.accepted = await as('cone', 'cd ~/site; stat -c "%n %a" *; cat tool both');
+    out.left = changes();
+    await r.stop();
+    return out;
+  });
+  const rights = ['both 700', 'go 700', 'off 600', 'plain 700', 'tool 700'];
+  assert.deepEqual(seen.newer, ['both', 'go', 'off', 'plain', 'tool']);
+  assert.deepEqual(seen.rights.split('\n'), rights);
+  assert.deepEqual(seen.list, [
+    ['both', 'modified', 'owner-changed', false],
+    ['tool', 'modified', null, false],
+  ]);
+  assert.deepEqual(seen.guests.split('\n'), [
+    'both 700',
+    'both.owner 700',
+    ...rights.slice(1),
+    'it runs',
+    'tool',
+    'guest',
+  ]);
+  assert.deepEqual(seen.done, [null, { failed: [] }, null, { failed: [] }]);
+  assert.deepEqual(seen.accepted.split('\n'), [
+    ...rights,
+    'tool',
+    'guest',
+    'both',
+    'owner',
+    'guest',
+  ]);
+  assert.deepEqual(seen.left, []);
 });

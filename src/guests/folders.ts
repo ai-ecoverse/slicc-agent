@@ -11,7 +11,7 @@ import { vaultHold } from '../secrets/view.ts';
 import { createState, type State } from '../state.ts';
 import { accountOf, copiesText } from './account.ts';
 import type { GuestAccounts } from './accounts.ts';
-import { adder } from './adding.ts';
+import { adder, planUpdate } from './adding.ts';
 import { within } from './clean-up.ts';
 import { remembering } from './compare.ts';
 import { copying, unfinished } from './copying.ts';
@@ -35,7 +35,7 @@ import { type OwnerSideOptions, ownerSide } from './into.ts';
 import { looking } from './looking.ts';
 import { planStore, type Rooted } from './plans.ts';
 import { type PreviewsOptions, previews } from './previews.ts';
-import { type Row, rowsOf } from './rows.ts';
+import { type Base, type Row, rowsOf } from './rows.ts';
 import { GuestsDoc, liveSeat, seatIn } from './seats.ts';
 import {
   copyingOf,
@@ -56,7 +56,16 @@ export interface GuestFoldersOptions extends OwnerSideOptions {
   agents: Pick<Agents, 'state' | 'onChange'>;
   accounts: Pick<
     GuestAccounts,
-    'files' | 'around' | 'onWork' | 'describe' | 'aside' | 'busy' | 'quiet' | 'rooted'
+    | 'files'
+    | 'around'
+    | 'onWork'
+    | 'describe'
+    | 'aside'
+    | 'busy'
+    | 'inside'
+    | 'quiet'
+    | 'room'
+    | 'rooted'
   >;
   root: Rooted;
   floor?: State<VaultState>;
@@ -77,6 +86,8 @@ const CHECKING = 'SLICC is checking these names for secrets.';
 const COPY_GONE = "The guest's copy isn't there any more, or it has another name now.";
 const KEEPING = 'SLICC is keeping what the guest changed.';
 const BUSY = "SLICC is working on this guest's files.";
+const UPDATING = 'This copy is being updated. Try again once that is done.';
+const NOT_NOW = "This copy can't be updated right now.";
 const BACK = "This copy isn't with the guest any more.";
 const A_COPY = "This is a copy of your folder, so its files can't go anywhere else.";
 
@@ -231,6 +242,9 @@ const toldBy = (place: PromiseSettledResult<unknown>, copy: Spot['copy'], cut: b
 const moving = ({ seat, copy }: Spot, at: number): boolean =>
   copy !== undefined && !copy.stored && (copy.taken !== undefined || !liveSeat(seat, at));
 
+const shownOnly = (raw: Raw | undefined): Row[] =>
+  (raw?.changes ?? []).map(({ handle: _handle, seen: _seen, ...row }) => row);
+
 function comparer({
   spots,
   records,
@@ -268,8 +282,8 @@ function comparer({
       ...(from === null ? {} : { until: untilOf(dueAt(from, since), record.noticed) }),
       ...(record.noticed === undefined ? {} : { leaving: true as const }),
     };
-    if (copy && from === null && unfinished(copy))
-      return { ...base, ...copyingOf(copy, why(copy.id)) };
+    if (copy && from === null && (unfinished(copy) || copy.updating))
+      return { ...base, ...copyingOf(copy, why(copy.id)), changes: shownOnly(last(base.id)) };
     const held: Raw | null = moving({ seat, copy }, now())
       ? { ...base, state: 'kept', note: why(base.id) ?? KEEPING, changes: [] }
       : null;
@@ -345,10 +359,10 @@ function lister({ options, show, serial, ...parts }: Listing) {
   };
   const progress = async (id: string) => {
     const copy = (await spots.copies()).find((one) => one.id === id);
-    if (!copy || !unfinished(copy)) return later();
+    if (!copy || !(unfinished(copy) || copy.updating)) return later();
     publish(
       raws.map((raw) => {
-        if (raw.id !== id || raw.state !== 'copying') return raw;
+        if (raw.id !== id || !raw.progress) return raw;
         const { note: _note, ...rest } = raw;
         return { ...rest, ...copyingOf(copy, why(id)) };
       })
@@ -382,10 +396,8 @@ function lister({ options, show, serial, ...parts }: Listing) {
   };
 }
 
-const toldOf = (copies: Spots['copies']) => async (seat: { id: string }, home: string) => {
-  const given = (await copies()).filter((copy) => copy.seat === seat.id);
-  const there = given.filter(({ failed, taken }) => failed === undefined && taken === undefined);
-  return copiesText(there, home);
+const plainly = (error: unknown): never => {
+  throw new Refusal(said(error));
 };
 
 function locator(
@@ -404,10 +416,105 @@ function locator(
   };
 }
 
+function unhindered({ seat, copy }: Spot, busy: (seat: Spot['seat']) => boolean): void {
+  if (copy?.updating) throw new Refusal(UPDATING);
+  if (busy(seat)) throw new Refusal(`${BUSY} Try again in a moment.`);
+}
+
 function together(wanted: readonly Seen[]): void {
   if (wanted.length > 1 && wanted.some(({ alone }) => alone)) throw new Refusal(ALONE);
   if (new Set(wanted.map(({ gone = false }) => gone)).size > 1) throw new Refusal(MIXED);
 }
+
+type OfCopies = Pick<PreviewsOptions, 'floor' | 'free'> & {
+  accounts: GuestFoldersOptions['accounts'];
+  located(id: string, context: Context): Promise<Spot>;
+  find: ReturnType<typeof previews>['find'];
+  seen: Pick<ReturnType<typeof previews>, 'offered' | 'preview'>;
+  spots: Pick<Spots, 'known'>;
+  plans: ReturnType<typeof planStore>;
+  records: Pick<ReturnType<typeof recordsOf>, 'changeCopy'>;
+  serial: ReturnType<typeof queue>;
+  now(): number;
+  add: ReturnType<typeof adder>;
+  why(id: string): string | undefined;
+  begin(): Promise<void>;
+};
+
+function ofCopies({
+  accounts,
+  located,
+  find,
+  seen,
+  spots,
+  plans,
+  records,
+  floor,
+  free,
+  serial,
+  now,
+  add,
+  why,
+  begin,
+}: OfCopies): Pick<
+  GuestFolders,
+  'offered' | 'preview' | 'previewUpdate' | 'add' | 'takeBack' | 'update'
+> {
+  return {
+    offered: (agentId, context) => seen.offered(String(agentId), context).catch(plainly),
+    preview: (agentId, path, context) => seen.preview(String(agentId), String(path), context),
+    add: (seat, folder, context) =>
+      serial(async () => {
+        await add(String(seat), folder, context);
+        await begin();
+      }).catch(plainly),
+    takeBack: (id, context) =>
+      serial(async () => {
+        const { seat, copy } = await located(id, context);
+        if (!copy) throw new Refusal(GONE);
+        if (copy.taken !== undefined || !liveSeat(seat, now())) throw new Refusal(BACK);
+        if (copy.updating && why(id) === undefined) throw new Refusal(UPDATING);
+        await records.changeCopy(id, (kept) => {
+          kept.taken = now();
+        });
+        await begin();
+      }).catch(plainly),
+    previewUpdate: async (id, context) => {
+      const { seat, copy } = await located(id, context).catch(plainly);
+      const base = copy && (await spots.known(copy).catch(plainly));
+      if (!copy || !base) throw new Refusal(GONE);
+      return seen.preview(seat.agentId, copy.path, context, { copy: id, base });
+    },
+    update: (id, folder, context) =>
+      serial(async () => {
+        const { seat, copy } = await located(id, context);
+        const { done, total, failed, taken, updating } = copy ?? {};
+        if (!copy || done !== total || (failed ?? taken ?? updating) !== undefined)
+          throw new Refusal(NOT_NOW);
+        if (!liveSeat(seat, now())) throw new Refusal(BACK);
+        const base = (await spots.known(copy)) as Base;
+        const using = { find, accounts, plans, floor, free };
+        const files = await planUpdate({ seat, copy, base }, folder, using, context);
+        await records.changeCopy(id, (kept) => {
+          kept.updating = { done: 0, total: files };
+        });
+        await begin();
+      }).catch(plainly),
+  };
+}
+
+const toldOf =
+  (copies: Spots['copies'], { changeCopy }: Pick<ReturnType<typeof recordsOf>, 'changeCopy'>) =>
+  async (seat: { id: string }, home: string) => {
+    const given = (await copies()).filter((copy) => copy.seat === seat.id);
+    const there = given.filter(({ failed, taken }) => failed === undefined && taken === undefined);
+    for (const { id, renewed } of there)
+      if (renewed)
+        await changeCopy(id, (copy) => {
+          delete copy.renewed;
+        });
+    return copiesText(there, home);
+  };
 
 export async function createGuestFolders(options: GuestFoldersOptions): Promise<GuestFolders> {
   const { harness, accounts, floor, free, agents, root, retryMs } = options;
@@ -461,7 +568,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     floor,
     free,
   });
-  accounts.describe(toldOf(copies));
+  accounts.describe(toldOf(copies, records));
 
   const viewer = looking({ spots, owner, locked: panel.locked, busy: accounts.busy, issue });
   const located = locator(panel, spots, records, now);
@@ -483,9 +590,6 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     return { failed };
   };
 
-  const plainly = (error: unknown): never => {
-    throw new Refusal(said(error));
-  };
   copier.begin();
   const expiry = expiring({
     accounts,
@@ -515,6 +619,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     look: (id, path, context) =>
       within(FILE_MS, context, async (using) => {
         const { rows, ...spot } = await located(id, using);
+        unhindered(spot, accounts.busy);
         const row = rows.get(path);
         if (!row) throw new Refusal(GONE);
         return viewer.look(spot, id, row, using);
@@ -522,6 +627,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     accept: (id, items, context) =>
       serial(async () => {
         const { rows: _rows, ...spot } = await located(id, context);
+        unhindered(spot, accounts.busy);
         const wanted = items.map(({ path, handle }) => ({ path, seen: find(handle) }));
         together(wanted.flatMap(({ seen }) => seen ?? []));
         const into = await spots.intoOf(spot, context);
@@ -552,25 +658,25 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
           }))
         );
       }).catch(plainly),
-    offered: (agentId, context) => seen.offered(String(agentId), context).catch(plainly),
-    preview: (agentId, path, context) => seen.preview(String(agentId), String(path), context),
-    add: (seat, folder, context) =>
-      serial(async () => {
-        await add(String(seat), folder, context);
+    ...ofCopies({
+      accounts,
+      located,
+      find: seen.find,
+      seen,
+      spots,
+      plans,
+      records,
+      floor,
+      free,
+      serial,
+      now,
+      add,
+      why: copier.why,
+      async begin() {
         copier.begin();
         await list.rescan();
-      }).catch(plainly),
-    takeBack: (id, context) =>
-      serial(async () => {
-        const { seat, copy } = await located(id, context);
-        if (!copy) throw new Refusal(GONE);
-        if (copy.taken !== undefined || !liveSeat(seat, now())) throw new Refusal(BACK);
-        await records.changeCopy(id, (kept) => {
-          kept.taken = now();
-        });
-        copier.begin();
-        await list.rescan();
-      }).catch(plainly),
+      },
+    }),
     close() {
       expiry.close();
       list.close();

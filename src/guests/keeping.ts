@@ -3,7 +3,7 @@ import type { KernelClient, KernelFs } from '../kernel/client.ts';
 import { quote } from '../kernel/env.ts';
 import { dirname } from '../kernel/paths.ts';
 import { each, type Found, type Read, readGuests, walked } from './compare.ts';
-import { type CopyRecord, equal, Refusal, type Was } from './folder-types.ts';
+import { type CopyRecord, equal, Refusal, UNREAD, type Was } from './folder-types.ts';
 import type { Opened } from './opening.ts';
 import { type Plan, type Plans, type Rooted, storeOf } from './plans.ts';
 import { goneFrom } from './rows.ts';
@@ -20,13 +20,12 @@ export interface KeepingOptions {
 type Keeping = {
   source: Opened;
   store: string;
+  beside: string;
   root: KeepingOptions['root'];
   known: Map<string, NonNullable<Was>>;
   programs: string[];
 };
 
-const UNREAD =
-  "Some of this guest's files can't be read right now, so none was removed. SLICC tries again.";
 const NEWER =
   "Some of this guest's files changed meanwhile, so none was removed. SLICC tries again.";
 
@@ -41,14 +40,21 @@ async function changedAt(
   if (!file) return null;
   if (!('blocked' in file)) return was && equal(file, was) ? null : file;
   if (unread(file) && !source.kept) throw new Refusal(UNREAD);
-  return source.kept && (unread(file) || file.blocked === 'large') ? 'moved' : null;
+  return unread(file) || file.blocked === 'large' ? 'moved' : null;
 }
 
-async function carry({ source, store, root, known, programs }: Keeping, one: Found): Promise<void> {
+async function carry(
+  { source, store, beside, root, known, programs }: Keeping,
+  one: Found
+): Promise<void> {
   const { fs, home, kept } = source;
   const { path } = one;
   const file = await changedAt(source, one, known.get(path));
   if (!file) return;
+  if (!kept && file === 'moved') {
+    await fs.mkdir(dirname(`${beside}/${path}`));
+    return fs.rename(`${home}/${path}`, `${beside}/${path}`);
+  }
   const end = `${store}/${path}`;
   await root.fs.mkdir(dirname(end));
   if (kept || file === 'moved') return fs.rename(`${home}/${path}`, end);
@@ -91,11 +97,13 @@ export async function keep(
   const there = await isFolder(source);
   if (there && !from.kept)
     await start(from.client, ['chmod', '-R', 'u+rwX', '--', source.home], context);
-  const found = there ? await looked(source) : [];
+  const looking = async () => (await looked(source)).filter(({ path }) => !base.beside.has(path));
+  const found = there ? await looking() : [];
   const gone = plan.gone ?? (there ? goneFrom(base, found) : []);
   if (!plan.gone) await plans.write(copy.id, { ...plan, gone }, context);
   await root.fs.mkdir(store);
-  const keeping: Keeping = { source, store, root, known, programs: [] };
+  const beside = `${source.home}-${copy.id.slice(0, 8)}`;
+  const keeping: Keeping = { source, store, beside, root, known, programs: [] };
   await each(found, async (one) => {
     context.abortSignal?.throwIfAborted();
     await carry(keeping, one);
@@ -103,7 +111,7 @@ export async function keep(
   const any = await filled(root.fs, store);
   if (any && !from.kept)
     await owned(root, { store, programs: keeping.programs, uid: from.uid }, context);
-  for (const one of there ? await looked(source) : []) {
+  for (const one of there ? await looking() : []) {
     context.abortSignal?.throwIfAborted();
     if (await changedAt(source, one, known.get(one.path))) throw new Refusal(NEWER);
   }

@@ -1,32 +1,27 @@
 import { BACKGROUND_CONTEXT, type Context, withCancel } from '@earendil-works/chord/context';
 import type { Agents } from '../agents.ts';
-import { PATH } from '../changes/repo.ts';
-import { shaOf } from '../files/digest.ts';
-import type { KernelClient, KernelFs } from '../kernel/client.ts';
-import { quote, SliccKernelEnv } from '../kernel/env.ts';
-import type { TaggedExecOptions } from '../kernel/exec.ts';
-import { dirname } from '../kernel/paths.ts';
+import type { KernelFs } from '../kernel/client.ts';
 import type { VaultState } from '../secrets/vault.ts';
 import type { State } from '../state.ts';
 import type { GuestAccounts } from './accounts.ts';
-import { chunked, sizeOf, vaultFinds } from './checking.ts';
+import { carried, finish, folders, fullNote, isFull, type Pair, started } from './carrying.ts';
+import { chunked } from './checking.ts';
 import { within } from './clean-up.ts';
-import { codeOf, each, landing } from './compare.ts';
+import { each, landing } from './compare.ts';
 import { type CopyRecord, GONE, LOST, Refusal, said } from './folder-types.ts';
-import type { OwnerSide, Target } from './into.ts';
+import type { OwnerSide } from './into.ts';
 import { type KeepingOptions, keep } from './keeping.ts';
 import { folded } from './names.ts';
 import type { Opened } from './opening.ts';
-import { type OwnersFiles, ownersFiles } from './owners.ts';
-import type { Approved, Plan, Plans } from './plans.ts';
+import { type Approved, nextOf, type Plan, type Plans } from './plans.ts';
 import { unlocked } from './previews.ts';
+import { renewing } from './renewing.ts';
 import type { SeatRecord } from './seats.ts';
 import { HALFWAY } from './spots.ts';
-import { cleanTag } from './tags.ts';
 
 const STEP_MS = 5 * 60_000;
+const UPDATE_MS = 30 * 60_000;
 const RETRY_MS = 30_000;
-const LINKS_AT_ONCE = 200;
 const MISSED = 500;
 
 const TURNED = `More than ${MISSED} files changed after the preview, so copying stopped.`;
@@ -34,13 +29,12 @@ const FULL =
   'Take back another copy of this guest, or take this one back and share a smaller folder.';
 const UNLINKED = "The folder isn't linked right now. Copying goes on once it is.";
 
-const NOT_THERE = new Set<unknown>(['ENOENT', 'ENOTDIR', 'EACCES', 'EISDIR', 'ELOOP']);
-
-type Pair = { from: Target; to: Opened; root: string; halfway: string };
-
 export interface CopyingOptions {
   owner: Pick<OwnerSide, 'picked'>;
-  accounts: Pick<GuestAccounts, 'files' | 'around' | 'onWork' | 'aside' | 'quiet' | 'rooted'>;
+  accounts: Pick<
+    GuestAccounts,
+    'files' | 'around' | 'onWork' | 'aside' | 'inside' | 'quiet' | 'rooted'
+  >;
   root: KeepingOptions['root'];
   agents: Pick<Agents, 'state' | 'onChange'>;
   floor?: State<VaultState> | undefined;
@@ -54,66 +48,30 @@ export interface CopyingOptions {
   retryMs?: number;
 }
 
-async function unchanged(files: OwnersFiles, { path, sha }: Approved): Promise<Uint8Array | null> {
-  try {
-    const bytes = await files.read(path);
-    return bytes && (await shaOf(bytes)) === sha ? bytes : null;
-  } catch (error) {
-    if (NOT_THERE.has(codeOf(error))) return null;
-    throw error;
-  }
-}
-
-async function started(client: KernelClient, argv: string[], context: Context): Promise<void> {
-  const env = new SliccKernelEnv(client, { cwd: '/' });
-  const options: TaggedExecOptions = { env: { PATH }, tag: cleanTag() };
-  const ran = await env.exec(argv, options, context);
-  if (!ran.ok) throw ran.error;
-  if (ran.value.exitCode !== 0) throw new Error(`${argv[0]} exited with ${ran.value.exitCode}`);
-}
-
 const there = (fs: KernelFs, path: string): Promise<boolean> =>
   fs.lstat(path).then(
     () => true,
     () => false
   );
 
-export const isFull = (error: unknown): boolean => codeOf(error) === 'EDQUOT';
-
-export const fullNote = (left: readonly { size: number }[]): string =>
-  `This guest's storage is full, so copying stopped: ${Math.max(1, Math.ceil(sizeOf(left) / 2 ** 20)).toLocaleString('en-US')} MB more are needed. ${FULL}`;
-
 async function putFiles(
   files: readonly Approved[],
-  { from, to, root, halfway }: Pair,
+  pair: Pair,
   open: () => void,
   context: Context
 ): Promise<string[]> {
-  const { fs, client } = to;
-  const missed: string[] = [];
-  const read: (Approved & { bytes: Uint8Array; made: string })[] = [];
+  const { root } = pair;
+  const { fs } = pair.to;
   const free = landing(fs, root);
-  const theirs = ownersFiles(from.client.fs, from.into);
-  await each([...files.entries()], async ([at, file]) => {
-    if ((await free(file.path)) !== 'free') return;
-    const bytes = await unchanged(theirs, file);
-    if (bytes) read.push({ ...file, bytes, made: `${halfway}/${at}` });
-    else missed.push(file.path);
+  const wanted: Approved[] = [];
+  await each(files, async (file) => {
+    if ((await free(file.path)) === 'free') wanted.push(file);
   });
-  open();
-  const held = await vaultFinds(read, context.abortSignal);
-  open();
-  const ready = read.filter(({ path, secret }, at) => {
-    if (held[at] && !secret) missed.push(path);
-    return secret || !held[at];
-  });
-  context.abortSignal?.throwIfAborted();
-  await fs.mkdir(halfway);
-  await each(ready, ({ made, bytes }) => fs.writeFile(made, bytes));
-  const programs = ready.filter(({ executable }) => executable).map(({ made }) => made);
-  if (programs.length) await started(client, ['chmod', '700', '--', ...programs], context);
-  for (const dir of new Set(ready.map(({ path }) => dirname(`${root}/${path}`))))
-    await fs.mkdir(dir);
+  const { ready, missed } = await carried(wanted, pair, open, context);
+  await folders(
+    pair,
+    ready.map(({ path }) => path)
+  );
   const now = landing(fs, root);
   const alike = Map.groupBy(ready, ({ path }) => folded(path));
   await each([...alike.values()], async (same) => {
@@ -123,28 +81,24 @@ async function putFiles(
       await (taken ? fs.rm(made, { force: true }) : fs.rename(made, end));
     }
   });
-  return missed.sort();
-}
-
-async function finish({ links }: Plan, { to, root, halfway }: Pair, context: Context) {
-  await to.fs.mkdir(root);
-  const lines = links.map(({ path, target }) => {
-    const [at, dir] = [`./${path}`, dirname(`./${path}`)].map(quote);
-    return `mkdir -p -- ${dir} && { [ -e ${at} ] || [ -L ${at} ] || ln -s -- ${quote(target)} ${at}; }`;
-  });
-  for (let at = 0; at < lines.length; at += LINKS_AT_ONCE) {
-    const some = lines.slice(at, at + LINKS_AT_ONCE).join('\n');
-    await started(
-      to.client,
-      ['bash', '-c', `cd -- ${quote(root)} || exit\n${some}\ntrue`],
-      context
-    );
-  }
-  await started(to.client, ['rm', '-rf', '--', halfway], context);
+  return missed;
 }
 
 export const unfinished = ({ done, total, failed, taken }: CopyRecord): boolean =>
   failed === undefined && taken === undefined && done < total;
+
+async function taking(
+  accounts: Pick<GuestAccounts, 'files' | 'rooted'>,
+  copy: CopyRecord,
+  seat: SeatRecord | undefined,
+  context: Context
+): Promise<Opened | null> {
+  const from = seat
+    ? await accounts.files(seat, context)
+    : await accounts.rooted({ id: copy.seat });
+  if (from && 'why' in from) throw new Refusal(from.why);
+  return from;
+}
 
 export function copying(options: CopyingOptions) {
   const { owner, accounts, agents, floor, plans, copies, change, seated, changed } = options;
@@ -160,10 +114,9 @@ export function copying(options: CopyingOptions) {
   const between = async (
     { path, name, mounted }: CopyRecord,
     seat: SeatRecord,
+    to: Opened,
     context: Context
   ): Promise<Pair> => {
-    const to = await accounts.files(seat, context, true);
-    if (!to || 'why' in to || to.kept) throw new Refusal(to && 'why' in to ? to.why : GONE);
     const from = await owner.picked(path, seat, await accounts.around(context));
     if (from.mounted !== mounted) throw new Refusal(UNLINKED);
     await from.client.fs.readdir(from.into);
@@ -171,7 +124,9 @@ export function copying(options: CopyingOptions) {
   };
   const step = async (copy: CopyRecord, seat: SeatRecord, plan: Plan, context: Context) => {
     open();
-    const pair = await between(copy, seat, context);
+    const to = await accounts.files(seat, context, true);
+    if (!to || 'why' in to || to.kept) throw new Refusal(to && 'why' in to ? to.why : GONE);
+    const pair = await between(copy, seat, to, context);
     const rest = plan.files.slice(copy.done);
     const [files = []] = chunked(rest);
     const missed = files.length
@@ -182,12 +137,12 @@ export function copying(options: CopyingOptions) {
     if (!missed) {
       await started(pair.to.client, ['rm', '-rf', '--', pair.halfway], context);
       return change(copy.id, (kept) => {
-        kept.failed = fullNote(rest);
+        kept.failed = fullNote(rest, 'copying', FULL);
       });
     }
     const done = copy.done + files.length;
     const last = done >= plan.files.length;
-    if (last) await finish(plan, pair, context);
+    if (last) await finish(plan.links, pair, context);
     await change(copy.id, (kept) => {
       kept.done = last ? kept.total : done;
       kept.missed.push(...missed);
@@ -213,25 +168,32 @@ export function copying(options: CopyingOptions) {
       changed(id);
     }
   };
-  const taking = async (copy: CopyRecord, seat: SeatRecord | undefined) => {
-    const from = seat ? await accounts.files(seat, life) : await accounts.rooted({ id: copy.seat });
-    if (from && 'why' in from) throw new Refusal(from.why);
-    return from;
+  const renew = renewing({ accounts, plans, between, open, change, changed });
+  const update = async (copy: CopyRecord, seat: SeatRecord): Promise<void> => {
+    if (!agents.state().cones[seat.agentId]) return;
+    open();
+    await accounts.aside(seat, () => within(UPDATE_MS, life, (using) => renew(copy, seat, using)));
+    await plans.forget(nextOf(copy.id), life);
+    waiting.delete(copy.id);
+    changed(copy.id);
   };
   const settle = async (copy: CopyRecord, live: SeatRecord | undefined): Promise<void> => {
     const seat = { id: copy.seat };
     const cancelled = live && copy.done < copy.total ? live : undefined;
     await options.settled();
     const work = async () => {
-      const from = await taking(copy, cancelled);
+      const from = await taking(accounts, copy, cancelled, life);
       const given = { plans, root: options.root, start: started };
       const any = await within(STEP_MS, life, async (using) =>
         from ? keep(copy, from, given, using) : false
       );
-      if (any)
+      if (any) {
+        await plans.forget(nextOf(copy.id), life);
         return change(copy.id, (kept) => {
           kept.stored = true;
+          delete kept.updating;
         });
+      }
       await plans.forget(copy.id, life);
       await options.drop(copy.id);
     };
@@ -240,6 +202,11 @@ export function copying(options: CopyingOptions) {
     else if (await accounts.quiet(seat)) await work();
     waiting.delete(copy.id);
     changed(copy.id);
+  };
+  const jobOf = (copy: CopyRecord, seat: SeatRecord | undefined) => {
+    if (copy.taken !== undefined || !seat) return () => settle(copy, seat);
+    if (copy.updating) return () => update(copy, seat);
+    return unfinished(copy) ? () => fill(copy.id) : undefined;
   };
   const later = () => {
     clearTimeout(timer);
@@ -253,10 +220,10 @@ export function copying(options: CopyingOptions) {
       for (const copy of await copies()) {
         if (copy.stored) continue;
         left = true;
-        const live = await seated(copy.seat);
-        const over = copy.taken !== undefined || !live;
-        if (closed() || !(over || unfinished(copy))) continue;
-        await (over ? settle(copy, live) : fill(copy.id)).catch((error: unknown) => {
+        const seat = await seated(copy.seat);
+        const job = jobOf(copy, seat);
+        if (closed() || !job) continue;
+        await job().catch((error: unknown) => {
           waiting.set(copy.id, said(error));
           changed(copy.id);
           later();
