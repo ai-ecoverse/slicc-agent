@@ -52,8 +52,8 @@ export const lockOf = (copy: Pick<Copy, 'dir'>) => `${parentOf(copy.dir)}.pid`;
 
 export const resultAt = (copy: Pick<Copy, 'dir'>) => `${parentOf(copy.dir)}.result`;
 
-const waited = (copy: Copy) => [
-  `lock=${quote(lockOf(copy))}`,
+export const waitedFor = (lock: string) => [
+  `lock=${quote(lock)}`,
   'for ((tries = 0; ; tries++)); do',
   '  other=$(cat -- "$lock" 2>/dev/null) || break',
   '  [ -n "$other" ] && [ "$other" != $$ ] && [ -r "/proc/$other/cmdline" ] || break',
@@ -62,6 +62,8 @@ const waited = (copy: Copy) => [
   '  sleep 0.1',
   'done',
 ];
+
+const waited = (copy: Copy) => waitedFor(lockOf(copy));
 
 const claimed = 'echo $$ > "$lock"';
 

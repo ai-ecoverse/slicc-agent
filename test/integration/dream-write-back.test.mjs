@@ -110,9 +110,9 @@ const gate = () => {
       .map((part) => part.replace(/\S+-saved-\d+/, 'SAVED'));
 };
 
-const opened = async (t) => {
+const opened = async (t, ...more) => {
   const page = await chrome.page(t);
-  for (const init of [helpers, folders, gate]) await page.init(init);
+  for (const init of [helpers, folders, gate, ...more]) await page.init(init);
   await page.goto('/');
   return page;
 };
@@ -562,60 +562,181 @@ test('dreams: a file that is new, changed or gone in the folder while a dream ru
   });
 });
 
-test('dreams: a write-back that stops because the linked computer is gone keeps the old files where the note says, and once the computer is back, a start puts the folder in order', async (t) => {
-  const page = await opened(t);
+const AWAY = {
+  'a file renamed only in case': {
+    names: 'case',
+    dream: 'mv sub/Case.md sub/case.md',
+    files: { 'sub/Case.md': 'case' },
+    stop: 'new/sub/case\\.md wiki/',
+    after: { 'sub/Case.md': 'case' },
+  },
+  'a folder renamed only in case': {
+    names: 'case',
+    dream: 'mv sub Sub',
+    files: { 'sub/Case.md': 'case', 'sub/deep/Other.md': 'other' },
+    stop: 'new/Sub/Case\\.md wiki/',
+    after: { 'Sub/Case.md': 'case', 'Sub/deep/Other.md': 'other' },
+  },
+  'lines moved between three notes': {
+    dream:
+      'echo a > a.md; echo from b >> a.md; echo b > b.md; echo from c >> b.md; echo c > c.md; echo from a >> c.md',
+    files: { 'a.md': 'a\nfrom a', 'b.md': 'b\nfrom b', 'c.md': 'c\nfrom c' },
+    stop: 'new/b\\.md wiki/',
+    after: { 'a.md': 'a\nfrom a', 'b.md': 'b\nfrom b', 'c.md': 'c\nfrom c' },
+  },
+};
+
+const away = () => {
+  window.leftAway = async (given) => {
+    window.kb = given.kb;
+    await window.bootFolder(given);
+    await window.fill(given.files);
+    window.holding = { at: given.stop, how: 'before' };
+    await window.sh('memory dream', 'cone');
+    await when([every(100)], () => window.heldAt(), 'the write-back');
+    window.computer.leave();
+    await window.owner.restart();
+    window.letGo();
+    await window.ended();
+    const row = await window.row();
+    window.computer.comeBack();
+    await when(
+      [every(200)],
+      async () => Object.keys(await window.inFolder()).length > 0,
+      'the computer'
+    );
+    return { row, between: Object.keys(await window.inFolder()) };
+  };
+  window.inOrder = () =>
+    when(
+      [every(200)],
+      async () => {
+        const saved = (await window.dreams())
+          .split('\n')
+          .find((line) => line.startsWith('saved\t'));
+        const folder = await window.inFolder();
+        const hidden = Object.keys(folder).some((path) => path.startsWith('.slicc'));
+        return !saved?.includes('not every old file') && !hidden && folder;
+      },
+      'the folder in order'
+    );
+};
+
+const awayGiven = ({ dream, ...given }, at) => ({
+  ...given,
+  kb: KB,
+  host: true,
+  steps: dreamOf(dream),
+  prepare: folderSettings([]),
+  extra: [['persist', `/.slicc/test-dream-${at}`]],
+});
+
+for (const [what, given] of Object.entries(AWAY))
+  test(`dreams: when the linked computer is gone in the middle of ${what} and comes back after SLICC, every note is back in the folder itself, also if SLICC stops once more while it puts them back`, async (t) => {
+    const page = await opened(t, away);
+    const seen = await staged(
+      page,
+      'the computer that comes back',
+      async (given) => {
+        const left = await window.leftAway(given);
+        const listed = await window.dreams();
+        window.holding = { at: '-undo/back/.* wiki/', how: 'after' };
+        await window.owner.restart();
+        await when([every(100)], () => window.heldAt(), 'the second stop');
+        await window.owner.restart();
+        window.letGo();
+        const folder = await window.inOrder();
+        await window.owner.release();
+        return { ...left, listed, folder };
+      },
+      awayGiven(given, 'away')
+    );
+    assert.equal(seen.row[0], 'failed');
+    assert.match(seen.row[1], /^writing the dream's changes to \/mnt\/kb\/wiki stopped, /);
+    assert.match(seen.listed, /^saved\t.*\tnot every old file is back in the knowledge base yet/m);
+    assert.ok(seen.between.some((path) => path.startsWith('.slicc-dream-in-progress-')));
+    assert.deepEqual(seen.folder, given.after);
+  });
+
+test("dreams: a note that can't go back because somebody else's file has its name goes beside it under the next free name, and memory dreams names it", async (t) => {
+  const page = await opened(t, away);
   const seen = await staged(
     page,
-    'the computer that comes back',
+    'the note beside',
     async (given) => {
-      window.kb = given.kb;
-      await window.bootFolder(given);
-      await window.fill(given.files);
-      window.holding = { at: 'new/sub/case\\.md wiki/', how: 'before' };
-      await window.sh('memory dream', 'cone');
-      await when([every(100)], () => window.heldAt(), 'the write-back');
-      window.computer.leave();
-      await window.owner.restart();
-      window.letGo();
-      await window.ended();
-      const row = await window.row();
-      const [place] = /\/var\/lib\/\S+-saved-\d+/.exec(await window.dreams()) ?? [];
-      const saved = (await window.sh(`cat ${place}/files/sub/Case.md`)).stdout;
-      window.computer.comeBack();
-      await when(
-        [every(200)],
-        async () => Object.keys(await window.inFolder()).length > 0,
-        'the computer'
+      await window.leftAway(given);
+      await window.sh(
+        `cd ${given.kb} && mkdir -p sub && echo theirs > sub/Case.md && echo mine > "sub/Case (before the dream).md"`,
+        'cone'
       );
-      const between = await window.inFolder();
       await window.owner.restart();
-      await when(
-        [every(200)],
-        async () => {
-          const paths = Object.keys(await window.inFolder());
-          return paths.length > 0 && !paths.some((path) => path.startsWith('.slicc'));
-        },
-        'the folder in order'
-      );
-      const folder = await window.inFolder();
+      const folder = await window.inOrder();
+      const listed = await window.dreams();
       await window.owner.release();
-      return { row, saved, between, folder };
+      return { folder, listed };
     },
-    {
-      kb: KB,
-      names: 'case',
-      host: true,
-      steps: dreamOf('mv sub/Case.md sub/case.md'),
-      files: { 'sub/Case.md': 'case' },
-      prepare: folderSettings([]),
-      extra: [['persist', '/.slicc/test-dream-gone']],
-    }
+    awayGiven(AWAY['a folder renamed only in case'], 'beside')
   );
-  assert.equal(seen.row[0], 'failed');
-  assert.match(seen.row[1], /^writing the dream's changes to \/mnt\/kb\/wiki stopped, /);
-  assert.equal(seen.saved, 'case');
-  assert.ok(Object.keys(seen.between).some((path) => path.startsWith('.slicc-dream-in-progress-')));
-  assert.deepEqual(seen.folder, { 'sub/Case.md': 'case' });
+  const byName = Object.fromEntries(
+    Object.entries(seen.folder).map(([path, text]) => [path.replace(/^sub\//i, ''), text])
+  );
+  assert.deepEqual(byName, {
+    'Case.md': 'theirs',
+    'Case (before the dream).md': 'mine',
+    'Case (before the dream 2).md': 'case',
+    'deep/Other.md': 'other',
+  });
+  assert.match(
+    seen.listed,
+    /^saved\t.*\tput back beside newer files: [Ss]ub\/Case \(before the dream 2\)\.md$/m
+  );
+});
+
+test("dreams: as long as a folder doesn't take the old notes back, no dream starts there, the cone is told why once, and a later start puts them back", async (t) => {
+  const page = await opened(t, away);
+  const seen = await staged(
+    page,
+    'the notes that wait',
+    async (given) => {
+      await window.leftAway(given);
+      window.refuses = /open .*-undo\/back/;
+      await window.owner.restart();
+      const notes = [];
+      for (let n = 0; n < 2; n++) {
+        const before = (await window.dreams()).split('\n')[0];
+        await window.sh('memory dream', 'cone');
+        await when(
+          [every(200)],
+          async () => {
+            const now = (await window.dreams()).split('\n')[0];
+            return now.startsWith('failed\t') && now !== before;
+          },
+          `the refused dream ${n}`
+        );
+        notes.push((await window.row())[1]);
+      }
+      const told = async () => {
+        const asked = JSON.stringify(await window.requests()).replaceAll('\\', '');
+        const licks = asked.matchAll(/<lick id="([^"]+)"[^>]*title="([^"]*can't run[^"]*)"/g);
+        return [...new Map([...licks].map(([, id, title]) => [id, title])).values()];
+      };
+      await when([every(200)], async () => (await told()).length > 0, 'the message');
+      const titles = await told();
+      window.refuses = undefined;
+      await window.owner.restart();
+      const folder = await window.inOrder();
+      await window.owner.release();
+      return { notes, titles, folder };
+    },
+    awayGiven(AWAY['a folder renamed only in case'], 'waits')
+  );
+  for (const note of seen.notes)
+    assert.match(
+      note,
+      /^Not every old file was back in \/mnt\/kb\/wiki: .* They are in SAVED\/files\.$/
+    );
+  assert.deepEqual(seen.titles, [`A knowledge-base dream can't run: ${KB}`]);
+  assert.deepEqual(seen.folder, AWAY['a folder renamed only in case'].after);
 });
 
 const FAILING = {

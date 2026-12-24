@@ -7,7 +7,7 @@ import { MemoryOriginDoc } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import type { Place } from '../memory/store.ts';
 import { type Copy, copyOf, type From, makeCopy, mounted, removeCopy, resultAt } from './copy.ts';
-import { PENDING, sweepHidden } from './hidden.ts';
+import { PENDING } from './hidden.ts';
 import {
   type Bundle,
   bundleOf,
@@ -22,11 +22,12 @@ import {
   TEMP,
   Unavailable,
 } from './kernel.ts';
-import { AGAIN, landedNote } from './note.ts';
+import { AGAIN, landedNote, notBack } from './note.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { NotSaved, pruneSaved } from './saved.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
 import type { Outcome } from './state.ts';
+import { sweepHidden } from './sweep.ts';
 import { dropCopy, type Kept, writeBack } from './write.ts';
 
 type Wrote = { ok: true } | { ok: false; error: { message: string } };
@@ -129,7 +130,14 @@ export async function stageBundle(
   try {
     const env = await kernel.user(bundle, job.cone);
     await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
-    await sweepHidden(kernel.root, BACKGROUND_CONTEXT);
+    const [pending] = (await sweepHidden(kernel.root, BACKGROUND_CONTEXT)).filter(
+      ({ key }) => key === bundle.key
+    );
+    if (pending)
+      throw Object.assign(
+        new Error(`${notBack(pending.live, pending.why)} They are in ${pending.saved}/files.`),
+        { code: 'not back' }
+      );
     const copy = await makeCopy(kernel.root, bundle, from, context);
     return await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);
   } catch (error) {

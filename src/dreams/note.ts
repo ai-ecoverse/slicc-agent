@@ -23,8 +23,11 @@ const REASONS: [Why, (live: string) => string][] = [
   ['waits', () => 'So no old text was removed, and these are as before'],
 ];
 
+export const notBack = (live: string, why: string): string =>
+  `Not every old file was back in ${live}: ${why}. SLICC puts them back when it starts and when the cone has been quiet, and starts no dream there before. The folder must be open and writable and have space.`;
+
 export function landedNote(live: string, result: Landed): string {
-  const { left, lost, gone, found, saved, stopped } = result;
+  const { left, lost, gone, beside, pending, saved, stopped } = result;
   const notes: string[] = [];
   if (stopped)
     notes.push(
@@ -39,8 +42,8 @@ export function landedNote(live: string, result: Landed): string {
     notes.push(
       `Not there any more in ${live}, and SLICC has no copy, because they were new or changed during the dream: ${named(gone)}.`
     );
-  if (found.length)
-    notes.push(`Changed while they were removed, and kept in ${saved}/found: ${named(found)}.`);
+  if (beside.length) notes.push(`Put back beside newer files: ${named(beside)}.`);
+  if (pending) notes.push(notBack(live, pending));
   if (saved && (stopped || lost.length || left.length))
     notes.push(`The files as they were before are in ${saved} for ${SAVED_DAYS} days.`);
   if (stopped || lost.length || gone.length || left.length) notes.push(AGAIN);
