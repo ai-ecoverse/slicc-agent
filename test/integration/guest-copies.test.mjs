@@ -1469,6 +1469,111 @@ test("when the guest's storage is full during an update, what was updated stays 
   assert.match(seen.said, /storage is full, so nothing was written/);
 });
 
+test("when the browser's own storage is full, copying, updating and accepting stop and say that it isn't the guest's; every file that is there is complete, also after a restart, and it works again once there is room", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    now: Date.UTC(2030, 0, 1),
+    guests: ['Anna'],
+    owner:
+      'mkdir ~/site; cd ~/site; for i in {100..199}; do echo $i > $i.txt; done; for i in 1 2 3; do head -c 3000000 /dev/zero | tr "\\0" $i > z$i.txt; done',
+  });
+  const { usage, origin } = await staged(page, 'the usage', async () => ({
+    usage: (await navigator.storage.estimate()).usage,
+    origin: location.origin,
+  }));
+  const room = (quotaSize) =>
+    page.send('Storage.overrideQuotaForOrigin', { origin, ...(quotaSize ? { quotaSize } : {}) });
+  await room(usage + 5_000_000);
+  const copied = await staged(page, 'a copy without room', async () => {
+    const { give, userOf, until, copy, as, stop, start } = r;
+    const path = '/home/cone/site';
+    const user = await userOf('Anna');
+    const files = () =>
+      as('root', `cd /home/${user}/site; ls | wc -l; cat * | wc -c; ls -d ../.slicc*`);
+    await give('Anna', path);
+    await until(() => copy('Anna', path)?.state === 'failed', 'the end of copying');
+    const out = { note: copy('Anna', path).note, files: await files() };
+    new BroadcastChannel('slicc-test-clock').postMessage({ now: r.now + 600_000 });
+    await stop();
+    await start();
+    await until(() => copy('Anna', path)?.state === 'failed', 'the copy after the restart');
+    out.after = await files();
+    return out;
+  });
+  await room();
+  await staged(page, 'the copy with room', async () => {
+    const { give, ready, until, copy } = r;
+    const path = '/home/cone/site';
+    await r.port.takeBack(copy('Anna', path).id);
+    await until(() => !copy('Anna', path), 'the end of the first copy');
+    await give('Anna', path);
+    await ready('Anna', path);
+  });
+  const now = await staged(page, 'the usage', async () => {
+    const { as, userOf, copy } = r;
+    const path = '/home/cone/site';
+    await as(await userOf('Anna'), 'cd ~/site; head -c 2500000 z1.txt > 100.txt');
+    await as('cone', 'cd ~/site; echo new >> 101.txt; echo new >> z2.txt; echo new >> z3.txt');
+    await r.port.discard(copy('Anna', path).id, []);
+    return (await navigator.storage.estimate()).usage;
+  });
+  await room(now + 1_500_000);
+  const full = await staged(page, 'an update and accepting without room', async () => {
+    const { as, userOf, until, copy } = r;
+    const path = '/home/cone/site';
+    const user = await userOf('Anna');
+    const { id } = copy('Anna', path);
+    const { handle: own } = await r.port.look(id, '100.txt');
+    const { failed } = await r.port.accept(id, [{ path: '100.txt', handle: own }]);
+    const out = {
+      accepted: failed,
+      own: await as('cone', 'cat ~/site/100.txt; ls -A ~/site | wc -l'),
+    };
+    const { handle } = await r.port.preview('cone', path, id);
+    await r.port.update(id, { preview: handle });
+    await until(() => copy('Anna', path)?.state === 'ready', 'the end of the update');
+    out.note = copy('Anna', path).note;
+    out.sizes = await as(
+      'root',
+      `cd /home/${user}/site; stat -c %s z2.txt z3.txt; ls -d ../.slicc*`
+    );
+    return out;
+  });
+  await room();
+  const last = await staged(page, 'with room again', async () => {
+    const { as, userOf, ready, copy } = r;
+    const path = '/home/cone/site';
+    const { id } = copy('Anna', path);
+    const { handle } = await r.port.preview('cone', path, id);
+    await r.port.update(id, { preview: handle });
+    const { note } = await ready('Anna', path);
+    const out = [
+      note ?? null,
+      await as(await userOf('Anna'), 'cd ~/site; tail -c 4 z2.txt z3.txt'),
+    ];
+    await r.stop();
+    return out;
+  });
+  assert.match(
+    copied.note,
+    /^This browser's own storage is full, so copying stopped: 9 MB more are needed\. Make room in it, then take this copy back/
+  );
+  assert.match(copied.files, /^100\n400\n.*No such file/);
+  assert.equal(copied.after, copied.files);
+  assert.deepEqual(
+    full.accepted.map(({ path }) => path),
+    ['100.txt']
+  );
+  assert.match(full.accepted[0].why, /^This browser's own storage is full/);
+  assert.equal(full.own, '100\n103');
+  assert.match(
+    full.note,
+    /^This browser's own storage is full, so updating stopped: .* Make room in it, then update this copy again\.$/
+  );
+  assert.match(full.sizes, /^3000000\n3000000\n.*No such file/);
+  assert.deepEqual(last, [null, '==> z2.txt <==\nnew\n\n==> z3.txt <==\nnew']);
+});
+
 test("a copy or an update that doesn't fit into the storage the guest has left is refused before anything is written, and the owner reads how much is missing", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
@@ -2293,109 +2398,4 @@ test("a copy that stopped because the guest's storage is full is taken back alth
   assert.equal(seen.before, '100\n.slicc*');
   assert.deepEqual(seen.done, { failed: [] });
   assert.equal(seen.owners, 'Anna\n300000');
-});
-
-test("when the browser's own storage is full, copying, updating and accepting stop and say that it isn't the guest's; every file that is there is complete, also after a restart, and it works again once there is room", async (t) => {
-  const page = await chrome.page(t);
-  await boot(page, {
-    now: Date.UTC(2030, 0, 1),
-    guests: ['Anna'],
-    owner:
-      'mkdir ~/site; cd ~/site; for i in {100..199}; do echo $i > $i.txt; done; for i in 1 2 3; do head -c 3000000 /dev/zero | tr "\\0" $i > z$i.txt; done',
-  });
-  const { usage, origin } = await staged(page, 'the usage', async () => ({
-    usage: (await navigator.storage.estimate()).usage,
-    origin: location.origin,
-  }));
-  const room = (quotaSize) =>
-    page.send('Storage.overrideQuotaForOrigin', { origin, ...(quotaSize ? { quotaSize } : {}) });
-  await room(usage + 5_000_000);
-  const copied = await staged(page, 'a copy without room', async () => {
-    const { give, userOf, until, copy, as, stop, start } = r;
-    const path = '/home/cone/site';
-    const user = await userOf('Anna');
-    const files = () =>
-      as('root', `cd /home/${user}/site; ls | wc -l; cat * | wc -c; ls -d ../.slicc*`);
-    await give('Anna', path);
-    await until(() => copy('Anna', path)?.state === 'failed', 'the end of copying');
-    const out = { note: copy('Anna', path).note, files: await files() };
-    new BroadcastChannel('slicc-test-clock').postMessage({ now: r.now + 600_000 });
-    await stop();
-    await start();
-    await until(() => copy('Anna', path)?.state === 'failed', 'the copy after the restart');
-    out.after = await files();
-    return out;
-  });
-  await room();
-  await staged(page, 'the copy with room', async () => {
-    const { give, ready, until, copy } = r;
-    const path = '/home/cone/site';
-    await r.port.takeBack(copy('Anna', path).id);
-    await until(() => !copy('Anna', path), 'the end of the first copy');
-    await give('Anna', path);
-    await ready('Anna', path);
-  });
-  const now = await staged(page, 'the usage', async () => {
-    const { as, userOf, copy } = r;
-    const path = '/home/cone/site';
-    await as(await userOf('Anna'), 'cd ~/site; head -c 2500000 z1.txt > 100.txt');
-    await as('cone', 'cd ~/site; echo new >> 101.txt; echo new >> z2.txt; echo new >> z3.txt');
-    await r.port.discard(copy('Anna', path).id, []);
-    return (await navigator.storage.estimate()).usage;
-  });
-  await room(now + 1_500_000);
-  const full = await staged(page, 'an update and accepting without room', async () => {
-    const { as, userOf, until, copy } = r;
-    const path = '/home/cone/site';
-    const user = await userOf('Anna');
-    const { id } = copy('Anna', path);
-    const { handle: own } = await r.port.look(id, '100.txt');
-    const { failed } = await r.port.accept(id, [{ path: '100.txt', handle: own }]);
-    const out = {
-      accepted: failed,
-      own: await as('cone', 'cat ~/site/100.txt; ls -A ~/site | wc -l'),
-    };
-    const { handle } = await r.port.preview('cone', path, id);
-    await r.port.update(id, { preview: handle });
-    await until(() => copy('Anna', path)?.state === 'ready', 'the end of the update');
-    out.note = copy('Anna', path).note;
-    out.sizes = await as(
-      'root',
-      `cd /home/${user}/site; stat -c %s z2.txt z3.txt; ls -d ../.slicc*`
-    );
-    return out;
-  });
-  await room();
-  const last = await staged(page, 'with room again', async () => {
-    const { as, userOf, ready, copy } = r;
-    const path = '/home/cone/site';
-    const { id } = copy('Anna', path);
-    const { handle } = await r.port.preview('cone', path, id);
-    await r.port.update(id, { preview: handle });
-    const { note } = await ready('Anna', path);
-    const out = [
-      note ?? null,
-      await as(await userOf('Anna'), 'cd ~/site; tail -c 4 z2.txt z3.txt'),
-    ];
-    await r.stop();
-    return out;
-  });
-  assert.match(
-    copied.note,
-    /^This browser's own storage is full, so copying stopped: 9 MB more are needed\. Make room in it, then take this copy back/
-  );
-  assert.match(copied.files, /^100\n400\n.*No such file/);
-  assert.equal(copied.after, copied.files);
-  assert.deepEqual(
-    full.accepted.map(({ path }) => path),
-    ['100.txt']
-  );
-  assert.match(full.accepted[0].why, /^This browser's own storage is full/);
-  assert.equal(full.own, '100\n103');
-  assert.match(
-    full.note,
-    /^This browser's own storage is full, so updating stopped: .* Make room in it, then update this copy again\.$/
-  );
-  assert.match(full.sizes, /^3000000\n3000000\n.*No such file/);
-  assert.deepEqual(last, [null, '==> z2.txt <==\nnew\n\n==> z3.txt <==\nnew']);
 });
