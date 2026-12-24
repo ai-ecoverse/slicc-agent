@@ -32,7 +32,7 @@ import {
   settledRead,
   stored,
 } from './script.ts';
-import { look, names, readTree, type Seen, type Tree, tree, treeOf } from './trees.ts';
+import { look, names, readTree, type Seen, type Tree, tree, treeOf, wholeTree } from './trees.ts';
 
 const TRIES = 3;
 const AT_ONCE = 25;
@@ -355,8 +355,8 @@ async function opened(shell: Shell, copy: Copy, notes: Notes, context: Context):
   if (!(await isOpen(shell, copy, context)))
     throw new Error(copy.source ? CLOSED : 'another folder is mounted over it');
   const [base, made] = await Promise.all([
-    tree(shell, copy.base, context),
-    tree(shell, copy.dir, context),
+    wholeTree(shell, copy.base, context),
+    wholeTree(shell, copy.dir, context),
   ]);
   if (!notes.begun) await sameAs(shell, copy, base, context);
   else {

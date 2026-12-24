@@ -552,40 +552,47 @@ test("dreams: when the end of a finished dream can't be recorded at first, its c
   assert.deepEqual(seen, { refused: ['record', 'done'], state: 'done', folder: { 'a.md': 'x' } });
 });
 
-test("dreams: notes that can't be read at the first try aren't taken for changed ones", async (t) => {
-  const page = await opened(t);
-  const seen = await staged(
-    page,
-    'the notes that are read later',
-    async (given) => {
-      window.kb = given.kb;
-      await window.bootFolder(given);
-      await window.sh(
-        `mkdir -p /usr/local/bin; printf '%s' '${given.sums}' > /usr/local/bin/sha256sum; chmod 755 /usr/local/bin/sha256sum`
-      );
-      await window.fill(given.files);
-      await window.sh('memory dream', 'cone');
-      await window.ended();
-      const out = {
-        row: await window.row(),
-        folder: await window.inFolder(),
-        failed: (await window.sh('wc -l < /tmp/failed')).stdout.trim(),
-      };
-      await window.owner.release();
-      return out;
-    },
-    {
-      ...given({ kb: '/home/cone/kb', dream: 'echo x > a.md', files: { 'a.md': 'a' } }, 'unread'),
-      sums: [
-        '#!/bin/bash',
-        'PATH=/usr/bin; n=0; [ ! -e /tmp/failed ] || n=$(wc -l < /tmp/failed)',
-        'if [ "$PWD" = /home/cone/kb ] && [ "$n" -lt 2 ]; then echo x >> /tmp/failed; exit 1; fi',
-        'exec sha256sum "$@"',
-      ].join('\n'),
-    }
-  );
-  assert.deepEqual(seen, { row: ['done', 'Filed.'], folder: { 'a.md': 'x' }, failed: '2' });
-});
+for (const [at, skip, where] of [
+  ['at the first look', 0, 'kb'],
+  ['at the look before the first change', 2, 'kb'],
+  ["in both of SLICC's copies", 0, 'base bundle'],
+])
+  test(`dreams: notes that can't be read ${at} are looked at again before they count as changed`, async (t) => {
+    const page = await opened(t);
+    const seen = await staged(
+      page,
+      'the notes that are read later',
+      async (given) => {
+        window.kb = given.kb;
+        await window.bootFolder(given);
+        await window.sh(
+          `mkdir -p /usr/local/bin; printf '%s' '${given.sums}' > /usr/local/bin/sha256sum; chmod 755 /usr/local/bin/sha256sum`
+        );
+        await window.fill(given.files);
+        await window.sh('memory dream', 'cone');
+        await window.ended();
+        const out = {
+          row: await window.row(),
+          folder: await window.inFolder(),
+          looks: Number((await window.sh(`wc -l < /tmp/${given.where}`)).stdout),
+        };
+        await window.owner.release();
+        return out;
+      },
+      {
+        ...given({ kb: '/home/cone/kb', dream: 'echo x > a.md', files: { 'a.md': 'a' } }, 'unread'),
+        where: where.split(' ')[0],
+        sums: [
+          '#!/bin/bash',
+          'PATH=/usr/bin; name=${PWD##*/} n=0; [ ! -e "/tmp/$name" ] || n=$(wc -l < "/tmp/$name")',
+          `if [[ " ${where} " == *" $name "* ]]; then echo x >> "/tmp/$name"; [ "$n" -lt ${skip} ] || [ "$n" -ge ${skip + 2} ] || exit 1; fi`,
+          'exec sha256sum "$@"',
+        ].join('\n'),
+      }
+    );
+    assert.ok(seen.looks >= skip + 2);
+    assert.deepEqual([seen.row, seen.folder], [['done', 'Filed.'], { 'a.md': 'x' }]);
+  });
 
 test("dreams: a dream's copy that is left over although no dream runs is removed at the next start, and keeps no old note from going back", async (t) => {
   const page = await opened(t);

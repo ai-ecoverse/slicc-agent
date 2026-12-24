@@ -52,10 +52,18 @@ export const tree = (shell: Shell, root: string, context: Context): Promise<Tree
 
 const unread = ({ files }: Tree) => [...files.values()].includes('unread');
 
-export async function readTree(shell: Shell, root: string, context: Context): Promise<Tree> {
-  let found = await tree(shell, root, context);
-  for (let tries = 1; tries < LOOKS && unread(found); tries++)
-    found = await tree(shell, root, context);
+async function untilRead<T extends Tree>(look: () => Promise<T>): Promise<T> {
+  let found = await look();
+  for (let tries = 1; tries < LOOKS && unread(found); tries++) found = await look();
+  return found;
+}
+
+export const readTree = (shell: Shell, root: string, context: Context): Promise<Tree> =>
+  untilRead(() => tree(shell, root, context));
+
+export async function wholeTree(shell: Shell, root: string, context: Context): Promise<Tree> {
+  const found = await readTree(shell, root, context);
+  if (unread(found)) throw new Error(`${root} can't be read`);
   return found;
 }
 
@@ -103,18 +111,25 @@ export const look = (
   asking: boolean,
   context: Context
 ): Promise<Seen> =>
-  settledRead(async () => {
-    const seen: Seen = { files: new Map(), dirs: new Set(), others: new Set(), answers: new Set() };
-    const start = [ASK, `root=${quote(root)}`, LISTED].join('\n');
-    const end = ['hashed "${asked[@]}"', ...(asking ? ['answered'] : [])].join('\n');
-    const asks = packed(
-      batched(quoted(paths), (some) => `ask ${some}`),
-      '\n'
-    );
-    for (const script of asks.length ? asks : [':'])
-      taken(
-        seen,
-        await rooted(shell, [start, script, end].join('\n'), `${root} can't be read`, context)
+  untilRead(() =>
+    settledRead(async () => {
+      const seen: Seen = {
+        files: new Map(),
+        dirs: new Set(),
+        others: new Set(),
+        answers: new Set(),
+      };
+      const start = [ASK, `root=${quote(root)}`, LISTED].join('\n');
+      const end = ['hashed "${asked[@]}"', ...(asking ? ['answered'] : [])].join('\n');
+      const asks = packed(
+        batched(quoted(paths), (some) => `ask ${some}`),
+        '\n'
       );
-    return seen;
-  });
+      for (const script of asks.length ? asks : [':'])
+        taken(
+          seen,
+          await rooted(shell, [start, script, end].join('\n'), `${root} can't be read`, context)
+        );
+      return seen;
+    })
+  );
