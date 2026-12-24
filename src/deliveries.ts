@@ -1,5 +1,10 @@
 import type { Context } from '@earendil-works/chord/context';
-import type { ConversationView, Harness, SubmissionId } from '@earendil-works/pi-durable';
+import type {
+  ConversationView,
+  Harness,
+  SubmissionId,
+  SubmissionRecord,
+} from '@earendil-works/pi-durable';
 import type { Delivered } from './services.ts';
 import { createState, type MutableState } from './state.ts';
 
@@ -8,7 +13,6 @@ type WhenBusy = 'steer' | 'followUp' | 'reject' | undefined;
 export interface Deliveries {
   readonly state: MutableState<Record<string, Delivered>>;
   expect(submissionId: SubmissionId, whenBusy: WhenBusy): void;
-  settle(): Promise<void>;
   dispose(): void;
 }
 
@@ -26,8 +30,10 @@ export function delivery(
   return whenBusy === 'followUp' ? 'follow-up' : 'steer';
 }
 
+type Pending = { whenBusy: WhenBusy; queued: boolean; entry?: number };
+
 export function trackDeliveries(
-  harness: Pick<Harness, 'submission'>,
+  harness: Pick<Harness, 'submission' | 'observeCommits'>,
   view: {
     readonly value: ConversationView | undefined;
     subscribe(listener: () => void): () => void;
@@ -35,20 +41,11 @@ export function trackDeliveries(
   context: Context
 ): Deliveries {
   const state = createState<Record<string, Delivered>>({});
-  const pending = new Map<SubmissionId, { whenBusy: WhenBusy; queued: boolean }>();
-  const settle = async () => {
-    for (const [id, item] of [...pending]) {
-      const record = await (await harness.submission(id, context))?.status(context);
-      if (record?.status === 'queued') {
-        item.queued = true;
-        continue;
-      }
-      const entry = record && 'entry' in record ? record.entry : undefined;
-      if (entry === undefined) {
-        pending.delete(id);
-        continue;
-      }
-      const delivered = delivery(view.value, Number(entry), item.whenBusy, item.queued);
+  const pending = new Map<SubmissionId, Pending>();
+  const show = () => {
+    for (const [id, { entry, whenBusy, queued }] of pending) {
+      if (entry === undefined) continue;
+      const delivered = delivery(view.value, entry, whenBusy, queued);
       if (!delivered) continue;
       pending.delete(id);
       state.change(context, (draft) => {
@@ -56,14 +53,41 @@ export function trackDeliveries(
       });
     }
   };
-  const off = view.subscribe(() => void settle().catch(() => undefined));
+  const take = (id: SubmissionId, record: SubmissionRecord | undefined) => {
+    const item = pending.get(id);
+    if (!item) return;
+    if (record?.status === 'queued') {
+      item.queued = true;
+      return;
+    }
+    if (!record || !('entry' in record) || record.entry === undefined) {
+      pending.delete(id);
+      return;
+    }
+    item.entry = Number(record.entry);
+    show();
+  };
+  const commits = harness.observeCommits({
+    advance({ changes }) {
+      for (const change of changes)
+        if (change.type === 'submission') take(change.value.id, change.value);
+    },
+    end() {},
+  });
+  const off = view.subscribe(show);
   return {
     state,
     expect(submissionId, whenBusy) {
       pending.set(submissionId, { whenBusy, queued: false });
-      void settle().catch(() => undefined);
+      void harness
+        .submission(submissionId, context)
+        .then((submission) => submission?.status(context))
+        .then((record) => take(submissionId, record))
+        .catch(() => undefined);
     },
-    settle,
-    dispose: off,
+    dispose() {
+      off();
+      commits.detach();
+    },
   };
 }
