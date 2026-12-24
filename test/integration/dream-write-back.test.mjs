@@ -94,41 +94,50 @@ test("dreams: a name a linked folder can't hold is named as not written, and the
   assert.deepEqual(seen.folder, { 'note.md': 'note', 'gone.md': 'gone', 'fine.md': 'fine' });
 });
 
-test("dreams: the next dream is told which files the last one couldn't write and why, and after it has written everything the one after that isn't", async (t) => {
-  const page = await opened(t);
+const askings = () => {
+  window.askedDreams = async () => {
+    const asked = new Set();
+    for (const { messages } of await window.requests()) {
+      const text = JSON.stringify(messages.findLast(({ role }) => role === 'user'));
+      if (text.includes('you were asked to dream')) asked.add(text);
+    }
+    return [...asked].map((text) => {
+      const left = text.includes("The last dream couldn't write");
+      return (left && /[.\w]+\.md \([^)]*\)/.exec(text)?.[0]) || '';
+    });
+  };
+  window.nextAsked = async (count) => {
+    await window.sh('memory dream', 'cone');
+    await when(
+      [every(200)],
+      async () => (await window.askedDreams()).length === count,
+      `dream ${count}`
+    );
+  };
+};
+
+test("dreams: the next dream is told which files the last one couldn't write and why", async (t) => {
+  const page = await opened(t, askings);
   const seen = await staged(
     page,
-    'the next dreams',
+    'the next dream',
     async (given) => {
       window.kb = given.kb;
       await window.bootFolder(given);
       await window.fill(given.files);
       window.refuses = /\/aux\.md$/;
-      const rounds = [];
-      for (let n = 0; n < 3; n++) {
-        await window.sh('memory dream', 'cone');
-        await window.ended();
-        rounds.push((await window.row())[1].split('.')[0]);
-      }
-      const asked = new Map();
-      for (const { messages } of await window.requests()) {
-        const text = JSON.stringify(messages.findLast(({ role }) => role === 'user'));
-        const left = text.includes("The last dream couldn't write");
-        if (text.includes('you were asked to dream'))
-          asked.set(text, (left && /aux\.md \([^)]*\)/.exec(text)?.[0]) || '');
-      }
-      const folder = await window.inFolder();
+      await window.nextAsked(1);
+      await window.ended();
+      const row = await window.row();
+      await window.nextAsked(2);
+      const out = { row, told: await window.askedDreams(), folder: await window.inFolder() };
       await window.owner.release();
-      return { rounds, told: [...asked.values()], folder };
+      return out;
     },
     {
       kb: KB,
       host: true,
-      steps: [
-        ...dreamOf('mv note.md aux.md'),
-        ...dreamOf('mv note.md auxiliary.md'),
-        ...dreamOf('echo last > last.md'),
-      ],
+      steps: [...dreamOf('mv note.md aux.md'), ...dreamOf('true')],
       files: { 'note.md': 'note' },
       prepare: folderSettings([]),
     }
@@ -136,10 +145,49 @@ test("dreams: the next dream is told which files the last one couldn't write and
   assert.deepEqual(seen.told, [
     '',
     "aux.md (the folder can't hold a file of that name, or not beside one with almost the same name: use another name)",
-    '',
   ]);
-  assert.deepEqual(seen.rounds, ['Filed', 'Filed', 'Filed']);
-  assert.deepEqual(seen.folder, { 'auxiliary.md': 'note', 'last.md': 'last' });
+  assert.match(seen.row[1], /^Filed\. /);
+  assert.deepEqual(seen.folder, { 'note.md': 'note' });
+});
+
+test("dreams: after a dream has written everything, the next one isn't told any more what an earlier one couldn't write", async (t) => {
+  const page = await opened(t, askings);
+  const seen = await staged(
+    page,
+    'the dream after it',
+    async (given) => {
+      window.kb = given.kb;
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      await window.fill({});
+      await window.nextAsked(1);
+      await window.ended();
+      await window.nextAsked(2);
+      await window.ended();
+      const folder = await window.inFolder();
+      await window.nextAsked(3);
+      const told = await window.askedDreams();
+      await window.owner.release();
+      return { told, folder };
+    },
+    {
+      kb: '/home/cone/kb',
+      steps: [
+        ...dreamOf('echo hidden > .hidden.md'),
+        ...dreamOf('echo new > new.md'),
+        ...dreamOf('true'),
+      ],
+      prepare: folderSettings([], '/home/cone/kb'),
+    }
+  );
+  assert.equal(seen.told.length, 3);
+  assert.match(seen.told[1], /^\.hidden\.md \(/);
+  assert.deepEqual([seen.told[0], seen.told[2]], ['', '']);
+  assert.deepEqual(seen.folder, { 'new.md': 'new' });
 });
 
 test('dreams: a paragraph a dream moves into a note the owner changes meanwhile stays where it was, a note that only gets longer is written, and the message names the saved folder', async (t) => {
@@ -278,77 +326,86 @@ const failing = ([name, [when, mode]]) =>
     `PATH=/usr/bin exec ${name} "$@"`,
   ].join('\n');
 
-test("dreams: when the old files can't be saved nothing is written, and when a new file can't be put in place the old ones are back before the next dream; the cone is told each time", async (t) => {
-  const page = await opened(t);
+const failingAt = () => {
+  window.failingBoot = async (given) => {
+    window.kb = given.kb;
+    await window.boot(given.steps, 'enforce', given.prepare);
+    await when(
+      [every(200)],
+      async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+      'the cone user'
+    );
+    await window.sh(`mkdir -p /usr/local/bin; echo ${given.mode} > /tmp/fail; chmod 644 /tmp/fail`);
+    for (const [name, text] of given.shims)
+      await window.sh(
+        `printf '%s' '${text}' > /usr/local/bin/${name} && chmod 755 /usr/local/bin/${name}`
+      );
+    await window.fill(given.files);
+    await window.sh('memory dream', 'cone');
+    await window.ended();
+    const row = await window.row();
+    await when(
+      [changed, every(200)],
+      () => JSON.stringify(window.agent.messages()).includes('I see.'),
+      'the answer to the message'
+    );
+    return { row, told: window.licks() };
+  };
+};
+
+const failingGiven = (mode, ...next) => ({
+  kb: '/home/cone/kb',
+  mode,
+  steps: [...dreamOf('rm -r sub; echo flat > sub'), { answer: 'I see.' }, ...next],
+  shims: Object.entries(FAILING).map((one) => [one[0], failing(one)]),
+  files: { 'sub/one.md': 'one' },
+  prepare: folderSettings([], '/home/cone/kb'),
+});
+
+test("dreams: when the old files can't be saved nothing is written, and the cone is told", async (t) => {
+  const page = await opened(t, failingAt);
   const seen = await staged(
     page,
-    'the failing write-backs',
+    'the files that are not saved',
     async (given) => {
-      window.kb = given.kb;
-      await window.boot(given.steps, 'enforce', given.prepare);
-      await when(
-        [every(200)],
-        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
-        'the cone user'
-      );
-      await window.sh('mkdir -p /usr/local/bin; echo no > /tmp/fail; chmod 644 /tmp/fail');
-      for (const [name, text] of given.shims)
-        await window.sh(
-          `printf '%s' '${text}' > /usr/local/bin/${name} && chmod 755 /usr/local/bin/${name}`
-        );
-      await window.fill(given.files);
-      const rounds = [];
-      const licks = () =>
-        window.agent
-          .messages()
-          .filter(({ role }) => role === 'lick')
-          .map(({ title }) => title);
-      const answers = () => JSON.stringify(window.agent.messages()).split('I see.').length - 1;
-      for (const mode of ['save', 'move', 'no']) {
-        await window.sh(`echo ${mode} > /tmp/fail`);
-        await window.sh('memory dream', 'cone');
-        await window.ended();
-        rounds.push({ row: await window.row(), folder: await window.inFolder() });
-        if (mode !== 'no')
-          await when(
-            [changed, every(200)],
-            () => answers() === rounds.length,
-            `the answer to the message ${JSON.stringify([rounds, licks(), answers()])}`
-          );
-      }
-      const told = licks();
+      const out = await window.failingBoot(given);
+      const folder = await window.inFolder();
       await window.owner.release();
-      return { rounds, told };
+      return { ...out, folder };
     },
-    {
-      kb: '/home/cone/kb',
-      steps: [
-        ...dreamOf('rm -r sub; echo flat > sub'),
-        { answer: 'I see.' },
-        ...dreamOf('rm -r sub; echo flat > sub'),
-        { answer: 'I see.' },
-        ...dreamOf('echo next > next.md'),
-      ],
-      shims: Object.entries(FAILING).map((one) => [one[0], failing(one)]),
-      files: { 'sub/one.md': 'one' },
-      prepare: folderSettings([], '/home/cone/kb'),
-    }
+    failingGiven('save')
   );
-  const [save, move, next] = seen.rounds;
-  assert.equal(save.row[0], 'skipped');
+  assert.equal(seen.row[0], 'skipped');
   assert.match(
-    save.row[1],
+    seen.row[1],
     /^the dream's changes weren't written to \/home\/cone\/kb: .*no space left/
   );
-  assert.deepEqual(save.folder, { 'sub/one.md': 'one' });
-  assert.equal(move.row[0], 'failed');
-  assert.match(move.row[1], /stopped, .*no space left.* are in SAVED for 30 days/);
-  assert.deepEqual(next, {
-    row: ['done', 'Filed.'],
-    folder: { 'next.md': 'next', 'sub/one.md': 'one' },
-  });
-  assert.deepEqual(
-    seen.told,
-    Array(2).fill("A dream couldn't write all its changes: /home/cone/kb")
+  assert.deepEqual(seen.folder, { 'sub/one.md': 'one' });
+  assert.deepEqual(seen.told, ["A dream couldn't write all its changes: /home/cone/kb"]);
+});
+
+test("dreams: when a new file can't be put in place, the cone is told and the old ones are back before the next dream", async (t) => {
+  const page = await opened(t, failingAt);
+  const seen = await staged(
+    page,
+    'the file that is not placed',
+    async (given) => {
+      const out = await window.failingBoot(given);
+      await window.sh('echo no > /tmp/fail');
+      await window.sh('memory dream', 'cone');
+      await when(
+        [every(200)],
+        async () => JSON.stringify(await window.dreamResults()).includes('one was here'),
+        'the next dream'
+      );
+      const folder = await window.inFolder();
+      await window.owner.release();
+      return { ...out, folder };
+    },
+    failingGiven('move', ...dreamOf('cat sub/one.md; echo " was here"'))
   );
+  assert.equal(seen.row[0], 'failed');
+  assert.match(seen.row[1], /stopped, .*no space left.* are in SAVED for 30 days/);
+  assert.deepEqual(seen.folder, { 'sub/one.md': 'one' });
+  assert.deepEqual(seen.told, ["A dream couldn't write all its changes: /home/cone/kb"]);
 });

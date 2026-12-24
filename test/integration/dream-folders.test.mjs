@@ -127,9 +127,9 @@ const FOLDER_FILES = [
   'echo private > ~/private.md && chmod 600 ~/private.md',
 ].join(' && ');
 
-const LONG = Array(14)
-  .fill(`"${"'".repeat(250)}"`)
-  .join('/');
+const DEPTH = 14;
+const QUOTES = `"${"'".repeat(250)}"`;
+const LONG = Array(DEPTH).fill(QUOTES).join('/');
 
 test("dreams: a mounted folder of the computer the owner lists is dreamt over as a copy only the dream can read, whose changes are written back except over what changed meanwhile, and a folder that isn't open is refused", async (t) => {
   const page = await chrome.page(t);
@@ -606,12 +606,8 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
   assert.deepEqual(seen.after, seen.before);
 });
 
-test("dreams: a dream that changes files whose quoted paths don't fit in one command still files them all", async (t) => {
-  const page = await chrome.page(t);
-  await page.init(helpers);
-  await page.goto('/');
-  const steps = [tool('bash', { command: 'cp -r many more; rm -r many' }), { answer: 'Filed.' }];
-  const seen = await staged(
+const longPaths = (page, count, until) =>
+  staged(
     page,
     'the long paths',
     async (given) => {
@@ -621,28 +617,42 @@ test("dreams: a dream that changes files whose quoted paths don't fit in one com
         async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
         'the cone user'
       );
-      const made = await window.sh(
-        `mkdir -p ~/kb/many/${given.deep} && cd ~/kb/many/${given.deep} && touch {1..20}.md`,
+      const deep = `/home/cone/kb/${given.deep}`;
+      await window.sh(
+        `mkdir -p ${deep} && cd ${deep} && touch kept.md old{1..${given.count}}.md`,
         'cone'
       );
       await window.sh('memory dream', 'cone');
-      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
-      const listed = await window.dreams();
-      const after = (
-        await window.sh(
-          `cd /home/cone/kb && ls more/${given.deep} | wc -l && ls many/${given.deep} | wc -l`
-        )
-      ).stdout;
+      await window.dreamt(given.until);
+      const saved = `/var/lib/slicc/agent/dreams/*-saved-*/files/${given.deep}`;
+      const out = {
+        saved: (await window.sh(`ls ${saved} | wc -l`)).stdout,
+        folder: (await window.sh(`ls ${deep}`)).stdout,
+      };
       await window.owner.release();
-      return { made: made.status, listed, after };
+      return out;
     },
     {
-      steps,
-      prepare: folderSettings([], '/home/cone/kb'),
+      steps: [tool('bash', { command: 'tidy' }), { answer: 'Filed.' }],
+      prepare: `${folderSettings(['tidy'], '/home/cone/kb')} && mkdir -p /usr/local/bin && printf '%s\\n' '#!/bin/bash' 'shopt -s globstar; for at in **/kept.md; do echo new > "\${at%kept.md}new.md"; done; rm -- **/old*.md' > /usr/local/bin/tidy && chmod 755 /usr/local/bin/tidy`,
       deep: LONG,
+      count,
+      until,
     }
   );
-  assert.equal(seen.made, 0);
-  assert.match(seen.listed, /^done\tcone\tkb \/home\/cone\/kb\t\S+\tFiled\.$/m);
-  assert.equal(seen.after, '20\n0\n');
+
+test("dreams: when the quoted paths of the files a dream removes don't fit in one command, all of them are saved before the first change", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const seen = await longPaths(page, 25, '^saved\tkb /home/cone/kb\t');
+  assert.equal(seen.saved, '25\n');
+});
+
+test('dreams: a dream files notes whose paths are about as long as a path can be', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const seen = await longPaths(page, 1, '^done\tcone\tkb /home/cone/kb\t\\S+\tFiled\\.$');
+  assert.deepEqual(seen, { saved: '1\n', folder: 'kept.md\nnew.md\n' });
 });
