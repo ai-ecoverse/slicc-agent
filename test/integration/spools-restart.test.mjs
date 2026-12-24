@@ -29,7 +29,8 @@ const helpers = () => {
       kernel: {
         connect: async (options) => {
           if (options?.user === 'cone-2' && window.busy?.() === true) throw new Error('busy');
-          return kernel.connect(options?.user ? { user: options.user } : undefined);
+          const port = await kernel.connect(options?.user ? { user: options.user } : undefined);
+          return window.reads ? window.through(port, options?.user) : port;
         },
         users: kernel.users,
       },
@@ -40,6 +41,22 @@ const helpers = () => {
       await window.agent.ready();
     };
     await window.connect();
+  };
+  window.through = (port, user) => {
+    const { port1: near, port2: far } = new MessageChannel();
+    const moved = ({ port }) => (port instanceof MessagePort ? [port] : []);
+    near.addEventListener('message', async ({ data }) => {
+      const { id, op, method, args } = data;
+      const code = op === 'fs' && method === 'readFile' && (await window.reads(user, args[0]));
+      if (code) near.postMessage({ id, error: code, code });
+      else port.postMessage(data, moved(data));
+    });
+    port.addEventListener('message', ({ data }) => near.postMessage(data, moved(data)));
+    near.addEventListener('close', () => port.close());
+    port.addEventListener('close', () => near.close());
+    near.start();
+    port.start();
+    return far;
   };
   window.spools = async () =>
     (
@@ -231,4 +248,83 @@ test('session and request folders belong to their user alone: the terminal’s, 
   assert.match(seen.answer, /a\.code cone-2\n.*a\.out cone-2$/);
   assert.equal(seen.others.match(/Permission denied/g).length, 5);
   assert.deepEqual(page.errors, []);
+});
+
+test('a skill that can’t be read is reported if its home is there, and not if it belonged to a scoop that ended while SLICC was reading', {
+  timeout: 240000,
+}, async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const steps = [
+    {
+      tool: {
+        name: 'bash',
+        args: { command: 'echo here > ~/here; until [ -e ~/go ]; do sleep 0.1; done' },
+      },
+    },
+    ...Array.from({ length: 8 }, () => ({ answer: 'Done.' })),
+  ];
+  const seen = await staged(
+    page,
+    'the skills of a scoop that ends',
+    async (steps) => {
+      const held = Promise.withResolvers();
+      let holds = false;
+      window.reads = async (user, path) => {
+        if (path === '/home/cone-2/.agents/skills/shut/SKILL.md') return 'EIO';
+        if (!holds || user !== 'scoop-ivy' || !path.endsWith('/SKILL.md')) return undefined;
+        held.resolve(path);
+        return new Promise(() => {});
+      };
+      await window.boot(steps);
+      const skill = (home, name, description) =>
+        window.sh(
+          `mkdir -p ~/.agents/skills/${name}; printf -- '---\\nname: ${name}\\n${description}---\\nWork.' > ~/.agents/skills/${name}/SKILL.md`,
+          home
+        );
+      const notices = () =>
+        window.agent
+          .messages('cone')
+          .filter(({ role, channel }) => role === 'lick' && channel === 'fswatch')
+          .map(({ title, text }) => [
+            title.replace('Skill or prompt template problem: ', ''),
+            text,
+          ]);
+      const reported = async (path) =>
+        when([every(100)], () => notices().some(([title]) => title === path), path);
+      const run = window.sh('agent --name ivy --prompt "Look"', 'cone');
+      await when(
+        [every(100)],
+        async () => (await window.sh('cat /home/scoop-ivy/here')).stdout === 'here\n',
+        'the scoop'
+      );
+      holds = true;
+      await skill('cone', 'first', '');
+      const out = { held: await held.promise };
+      await window.sh('touch /home/scoop-ivy/go');
+      out.ran = (await run).stdout;
+      await reported('~/cone/.agents/skills/first/SKILL.md');
+      await window.agent.createCone('second');
+      await when(
+        [every(100)],
+        async () => (await window.sh('test -d /home/cone-2')).status === 0,
+        'the second cone'
+      );
+      await skill('cone-2', 'shut', 'description: Shut.\\n');
+      await skill('cone', 'second', '');
+      await reported('~/cone/.agents/skills/second/SKILL.md');
+      await reported('~/cone-2/.agents/skills/shut/SKILL.md');
+      out.notices = notices().map(([title]) => title);
+      return out;
+    },
+    steps
+  );
+  assert.match(seen.held, /^\/var\/lib\/slicc\/agent\/skills\//);
+  assert.equal(seen.ran, 'Done.\n');
+  assert.deepEqual(seen.notices.sort(), [
+    '~/cone-2/.agents/skills/shut/SKILL.md',
+    '~/cone/.agents/skills/first/SKILL.md',
+    '~/cone/.agents/skills/second/SKILL.md',
+  ]);
 });
