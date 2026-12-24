@@ -103,7 +103,9 @@ async function boot(
       const limited = (source) => ({
         ...source,
         users: placed(source.users),
-        supports: (name) => r.supports?.[name] ?? source.supports(name),
+        supports: (name) =>
+          r.supports?.[name] ?? (name === 'guests-closed' || source.supports(name)),
+        guests: { closed: async (name) => r.shut?.(name) ?? { closed: true } },
         connect: async (options) => {
           if (r.limit && options?.user?.startsWith('guest-'))
             await kernel.users.setQuota(options.user, r.limit);
@@ -138,16 +140,17 @@ async function boot(
         },
       });
       r.start = async () => {
-        const query = new URLSearchParams([
-          ['persist', '/session'],
-          ['novault', ''],
-          ...(r.now ? [['now', String(r.now)]] : []),
-          ...(r.steps ?? steps).map((step) => ['step', JSON.stringify(step)]),
-        ]);
+        const query = () =>
+          new URLSearchParams([
+            ['persist', '/session'],
+            ['novault', ''],
+            ...(r.now ? [['now', String(r.now)]] : []),
+            ...(r.steps ?? steps).map((step) => ['step', JSON.stringify(step)]),
+          ]);
         r.owner = await startTracked({
           worker: () => {
             const name = r.now ? 'clock-main-worker' : 'main-worker';
-            const worker = new Worker(`/dist-test/${name}.js?${query}`, { type: 'module' });
+            const worker = new Worker(`/dist-test/${name}.js?${query()}`, { type: 'module' });
             r.worker = worker;
             r.vault = fakeVault(vault);
             worker.postMessage({ vault: r.vault.port, scrub: r.vault.pair }, [r.vault.port]);
@@ -2985,12 +2988,18 @@ test("when SLICC ends while a guest's program is running, their work needs appro
         let text = '';
         while (text !== 'on') text = await r.as('root', `cat /home/${name}/${file}; sleep 0.1`);
       };
-      const crash = async (from) => {
+      const crash = async (from, how) => {
         r.steps = steps.slice(from);
         r.worker.terminate();
-        await r.owner.release();
-        localStorage.removeItem('slicc.agent.left');
-        await r.start();
+        if (how === 'restart') {
+          await r.owner.restart();
+          r.local = await r.owner.connect();
+          r.model = createAgentModel(r.local);
+          await r.model.agent.ready();
+        } else {
+          await r.owner.release();
+          await r.start();
+        }
         await until(() => r.work('Anna'), 'the guest');
         return r.work('Anna');
       };
@@ -3005,7 +3014,7 @@ test("when SLICC ends while a guest's program is running, their work needs appro
       await r.start();
       const out = { closed: r.work('Anna') };
       await on('two');
-      out.first = await crash(2);
+      out.first = await crash(2, 'restart');
       const [asked] = await until(() => r.asked().length && r.asked(), 'the review');
       out.asked = asked.detail.arguments;
       await r.model.approvals.decide(asked.id, 'once');
@@ -3109,6 +3118,82 @@ test("work without asking needs a limit on storage and memory, a network that is
     { state: 'held', why: unlimited, again: false },
   ]);
   assert.equal(seen.write, 'write');
+});
+
+test("work without asking needs a host that keeps the guest out of the owner's other folders, asked before each call; otherwise a person is asked, and only the owner reads why", async (t) => {
+  const page = await chrome.page(t);
+  const write = (path) => ({ tool: { name: 'write', args: { path, content: path } } });
+  await boot(page, {
+    steps: [...['one', 'two', 'three', 'four', 'five'].map(write), { answer: 'Done.' }],
+    owner: 'true',
+  });
+  const seen = await staged(page, 'folders that are open', async () => {
+    const { until } = r;
+    await r.stop();
+    await r.close();
+    const offline = { 'connect-network-false': true };
+    r.supports = { ...offline, 'guests-closed': false };
+    await r.start();
+    const out = { without: r.model.guests.work() };
+    await r.stop();
+    r.supports = offline;
+    await r.start();
+    out.offer = r.model.guests.work();
+    const names = new Set();
+    const answers = {
+      one: () => ({ closed: true }),
+      two: () => ({ closed: false, why: 'The folder /garden is open to guests.' }),
+      three: () => Promise.reject(new Error('busy')),
+      four: () => new Promise(() => {}),
+      five: () => ({ closed: true }),
+    };
+    r.shut = (name) => {
+      names.add(name);
+      const last = (r.local.views.value.cone?.entries ?? [])
+        .flatMap(({ kind, model }) => (kind === 'pi.assistant' ? model[0].content : []))
+        .findLast(({ type }) => type === 'toolCall');
+      return answers[last?.arguments.path ?? 'one']();
+    };
+    await r.seat('Anna', { work: 'free' });
+    const guest = track(
+      await connectGuest(await r.owner.port({ guest: { id: 'seat-Anna', label: 'Anna' } }))
+    );
+    await guest.control.send(
+      { text: 'Work.', whenBusy: 'followUp', requestId: null },
+      BACKGROUND_CONTEXT
+    );
+    out.asked = [];
+    for (let i = 0; i < 3; i++) {
+      const [item] = await until(() => r.asked().length && r.asked(), `review ${i}`);
+      out.asked.push([JSON.parse(item.detail.arguments).path, r.work('Anna')]);
+      await r.model.approvals.decide(item.id, 'once');
+      await until(() => !r.asked().some(({ id }) => id === item.id), 'the decision');
+    }
+    const entries = () => JSON.stringify(r.local.views.value.cone?.entries ?? []);
+    await until(() => entries().includes('Done.'), 'the end');
+    out.calls = r.calls().map(({ unasked }) => unasked ?? false);
+    out.end = r.work('Anna');
+    out.names = [...names].map((name) => /^guest-[0-9a-f]{10}$/.test(name));
+    out.told = [entries(), JSON.stringify(guest.transcript.value)].map((text) =>
+      text.includes('garden')
+    );
+    await r.stop();
+    return out;
+  });
+  const why =
+    "SLICC can't keep a guest out of your other folders here yet, so each step needs approval.";
+  const held = (why) => ({ state: 'held', why, again: false });
+  assert.deepEqual(seen.without, { state: 'off', why });
+  assert.deepEqual(seen.offer, { state: 'offered' });
+  assert.deepEqual(seen.asked, [
+    ['two', held('The folder /garden is open to guests.')],
+    ['three', held(why)],
+    ['four', held(why)],
+  ]);
+  assert.deepEqual(seen.calls, [true, false, false, false, true]);
+  assert.deepEqual(seen.end, { state: 'free' });
+  assert.deepEqual(seen.names, [true]);
+  assert.deepEqual(seen.told, [false, false]);
 });
 
 test('a guest who works without asking and starts more than 64 programs, with one call right after the other, needs approval again until the owner goes on', async (t) => {

@@ -73,6 +73,9 @@ export function countingPrograms(options: CountingOptions) {
 
 const SHM = '/dev/shm';
 const GUESTS = 'slicc-guests';
+const CLOSED = 'guests-closed';
+const CLOSED_MS = 4_000;
+const LONGEST_WHY = 500;
 
 type Someone = Pick<KernelUser, 'uid' | 'gid' | 'groups'>;
 
@@ -100,14 +103,14 @@ export async function memoryClosed(
 }
 
 export interface PossibleOptions {
-  users: Pick<UserClients, 'users' | 'groups' | 'supports'>;
+  users: Pick<UserClients, 'users' | 'groups' | 'guests' | 'supports'>;
   fs: Pick<KernelFs, 'lstat'>;
   mounts(): Promise<string>;
   offline: string;
 }
 
 export function possibilities({ users, fs, mounts, offline }: PossibleOptions) {
-  const general = createState<Possible>({ limited: false, offline: false });
+  const general = createState<Possible>({ limited: false, closed: false, offline: false });
   const seats = createState<Readonly<Record<string, Possible>>>({});
   const has = (name: string) => users.supports(name).catch(() => false);
   const anyone = async (): Promise<Someone> => {
@@ -115,13 +118,26 @@ export function possibilities({ users, fs, mounts, offline }: PossibleOptions) {
     const group = (await users.groups.list()).find(({ name }) => name === GUESTS);
     return known ?? { uid: -1, gid: -1, groups: group ? [group.gid] : [] };
   };
+  const shut = async (name: string | null): Promise<Pick<Possible, 'closed' | 'why'>> => {
+    if (!(await has(CLOSED))) return { closed: false };
+    if (name === null) return { closed: true };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), CLOSED_MS);
+    });
+    const said = await Promise.race([users.guests.closed(name), late]).catch(() => undefined);
+    clearTimeout(timer);
+    if (said?.closed === true) return { closed: true };
+    const why = typeof said?.why === 'string' ? said.why.slice(0, LONGEST_WHY) : '';
+    return { closed: false, ...(why ? { why } : {}) };
+  };
   const look = async (name: string | null): Promise<Possible> => {
     const some = name === null ? await anyone() : undefined;
     const user = some ?? (await users.users.list()).find((one) => one.name === name);
     const quota = await has('user-quota');
     const counted = quota && (name === null || Boolean(await users.users.quota?.(name)));
     const limited = counted && user !== undefined && (await memoryClosed(fs, await mounts(), user));
-    return { limited, offline: await has(offline) };
+    return { limited, ...(await shut(name)), offline: await has(offline) };
   };
   return {
     general: general as State<Possible>,
@@ -130,9 +146,9 @@ export function possibilities({ users, fs, mounts, offline }: PossibleOptions) {
       general.replace(BACKGROUND_CONTEXT, await look(null));
     },
     async forSeat(seat: string, name: string): Promise<Possible> {
-      const found = await look(name).catch(() => ({ limited: false, offline: false }));
-      const known = seats.value[seat];
-      if (known?.limited !== found.limited || known.offline !== found.offline)
+      const nothing = { limited: false, closed: false, offline: false };
+      const found = await look(name).catch(() => nothing);
+      if (JSON.stringify(seats.value[seat]) !== JSON.stringify(found))
         seats.replace(BACKGROUND_CONTEXT, { ...seats.value, [seat]: found });
       return found;
     },

@@ -5,7 +5,7 @@ import { FORBIDDEN, offerOf, type Possible, workOfSeat } from './free.ts';
 import type { GuestPolicy } from './policy.ts';
 import { type GuestWork, liveSeat, type SeatRecord, seatIn, type WorkOffer } from './seats.ts';
 
-const NOTHING: Possible = { limited: false, offline: false };
+const NOTHING: Possible = { limited: false, closed: false, offline: false };
 const GONE = 'There is no such guest any more.';
 const UNKNOWN = "A guest works 'free' or 'asks'.";
 

@@ -1,7 +1,7 @@
 import type { GuestPolicy } from './policy.ts';
 import type { GuestWork, SeatRecord, WorkOffer } from './seats.ts';
 
-export type Possible = { limited: boolean; offline: boolean };
+export type Possible = { limited: boolean; closed: boolean; why?: string; offline: boolean };
 
 const AGAIN = {
   crash:
@@ -15,11 +15,17 @@ export type Held = keyof typeof AGAIN;
 export const FORBIDDEN = "Your guest policy doesn't allow work without asking.";
 const UNLIMITED =
   "SLICC can't limit a guest's storage or memory here yet, so each step needs approval.";
+const OPEN =
+  "SLICC can't keep a guest out of your other folders here yet, so each step needs approval.";
 const ONLINE =
   "Changes to files there run right away. Each command needs approval, because in this browser a guest's programs can reach your local servers and look up internet addresses. They still can't open websites or your files.";
 
-const notHere = (policy: Pick<GuestPolicy, 'freeWork'>, { limited }: Possible) => {
+const notHere = (
+  policy: Pick<GuestPolicy, 'freeWork'>,
+  { limited, closed, why = OPEN }: Possible
+) => {
   if (!policy.freeWork) return FORBIDDEN;
+  if (!closed) return why;
   return limited ? undefined : UNLIMITED;
 };
 

@@ -1,3 +1,4 @@
+import { type Pulse, pulseOf } from './alive.ts';
 import type { SudoReply, SudoRequest } from './approvals/sudo.ts';
 import {
   type ApproveOptions,
@@ -79,7 +80,11 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
     : await holdLock(options.locks ?? navigator.locks, AGENT_LOCK);
   const note = leavingNote(options.notes);
   const page = globalThis as Partial<Pick<Window, 'addEventListener' | 'removeEventListener'>>;
-  page.addEventListener?.('pagehide', note.write);
+  let pulse: Pulse | undefined;
+  const leaving = () => {
+    if (pulse?.fresh()) note.write();
+  };
+  page.addEventListener?.('pagehide', leaving);
   const channel = options.channel ?? (() => new MessageChannel());
   const leasePort = (): MessagePort | undefined =>
     options.lease?.v === 1 ? options.lease.connect() : undefined;
@@ -92,8 +97,10 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
       if (options.kernel) {
         lease = leasePort();
         const port = await options.kernel.connect();
-        const sent = { kernel: port, ...(lease ? { lease } : {}), ...left };
-        const transfer: Transferable[] = [port, ...(lease ? [lease] : [])];
+        const { port1: heart, port2: beat } = channel();
+        pulse = pulseOf(heart);
+        const sent = { kernel: port, beat, ...(lease ? { lease } : {}), ...left };
+        const transfer: Transferable[] = [port, beat, ...(lease ? [lease] : [])];
         if (!options.kernel.users) created.postMessage(sent, transfer);
         else {
           const { port1, port2 } = channel();
@@ -117,6 +124,12 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
         created.terminate();
       },
     };
+  };
+  const stopping = async () => {
+    const last = pulse;
+    pulse = undefined;
+    if (await last?.answers()) note.write();
+    last?.close();
   };
   let worker: Promise<AgentWorker | undefined> = Promise.resolve().then(spawn);
   const asking = new Set<AbortController>();
@@ -178,8 +191,8 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
       const deny = stopAsking();
       worker = worker
         .catch(() => undefined)
-        .then((old) => {
-          note.write();
+        .then(async (old) => {
+          await stopping();
           old?.terminate();
           deny();
           return spawn();
@@ -190,9 +203,9 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
       const deny = stopAsking();
       const previous = worker;
       worker = Promise.resolve(undefined);
-      page.removeEventListener?.('pagehide', note.write);
-      note.write();
+      page.removeEventListener?.('pagehide', leaving);
       try {
+        await stopping();
         (await previous.catch(() => undefined))?.terminate();
       } finally {
         deny();

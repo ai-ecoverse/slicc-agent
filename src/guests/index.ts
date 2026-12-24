@@ -493,10 +493,12 @@ const seatNames = ({
   label,
   agentId,
   paused,
-}: Pick<GuestSeat, 'label' | 'agentId' | 'paused'>) => ({
+  work,
+}: Pick<GuestSeat, 'label' | 'agentId' | 'paused' | 'work'>) => ({
   label,
   agentId,
   ...(paused === undefined ? {} : { paused }),
+  ...(work?.state === 'held' ? { work } : {}),
 });
 
 async function openedSeat(
@@ -508,7 +510,10 @@ async function openedSeat(
   const [seat] = shownSeats({ [record.id]: record }, links, at, () => 0);
   try {
     await scrubHold().ready(signal);
-    return { ...(seat as GuestSeat), ...(await scrubValues(seatNames(record), { signal })) };
+    return {
+      ...(seat as GuestSeat),
+      ...(await scrubValues(seatNames(seat as GuestSeat), { signal })),
+    };
   } catch {
     return maskedSeat(seat as GuestSeat);
   }
@@ -517,7 +522,7 @@ async function openedSeat(
 function maskedSeat(seat: GuestSeat): GuestSeat {
   const { id, createdAt, expiresAt, connected, pending, gates, work } = seat;
   return {
-    work: work as GuestWork,
+    work: work?.state === 'held' ? { ...work, why: WAITING } : (work as GuestWork),
     id,
     createdAt,
     expiresAt,

@@ -51,6 +51,7 @@ const DRIVE = [
   'discard',
   'drop',
   'freeze',
+  'guestWork',
   'importCancel',
   'importProfile',
   'memoryRemove',
