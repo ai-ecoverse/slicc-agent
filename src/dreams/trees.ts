@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import type { Shell } from './kernel.ts';
-import { batched, GONE, packed, quoted, rooted, settledRead } from './script.ts';
+import { batched, GONE, LOOKS, packed, quoted, rooted, settledRead } from './script.ts';
 
 export type Tree = { files: Map<string, string>; dirs: Set<string>; others: Set<string> };
 
@@ -49,6 +49,15 @@ export const tree = (shell: Shell, root: string, context: Context): Promise<Tree
   settledRead(async () =>
     treeOf(await rooted(shell, treeScript(root), `${root} can't be read`, context))
   );
+
+const unread = ({ files }: Tree) => [...files.values()].includes('unread');
+
+export async function readTree(shell: Shell, root: string, context: Context): Promise<Tree> {
+  let found = await tree(shell, root, context);
+  for (let tries = 1; tries < LOOKS && unread(found); tries++)
+    found = await tree(shell, root, context);
+  return found;
+}
 
 export const names = (shell: Shell, root: string, context: Context): Promise<Tree> =>
   settledRead(async () =>

@@ -69,7 +69,7 @@ export async function rooted(shell: Shell, script: string, failed: string, conte
   return done.out;
 }
 
-const LOOKS = 3;
+export const LOOKS = 3;
 
 export async function settledRead<T>(read: () => Promise<T>): Promise<T> {
   for (let tries = 1; ; tries++) {

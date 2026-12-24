@@ -21,8 +21,18 @@ import { landedNote } from './note.ts';
 import { changedBy, loose, type Plan, planOf, type Step, unseenIn, type Why } from './plan.ts';
 import { CLOSED, knows, OtherFolder, otherFolder, proofMade, proven } from './same.ts';
 import { byParent, HIDDEN, modesOf, nameOf, newSaved, RECORD, save, savedIn } from './saved.ts';
-import { batched, entriesOf, isWhole, packed, parentOf, quoted, rooted, stored } from './script.ts';
-import { look, names, type Seen, type Tree, tree, treeOf } from './trees.ts';
+import {
+  batched,
+  entriesOf,
+  isWhole,
+  packed,
+  parentOf,
+  quoted,
+  rooted,
+  settledRead,
+  stored,
+} from './script.ts';
+import { look, names, readTree, type Seen, type Tree, tree, treeOf } from './trees.ts';
 
 const TRIES = 3;
 const AT_ONCE = 25;
@@ -244,7 +254,7 @@ async function notesOf(shell: Shell, copy: Copy, context: Context): Promise<Note
 async function firstLook(shell: Shell, copy: Copy, notes: Notes, context: Context): Promise<Tree> {
   const at = quote(`${atOf(copy)}/before`);
   if (notes.before) return treeOf(await rooted(shell, `cat -- ${at}`, 'the first look', context));
-  const live = await tree(shell, copy.live, context);
+  const live = await readTree(shell, copy.live, context);
   const scripts = stored(
     `${atOf(copy)}/before`,
     [...live.files].map(([path, hash]) => `${hash} ./${path}`)
@@ -497,6 +507,12 @@ const NOTHING: Landed = {
   stopped: '',
 };
 
+const settledNow = (shell: Shell, place: Place, context: Context): Promise<boolean> =>
+  settledRead(() => record(shell, place, 'settled', context)).then(
+    () => true,
+    () => false
+  );
+
 async function safely(
   shell: Shell,
   copy: Copy,
@@ -508,7 +524,7 @@ async function safely(
   } catch (error) {
     const { saved, begun, undone, done } = await notesOf(shell, copy, context);
     if (!saved || !begun) throw error;
-    if (done) return done;
+    if (done && (await settledNow(shell, undoing(copy, saved), context))) return done;
     const { message } = error as Error;
     const left = await unsureOf(shell, copy, context);
     if (undone) return { ...NOTHING, left, saved, stopped: message };

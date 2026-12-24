@@ -511,6 +511,82 @@ test("dreams: when the command that removes a dream's copy fails once, the next 
   assert.deepEqual(seen, { row: ['done', 'Filed.'], left: [], refused: 1 });
 });
 
+test("dreams: when the end of a finished dream can't be recorded at first, its changes stay and it isn't undone later", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the end that is recorded late',
+    async (given) => {
+      const refused = [];
+      let ending = false;
+      window.guard = (port) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data, ports }) => {
+          const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+          ending ||= script.includes('/done.part');
+          const what =
+            (script.includes("'settled'") && 'record') ||
+            (/rm -f -- '[^']*\/done'/.test(script) && 'done');
+          if (ending && what && !refused.includes(what)) {
+            refused.push(what);
+            port1.postMessage({ id: data.id, error: 'EAGAIN: try again', code: 'EAGAIN' });
+          } else port.postMessage(data, ports);
+        };
+        port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+        return port2;
+      };
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      await window.sh('memory dream', 'cone');
+      await window.ended();
+      const [state] = await window.row();
+      await window.owner.restart();
+      await when([every(200)], async () => (await window.hiddenIn()).length === 0, 'the tidying');
+      const folder = await window.inFolder();
+      await window.owner.release();
+      return { refused, state, folder };
+    },
+    given({ kb: '/home/cone/kb', dream: 'echo x > a.md', files: { 'a.md': 'a' } }, 'end-late')
+  );
+  assert.deepEqual(seen, { refused: ['record', 'done'], state: 'done', folder: { 'a.md': 'x' } });
+});
+
+test("dreams: notes that can't be read at the first try aren't taken for changed ones", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the notes that are read later',
+    async (given) => {
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.sh(
+        `mkdir -p /usr/local/bin; printf '%s' '${given.sums}' > /usr/local/bin/sha256sum; chmod 755 /usr/local/bin/sha256sum`
+      );
+      await window.fill(given.files);
+      await window.sh('memory dream', 'cone');
+      await window.ended();
+      const out = {
+        row: await window.row(),
+        folder: await window.inFolder(),
+        failed: (await window.sh('wc -l < /tmp/failed')).stdout.trim(),
+      };
+      await window.owner.release();
+      return out;
+    },
+    {
+      ...given({ kb: '/home/cone/kb', dream: 'echo x > a.md', files: { 'a.md': 'a' } }, 'unread'),
+      sums: [
+        '#!/bin/bash',
+        'PATH=/usr/bin; n=0; [ ! -e /tmp/failed ] || n=$(wc -l < /tmp/failed)',
+        'if [ "$PWD" = /home/cone/kb ] && [ "$n" -lt 2 ]; then echo x >> /tmp/failed; exit 1; fi',
+        'exec sha256sum "$@"',
+      ].join('\n'),
+    }
+  );
+  assert.deepEqual(seen, { row: ['done', 'Filed.'], folder: { 'a.md': 'x' }, failed: '2' });
+});
+
 test("dreams: a dream's copy that is left over although no dream runs is removed at the next start, and keeps no old note from going back", async (t) => {
   const page = await opened(t);
   const seen = await staged(
