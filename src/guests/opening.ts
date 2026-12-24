@@ -44,11 +44,12 @@ export function openingOf(options: OpeningOptions): Opening {
     for (const listener of [...listeners]) listener();
   };
   const guests = async () => (await options.users.users.list()).filter(({ name }) => isGuest(name));
-  const uidOf = async (user: string) => (await guests()).find(({ name }) => name === user)?.uid;
+  const found = async (user: string) => (await guests()).find(({ name }) => name === user);
   const rooted = async ({ id }: Pick<Seat, 'id'>): Promise<Opened | null> => {
-    const { user, home } = await accountOf(id);
-    const uid = await uidOf(user);
-    return uid === undefined ? null : { client: root, fs: root.fs, home, uid, kept: true };
+    const { user } = await accountOf(id);
+    const known = await found(user);
+    if (!known) return null;
+    return { client: root, fs: root.fs, home: known.home, uid: known.uid, kept: true };
   };
   const use = async (user: string) => {
     if (!(await options.users.supports('user-quota'))) return null;
@@ -58,25 +59,22 @@ export function openingOf(options: OpeningOptions): Opening {
     rooted,
     async room({ id }, context) {
       const { user } = await accountOf(id);
-      const found = await within(ROOM_MS, context, () => use(user)).catch(() => null);
-      return found ? Math.max(0, found.limit - found.used) : undefined;
+      const room = await within(ROOM_MS, context, () => use(user)).catch(() => null);
+      return room ? Math.max(0, room.limit - room.used) : undefined;
     },
     quiet: async ({ id }) => quiet.has((await accountOf(id)).key),
     async files(seat, context, making = false) {
       if (!active) return null;
-      const { key, home, user } = await accountOf(seat.id);
-      const uid = await uidOf(user);
-      if (uid === undefined && !making) return null;
+      const { key, user } = await accountOf(seat.id);
+      const known = await found(user);
+      if (!known && !making) return null;
       if (quiet.has(key)) return rooted(seat);
       if (ended(seat, key)) return { why: STILL_THERE };
       return work(seat, context).then(
-        async (client): Promise<Opened> => ({
-          client,
-          fs: client.fs,
-          home,
-          uid: uid ?? ((await uidOf(user)) as number),
-          kept: false,
-        }),
+        async (client): Promise<Opened> => {
+          const { home, uid } = known ?? ((await found(user)) as KernelUser);
+          return { client, fs: client.fs, home, uid, kept: false };
+        },
         (error: unknown) => ({ why: why(seat, error, context) })
       );
     },

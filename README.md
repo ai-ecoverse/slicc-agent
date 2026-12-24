@@ -247,7 +247,7 @@ A guest seat is a revocable seat on one cone: the guest sees that cone's convers
 
 **What came before the invitation never reaches the guest's page.** Sliccy still knows it, so a guest can ask about it. To keep it apart, start a new conversation first.
 
-Tools in a guest's run work as a kernel user of the guest's own, in a folder that is empty at first, `/home/guest-<id>`:
+Tools in a guest's run work as a kernel user of the guest's own, in a folder that is empty at first. The user's record in the kernel says where it is, by default `/home/guest-<id>`:
 
 - **Your files:** they can't be changed. You are asked, with the path, each time the agent needs to read one for a guest. It can't read linked folders yet.
 - **Copies of your folders:** you can give a guest a copy of a folder, also of a linked one. You first see how many files it has and which stay out: what git ignores, the history, installed packages, links that lead out, files over 10 MB, and files that look like secrets, which you can add one by one. No check finds every secret. You see what the guest changed, added or deleted, and take over what you want; a file you changed too stays yours. You can update a copy with your newer files, and take it back at any time. While a linked folder isn't linked, nothing is updated or taken over. SLICC recognises it when you link it again. If it can't, take the copy back and share the folder again; you can still open what the guest changed, but not take it over.
