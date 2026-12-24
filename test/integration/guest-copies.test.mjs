@@ -101,10 +101,17 @@ async function boot(
             const code = full ? 'EDQUOT' : wrong && (await wrong);
             if (op === 'spawn') r.spawning?.(data);
             if (op === 'kill') await r.kill?.(data.pid);
+            if (op === 'ps') listings.add(id);
             if (code) near.postMessage({ id, error: code, code });
+            else if (op === 'kill' && r.more?.delete(data.pid)) near.postMessage({ id });
             else port.postMessage(data, transfersIn(data));
           });
-          port.addEventListener('message', ({ data }) => near.postMessage(data, transfersIn(data)));
+          const listings = new Set();
+          port.addEventListener('message', ({ data }) => {
+            if (listings.delete(data.id) && data.result && r.more)
+              data.result.push(...[...r.more].map(([pid, uid]) => ({ pid, uid, state: 'S' })));
+            near.postMessage(data, transfersIn(data));
+          });
           near.addEventListener('close', () => port.close());
           port.addEventListener('close', () => near.close());
           near.start();
@@ -1124,6 +1131,71 @@ test("when the owner takes a copy back while the guest's request is running, the
   assert.match(seen.last, /docs/);
   assert.equal(seen.kept, 'kept');
   assert.deepEqual([seen.told, seen.site], [1, 0]);
+});
+
+test("when more programs of a guest run at once than SLICC allows, all of them end, the owner's go on, and the guest's request reads why and can go on", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    steps: [
+      { tool: { name: 'bash', args: { command: 'echo on > ~/on.txt; sleep 300' } } },
+      { tool: { name: 'bash', args: { command: 'echo refused' } } },
+      { tool: { name: 'bash', args: { command: 'echo works again' } } },
+      { answer: 'Went on.' },
+    ],
+    owner: 'true',
+  });
+  const seen = await staged(page, 'too many programs', async () => {
+    const { until, local, model, kernel } = r;
+    const entries = () => local.views.value.cone?.entries ?? [];
+    const asked = () => local.approvals.value.filter(({ state }) => state === 'pending');
+    const guest = track(
+      await connectGuest(await r.owner.port({ guest: { id: 'seat-Anna', label: 'Anna' } }))
+    );
+    await guest.control.send(
+      { text: 'Work.', whenBusy: 'followUp', requestId: null },
+      BACKGROUND_CONTEXT
+    );
+    const [first] = await until(() => asked().length && asked(), 'the first review');
+    await model.approvals.decide(first.id, 'once');
+    const name = await r.userOf('Anna');
+    let on = '';
+    while (on !== 'on') on = await r.as('root', `cat /home/${name}/on.txt; sleep 0.1`);
+    const owners = kernel.run(['bash', '-c', 'sleep 12; echo finished'], { user: 'cone' });
+    const { uid } = (await kernel.users.list()).find((one) => one.name === name);
+    r.more = new Map(Array.from({ length: 70 }, (_, at) => [900_000 + at, uid]));
+    const paused = await until(
+      () => local.guests.value.find(({ paused }) => paused)?.paused,
+      'the notice'
+    );
+    const [third] = await until(
+      () => asked().filter(({ id }) => id !== first.id).length && asked(),
+      'the next review'
+    );
+    await model.approvals.decide(third.id, 'once');
+    await until(() => JSON.stringify(entries()).includes('Went on.'), 'the end');
+    const results = entries()
+      .filter(({ kind }) => kind === 'pi.tool-result')
+      .map((one) => JSON.stringify(one.model));
+    const out = {
+      paused,
+      results,
+      third: third.detail.arguments,
+      left: r.more.size,
+      owners: (await owners).stdout,
+      after: local.guests.value[0].paused ?? null,
+    };
+    await r.stop();
+    return out;
+  });
+  const why =
+    /More than 64 programs of this guest were running at the same time, so SLICC ended all/;
+  assert.match(seen.paused, why);
+  assert.equal(seen.results.length, 3);
+  assert.match(seen.results[1], why);
+  assert.match(seen.third, /works again/);
+  assert.match(seen.results[2], /works again/);
+  assert.deepEqual([seen.left, seen.owners, seen.after], [0, 'finished\n', null]);
 });
 
 test("when the guest's storage is full, copying stops for good instead of trying again: what is there stays, the owner reads how much is missing and what they can do, and can take the copy back", async (t) => {

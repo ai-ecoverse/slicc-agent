@@ -42,6 +42,7 @@ import {
   refusing,
 } from './files.ts';
 import { GATE_REASONS, runTaints, workOf } from './guard.ts';
+import { countingPrograms, TOO_MANY } from './limits.ts';
 import { type Opening, openingOf } from './opening.ts';
 import { GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
@@ -89,6 +90,7 @@ export interface GuestAccountsOptions {
   harness: Promise<Pick<Harness, 'snapshot' | 'submission'>>;
   scrub: Scrub;
   now?: () => number;
+  countMs?: number | undefined;
 }
 
 const over = ({ expiresAt }: Pick<Seat, 'expiresAt'>, at: number): boolean =>
@@ -111,7 +113,8 @@ function reasonOf(error: unknown): string | undefined {
 
 function pausing() {
   const paused = createState<Paused>({});
-  const pause = (id: string, why?: string) => {
+  const halted = new Map<string, string>();
+  const pause = (id: string, why = halted.get(id)) => {
     if (paused.value[id] === why) return;
     const { [id]: _, ...others } = paused.value;
     paused.replace(BACKGROUND_CONTEXT, why === undefined ? others : { ...others, [id]: why });
@@ -122,7 +125,20 @@ function pausing() {
     if (reason === undefined) pause(id, (error as Error).message);
     return reason ?? GATE_REASONS.paused;
   };
-  return { paused, pause, why };
+  return {
+    paused,
+    pause,
+    why,
+    halt(id: string, reason: string) {
+      halted.set(id, reason);
+      pause(id);
+    },
+    resume(id: string): string | undefined {
+      const reason = halted.get(id);
+      halted.delete(id);
+      return reason;
+    },
+  };
 }
 
 function settingAside(
@@ -271,6 +287,47 @@ async function mountTable(
     .join('\n');
 }
 
+interface ReadingOptions extends Pick<Opening, 'around'> {
+  reads(seat: Seat, context: Context): Promise<Connected>;
+  mounts(context: Context): Promise<string>;
+  whyNot(id: string, error: unknown, context: Context): string;
+  seatsIn(context: Context): Promise<Record<string, SeatRecord>>;
+  now(): number;
+  scrub: Scrub;
+}
+
+function reading(options: ReadingOptions): Pick<GuestAccounts, 'asked' | 'file'> {
+  const { reads, mounts, whyNot, seatsIn, now, scrub, around } = options;
+  return {
+    async asked(seat, raw, context) {
+      try {
+        const { home } = await accountOf(seat.id);
+        const path = placed(raw, home);
+        if (isLinked(path, await mounts(context))) return { why: LINKED };
+        if (!isOwners(path, home)) return undefined;
+        const { client: reader } = await reads(seat, context);
+        return { path, real: await realOf(reader.fs, path) };
+      } catch (error) {
+        return { why: whyNot(seat.id, error, context) };
+      }
+    },
+    async file({ seat: id, real }, context) {
+      try {
+        const seat = seatIn(await seatsIn(context), id);
+        if (!seat || !liveSeat(seat, now())) return { why: GATE_REASONS.ended };
+        if (real === null) return { why: MISSING };
+        const { account, client: reader } = await reads(seat, context);
+        const why = await problemOf(reader.fs, real, await around(context));
+        if (why) return { why };
+        const env = new SliccKernelEnv(reader, { cwd: account.home, scrub });
+        return { env: onlyFile(env, real), path: real };
+      } catch (error) {
+        return { why: whyNot(id, error, context) };
+      }
+    },
+  };
+}
+
 export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const { pool, root, client } = options;
   const now = options.now ?? Date.now;
@@ -279,7 +336,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const ready = new Map<string, Promise<void>>();
   const gone = new Set<string>();
   const rests = new Map<string, Promise<unknown>>();
-  const { paused, pause, why: whyNot } = pausing();
+  const { paused, pause, why: whyNot, halt, resume } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
   const mounts = (context: Context) => mountTable(client, root, context);
   const { described, ...telling } = describing();
@@ -306,6 +363,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     const [agentId, user, limits] = open(account);
     const made = await users.client(agentId, user, limits);
     pause(seat.id);
+    if (limits.spawn !== false) programs.watch(seat.id);
     if (!gone.has(account.key)) return { account, client: made };
     await users.drop(agentId);
     throw new Refused(GATE_REASONS.ended);
@@ -320,6 +378,12 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     Promise.allSettled([users.drop(id), users.drop(other)]);
   const named = async ({ user }: Account) =>
     (await users.users.list()).filter(({ name }) => name === user);
+  const programs = countingPrograms({
+    client,
+    everyMs: options.countMs,
+    userOf: async (seat) => (await named(await accountOf(seat)))[0],
+    tooMany: (seat) => halt(seat, TOO_MANY),
+  });
   const apart = settingAside(rests, async (account) => {
     await closed(account);
     const own = await named(account);
@@ -384,37 +448,21 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     },
     refusal: async (seat, tool, context) => {
       if (!TOOLS.has(tool) && !mcpTool(tool)) return GATE_REASONS.tool;
+      const reason = resume(seat.id);
       return work(seat, context).then(
-        () => undefined,
+        () => reason,
         (error: unknown) => whyNot(seat.id, error, context)
       );
     },
-    async asked(seat, raw, context) {
-      try {
-        const { home } = await accountOf(seat.id);
-        const path = placed(raw, home);
-        if (isLinked(path, await mounts(context))) return { why: LINKED };
-        if (!isOwners(path, home)) return undefined;
-        const { client: reader } = await reads(seat, context);
-        return { path, real: await realOf(reader.fs, path) };
-      } catch (error) {
-        return { why: whyNot(seat.id, error, context) };
-      }
-    },
-    async file({ seat: id, real }, context) {
-      try {
-        const seat = seatIn(await seatsIn(context), id);
-        if (!seat || !liveSeat(seat, now())) return { why: GATE_REASONS.ended };
-        if (real === null) return { why: MISSING };
-        const { account, client: reader } = await reads(seat, context);
-        const why = await problemOf(reader.fs, real, await opening.around(context));
-        if (why) return { why };
-        const env = new SliccKernelEnv(reader, { cwd: account.home, scrub: options.scrub });
-        return { env: onlyFile(env, real), path: real };
-      } catch (error) {
-        return { why: whyNot(id, error, context) };
-      }
-    },
+    ...reading({
+      reads,
+      mounts,
+      whyNot,
+      seatsIn,
+      now,
+      scrub: options.scrub,
+      around: opening.around,
+    }),
     async told(seat) {
       if (!active) return undefined;
       for (const name of Object.keys(NEEDED)) if (!(await has(name))) return undefined;
@@ -441,6 +489,8 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       gone.add(account.key);
       await ready.get(account.key)?.catch(() => undefined);
       await closed(account);
+      programs.leave(seat.id);
+      resume(seat.id);
       pause(seat.id);
       await leave(await named(account), context);
     },
