@@ -2199,7 +2199,7 @@ for (const [where, path] of [
     assert.equal(seen.owners, 'e.txt late.txt lib/a.txt lib/b.txt lib/c.txt lib/d.txt new.txt');
   });
 
-test("a copy that stopped because the guest's storage is full is taken back although it stays full, with the files they changed, small and large; while the browser has no room nothing is removed", async (t) => {
+test("a copy that stopped because the guest's storage is full is taken back although it stays full, with the files they changed, small and large; while the browser has no room nothing is removed and no empty file is left, and accepting waits for room on the linked computer", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
     now: Date.UTC(2030, 0, 1),
@@ -2229,13 +2229,21 @@ test("a copy that stopped because the guest's storage is full is taken back alth
     out.failed = copy('Anna', path).note;
     const fill = 'until [ -e ~/stop ]; do echo more >> ~/filled; sleep 0.02; done 2> /dev/null';
     const filling = kernel.run(['bash', '-c', fill], { user });
-    r.broken = (method, at) =>
-      method === 'writeFile' && at.startsWith(`/var/lib/slicc/agent/copies/${id}/`)
-        ? 'ENOSPC'
-        : undefined;
+    const store = `/var/lib/slicc/agent/copies/${id}`;
+    out.begun = 0;
+    r.broken = async (method, at) => {
+      if (method !== 'writeFile' || !at.startsWith(`${store}/`)) return undefined;
+      await as('root', `: > ${at}`);
+      out.begun += 1;
+      return 'ENOSPC';
+    };
     await port.takeBack(id);
     await until(() => /browser's own storage/.test(copy('Anna', path)?.note), 'the reason');
     out.there = await as('root', `cd /home/${user}/site; ls | wc -l; cat 100.txt 101.run`);
+    out.empty = await as(
+      'root',
+      `shopt -s globstar dotglob; for at in ${store}/**; do [ ! -f "$at" ] || echo "$at"; done`
+    );
     r.broken = undefined;
     new BroadcastChannel('slicc-test-clock').postMessage({ now: r.now + 600_000 });
     await until(() => copy('Anna', path)?.changes.length, 'what is kept');
@@ -2251,6 +2259,11 @@ test("a copy that stopped because the guest's storage is full is taken back alth
     const items = copy('Anna', path).changes.flatMap(({ path, handle }) =>
       handle ? [{ path, handle }] : []
     );
+    const small = items.filter((item) => item.path === '100.txt');
+    linked.full = true;
+    out.refused = await port.accept(id, small);
+    out.before = await as('cone', `cd ${path}; cat 100.txt; echo .slicc*`);
+    linked.full = false;
     out.done = await port.accept(id, items);
     out.owners = await as('cone', `cd ${path}; cat 100.txt; stat -c %s 102.txt`);
     await r.stop();
@@ -2259,6 +2272,8 @@ test("a copy that stopped because the guest's storage is full is taken back alth
   assert.match(seen.full, /quota/i);
   assert.match(seen.failed, /storage is full, so copying stopped/);
   assert.equal(seen.there, '100\nAnna\nx');
+  assert.ok(seen.begun > 0);
+  assert.equal(seen.empty, '');
   assert.deepEqual(seen.kept, [
     ['101.run', 'modified', null, false],
     ['100.txt', 'modified', null, true],
@@ -2267,6 +2282,15 @@ test("a copy that stopped because the guest's storage is full is taken back alth
   assert.equal(seen.look, 'Anna\n');
   assert.equal(seen.left, `site-${seen.id.slice(0, 8)}\nbig.bin`);
   assert.ok(seen.used >= 26_500_000 && seen.used < 26_501_000, String(seen.used));
+  assert.deepEqual(seen.refused, {
+    failed: [
+      {
+        path: '100.txt',
+        why: 'There is no room left on the computer this folder is on, so your file is as it was. Make room there, then try again.',
+      },
+    ],
+  });
+  assert.equal(seen.before, '100\n.slicc*');
   assert.deepEqual(seen.done, { failed: [] });
   assert.equal(seen.owners, 'Anna\n300000');
 });
