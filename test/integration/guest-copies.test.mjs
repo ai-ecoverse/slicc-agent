@@ -99,6 +99,8 @@ async function boot(
             const full = guests && method === 'writeFile' && r.full?.(...args);
             const wrong = op === 'fs' && r.broken?.(method, args[0]);
             const code = full ? 'EDQUOT' : wrong && (await wrong);
+            if (op === 'spawn') r.spawning?.(data);
+            if (op === 'kill') await r.kill?.(data.pid);
             if (code) near.postMessage({ id, error: code, code });
             else port.postMessage(data, transfersIn(data));
           });
@@ -139,6 +141,13 @@ async function boot(
         await r.local.close();
         await r.owner.release();
       };
+      r.unhandled = () =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data }) =>
+            resolve(data.filter((line) => line.startsWith('unhandled:')));
+          r.worker.postMessage({ logged: port2 }, [port2]);
+        });
       r.until = (check, what) => when([changed, every(100)], check, what);
       r.lock = async (locked) => {
         r.vault.welcome({ scrub: r.vault.pair, locked });
@@ -2269,4 +2278,51 @@ test("a copy that stopped because the guest's storage is full is taken back alth
   assert.ok(seen.used >= 26_500_000 && seen.used < 26_501_000, String(seen.used));
   assert.deepEqual(seen.done, { failed: [] });
   assert.equal(seen.owners, 'Anna\n300000');
+});
+
+test('a preview that the owner leaves stops its program, and nothing goes wrong when the program or the kernel ends at the same moment', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { owner: 'mkdir -p ~/site/.git ~/notes; echo a > ~/notes/a.txt' });
+  const seen = await staged(page, 'programs that end by themselves', async () => {
+    const { kernel, owner } = r;
+    const left = async (ends) => {
+      const device = await owner.connect();
+      const running = Promise.withResolvers();
+      const killed = Promise.withResolvers();
+      r.spawning = (data) => {
+        if (!JSON.stringify(data.argv).includes('git')) return;
+        r.spawning = undefined;
+        data.argv = ['sleep', '300'];
+        running.resolve();
+      };
+      r.kill = async (pid) => {
+        r.kill = undefined;
+        await ends(pid);
+        killed.resolve('stopped');
+      };
+      const preview = createAgentModel(device)
+        .guestFolders.preview('cone', '/home/cone/site')
+        .then(
+          () => 'shown',
+          () => 'left'
+        );
+      await running.promise;
+      await device.close();
+      return [await preview, await killed.promise];
+    };
+    const out = {
+      program: await left((pid) =>
+        kernel.run(['bash', '-c', `kill -9 -- ${pid}; while kill -0 -- ${pid}; do :; done`])
+      ),
+    };
+    out.next = (await r.port.preview('cone', '/home/cone/notes')).files;
+    out.kernel = await left(() => kernel.terminate());
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    out.unhandled = await r.unhandled();
+    return out;
+  });
+  assert.deepEqual(seen.program, ['left', 'stopped']);
+  assert.equal(seen.next, 1);
+  assert.deepEqual(seen.kernel, ['left', 'stopped']);
+  assert.deepEqual(seen.unhandled, []);
 });

@@ -1,4 +1,5 @@
 import type { KernelClient, KernelFs, KernelProcess, SpawnOptions } from '../kernel/client.ts';
+import { stopNow } from '../kernel/exec.ts';
 import { dirname } from '../kernel/paths.ts';
 import {
   CGI_DIR,
@@ -186,7 +187,7 @@ export class CgiRun {
 
   stop(why: string): void {
     this.why ??= why;
-    void this.process?.signal('SIGKILL');
+    if (this.process) stopNow(this.process);
   }
 
   fail(message: string): void {
@@ -349,7 +350,7 @@ export function cgiRunner(
     };
     const started = (process: KernelProcess) => {
       run.process = process;
-      if (run.why) void process.signal('SIGKILL');
+      if (run.why) stopNow(process);
       const cancel = later(limits.timeoutMs, () => run.stop('timeout'));
       process.exited
         .then(

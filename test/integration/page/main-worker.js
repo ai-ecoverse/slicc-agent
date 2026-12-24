@@ -47,6 +47,9 @@ for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
     original(...args);
   };
 }
+self.addEventListener('unhandledrejection', ({ reason }) =>
+  logged.push(`unhandled: ${shown(reason)}`)
+);
 const device = { mode: 'pending', issued: 0, polls: 0, revoked: new Set() };
 const ACCOUNT = 'acct-e2e-0001';
 const jwt = (claims, tail) => `e2e.${btoa(JSON.stringify(claims))}.${tail}`;

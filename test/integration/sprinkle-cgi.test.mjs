@@ -36,6 +36,11 @@ const SCRIPTS = {
   'cgi-bin/fail': ['#!/bin/sh', 'echo broken >&2', 'exit 3'].join('\n'),
   'cgi-bin/early': ['#!/bin/sh', "printf 'Status: 103 Early Hints\\n\\n'"].join('\n'),
   'cgi-bin/open': ['#!/bin/sh', 'echo planted'].join('\n'),
+  'cgi-bin/flood': [
+    '#!/bin/sh',
+    "printf 'Content-Type: text/plain\\n\\n'",
+    'head -c 5000000 /dev/zero; sleep 300',
+  ].join('\n'),
   'cgi-bin/slow': ['#!/bin/sh', 'sleep 2', 'echo slow'].join('\n'),
 };
 
@@ -54,9 +59,24 @@ const helpers = () => {
       });
     const answers = Array.from({ length: 4 }, () => 'answer=Noted.').join('&');
     window.owner = await startTracked({
-      worker: () => new Worker(`/dist-test/main-worker.js?${answers}`, { type: 'module' }),
+      worker: () => {
+        window.worker = new Worker(`/dist-test/main-worker.js?${answers}`, { type: 'module' });
+        return window.worker;
+      },
       kernel: {
-        connect: (options) => kernel.connect(options?.user ? { user: options.user } : undefined),
+        connect: async (options) => {
+          const port = await kernel.connect(options?.user ? { user: options.user } : undefined);
+          const { port1: near, port2: far } = new MessageChannel();
+          const moved = ({ port }) => (port instanceof MessagePort ? [port] : []);
+          near.addEventListener('message', async ({ data }) => {
+            if (data.op === 'kill') await window.killing?.(data.pid);
+            port.postMessage(data, moved(data));
+          });
+          port.addEventListener('message', ({ data }) => near.postMessage(data, moved(data)));
+          near.start();
+          port.start();
+          return far;
+        },
         users: kernel.users,
       },
     });
@@ -151,6 +171,24 @@ test('a sprinkle runs its own cgi-bin scripts as its owner: sh and jsh, CGI/1.1 
     const dots = await window.cgi({ path: '..%2Fnotes.shtml' });
     const hidden = await window.cgi({ path: '.list' });
     const missing = await window.cgi({ path: 'nothing' });
+    let stopped = 0;
+    window.killing = async (pid) => {
+      stopped += 1;
+      await window.sh(`kill -9 -- ${pid}; while kill -0 -- ${pid}; do :; done`);
+    };
+    const flood = await window.cgi({ path: 'flood' }).then(
+      ({ status }) => status,
+      (error) => error.message
+    );
+    const { port1, port2 } = new MessageChannel();
+    const logged = new Promise((resolve) => {
+      port1.onmessage = ({ data }) => resolve(data);
+    });
+    await when([every(50)], () => stopped === 1, 'the stop');
+    await window.cgi({ path: 'list' });
+    window.killing = undefined;
+    window.worker.postMessage({ logged: port2 }, [port2]);
+    const unhandled = (await logged).filter((line) => line.startsWith('unhandled:'));
     const crowd = await Promise.all(Array.from({ length: 8 }, () => window.cgi({ path: 'slow' })));
     const outsider = await window.sh(
       'agent send cone --lick=sprinkle --source notes "not from the sprinkle"',
@@ -173,6 +211,7 @@ test('a sprinkle runs its own cgi-bin scripts as its owner: sh and jsh, CGI/1.1 
       outsider: { status: outsider.status, stderr: outsider.stderr },
       licks: window.licks(),
       log: log.stdout,
+      flood: { status: flood, stopped, unhandled },
     };
   });
   assert.equal(seen.list.status, 200);
@@ -204,6 +243,7 @@ test('a sprinkle runs its own cgi-bin scripts as its owner: sh and jsh, CGI/1.1 
   assert.deepEqual(seen.head, { status: 200, notes: '2', body: '' });
   assert.equal(seen.open.status, 403);
   assert.match(seen.open.body, /cgi-bin\/open is refused: its group or others can write it/);
+  assert.deepEqual(seen.flood, { status: 200, stopped: 1, unhandled: [] });
   assert.deepEqual([seen.dots, seen.hidden, seen.missing], [404, 404, 404]);
   assert.deepEqual(seen.crowd, [200, 200, 200, 200, 503, 503, 503, 503]);
   assert.equal(seen.retry, '1');
