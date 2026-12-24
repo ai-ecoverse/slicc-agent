@@ -113,11 +113,28 @@ export async function finish(
   await started(to.client, ['rm', '-rf', '--', halfway], context);
 }
 
-export const isFull = (error: unknown): boolean => codeOf(error) === 'EDQUOT';
+type Then = { guest: string; browser: string };
+
+type Full = readonly [keyof Then, string];
+
+const FULL: Record<string, Full> = {
+  EDQUOT: ['guest', "This guest's storage"],
+  ENOSPC: ['browser', "This browser's own storage"],
+};
+
+const fullOf = (error: unknown) => FULL[String(codeOf(error))];
+
+export const isFull = (error: unknown): boolean => fullOf(error) !== undefined;
 
 const MB = 1024 * 1024;
 
-export function fullNote(left: readonly { size: number }[], what: string, then: string): string {
+export function fullNote(
+  error: unknown,
+  left: readonly { size: number }[],
+  what: string,
+  then: Then
+): string {
+  const [whose, storage] = fullOf(error) as Full;
   const missing = Math.max(1, Math.ceil(sizeOf(left) / MB)).toLocaleString('en-US');
-  return `This guest's storage is full, so ${what} stopped: ${missing} MB more are needed. ${then}`;
+  return `${storage} is full, so ${what} stopped: ${missing} MB more are needed. ${then[whose]}`;
 }

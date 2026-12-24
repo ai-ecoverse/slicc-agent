@@ -11,6 +11,7 @@ import { CLEAN_TAG } from '../kernel/sightings.ts';
 import {
   type Around,
   absent,
+  codeOf,
   landing,
   openToOthers,
   type Read,
@@ -37,6 +38,8 @@ const NAMED =
   'A folder has this name, a name there differs only in upper and lower case, or a link is on the way.';
 const NOT_FOLDER = 'There is a file with this name. Pick a folder.';
 const LOOSE = 'Others can change this folder or one above it. Pick another one.';
+const NO_ROOM =
+  'There is no room left on the computer this folder is on, so your file is as it was. Make room there, then try again.';
 const RIGHTS = "Its rights couldn't be set.";
 
 export type Target = {
@@ -188,7 +191,8 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
         await trust.writing(seen.to, bytes, CLEAN_TAG, write, true);
       } catch (error) {
         await fs.rm(made, { force: true }).catch(() => undefined);
-        throw error;
+        const there = to.source !== null && codeOf(error) === 'ENOSPC';
+        throw there ? new Refusal(NO_ROOM) : error;
       }
     },
   };

@@ -28,8 +28,10 @@ const RETRY_MS = 30_000;
 const MISSED = 500;
 
 const TURNED = `More than ${MISSED} files changed after the preview, so copying stopped.`;
-const FULL =
-  'Take back another copy of this guest, or take this one back and share a smaller folder.';
+const FULL = {
+  guest: 'Take back another copy of this guest, or take this one back and share a smaller folder.',
+  browser: 'Make room in it, then take this copy back and share the folder again.',
+};
 
 export interface CopyingOptions {
   owner: Pick<OwnerSide, 'picked'>;
@@ -154,7 +156,7 @@ export function copying(options: CopyingOptions) {
       });
     };
     await work().catch(async (error: unknown) => {
-      const why = isFull(error) ? fullNote(rest, 'copying', FULL) : undefined;
+      const why = isFull(error) ? fullNote(error, rest, 'copying', FULL) : undefined;
       if (why === undefined && !(error instanceof Relinked)) throw error;
       await started(to.client, ['rm', '-rf', '--', `${to.home}/${HALFWAY}`], context);
       await change(copy.id, (kept) => {

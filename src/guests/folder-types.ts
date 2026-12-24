@@ -157,9 +157,13 @@ export const UNREAD =
   "Some of this guest's files can't be read right now, so nothing was changed. SLICC tries again.";
 export const LOST = "SLICC can't read its list of this copy any more.";
 
+export const BROWSER_FULL =
+  "This browser's own storage is full, so that didn't work. Make room in it, then try again.";
+
 export const said = (error: unknown): string => {
   if (error instanceof Refusal) return error.message;
   const { code } = error as { code?: unknown };
+  if (code === 'ENOSPC') return BROWSER_FULL;
   return typeof code === 'string' ? `That didn't work (${code}).` : "That didn't work.";
 };
 

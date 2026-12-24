@@ -11,7 +11,10 @@ import type { SeatRecord } from './seats.ts';
 import { baseOf, HALFWAY, isFolder } from './spots.ts';
 import { updated } from './updating.ts';
 
-const FREE = 'Take back another copy of this guest, then update this one again.';
+const FREE = {
+  guest: 'Take back another copy of this guest, then update this one again.',
+  browser: 'Make room in it, then update this copy again.',
+};
 
 export interface RenewingOptions {
   accounts: Pick<GuestAccounts, 'inside' | 'rooted'>;
@@ -85,8 +88,8 @@ export function renewing({ accounts, plans, between, open, change, changed }: Re
         changed(id);
       };
       const using = { pair, open, save, progress };
-      const { plan, missed, left } = await updated(own, next, using, context);
-      const short = left.length ? { short: fullNote(left, 'updating', FREE) } : {};
+      const { plan, missed, left, full } = await updated(own, next, using, context);
+      const short = left.length ? { short: fullNote(full, left, 'updating', FREE) } : {};
       await write(id, plan, { late: missed, ...short }, context);
     };
     await update().catch(async (error: unknown) => {
