@@ -2,7 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import { type Bundle, run, type Shell } from './kernel.ts';
 import { COPIES } from './saved.ts';
-import { parentOf, rooted } from './script.ts';
+import { claim, parentOf, rooted } from './script.ts';
 
 export const MOUNTED = new Set(['fsa', 'hostfs']);
 const WITHOUT_FILES = new Set(['nomedium', 'pending', 'failed']);
@@ -65,10 +65,13 @@ export const waitedFor = (lock: string) => [
 
 const waited = (copy: Copy) => waitedFor(lockOf(copy));
 
-const claimed = 'echo $$ > "$lock"';
-
 const dropped = (copy: Copy) =>
   `rm -f -- ${quote(copy.ready)} && rm -rf -- ${quote(parentOf(copy.dir))}`;
+
+const AT_ONCE = 500;
+
+const FILL =
+  'fill() { local at half=$(($# / 2)); if cp -R -- "$@" "$base"/ 2>/dev/null || [ $# = 1 ]; then return; fi; for at in "${@/#/"$base/"}"; do if [ -d "$at" ] && [ ! -L "$at" ]; then chmod -Rf u+rwX -- "$at" || :; fi; done; rm -rf -- "${@/#/"$base/"}"; fill "${@:1:half}"; fill "${@:half+1}"; }';
 
 function fillScript(copy: From & Places): string {
   const [live, base, at] = [copy.live, copy.base, parentOf(copy.base)].map(quote);
@@ -77,7 +80,9 @@ function fillScript(copy: From & Places): string {
     'shopt -s globstar nullglob',
     'umask 077',
     `cd -- ${live}`,
-    `for path in *; do cp -R -- "$path" ${base}/ 2>/dev/null || :; done`,
+    `base=${base}`,
+    FILL,
+    `all=(*); for ((at = 0; at < \${#all[@]}; at += ${AT_ONCE})); do fill "\${all[@]:at:${AT_ONCE}}"; done`,
     `chmod -R u+rwX -- ${base}`,
     `for path in **/*; do [ -w "$path" ] || [ -L "$path" ] || chmod -f a-w -- ${base}/"$path" || :; done`,
     `cd -- ${base}`,
@@ -98,7 +103,7 @@ export function copyScript(bundle: Bundle, copy: From & Places): string {
     'shopt -s dotglob nullglob',
     ...waited(copy),
     `(umask 022 && mkdir -p -- ${quote(COPIES)})`,
-    claimed,
+    claim('"$lock"'),
     `[ "$(stat -c %G -- ${live})" != ${user} ] || chown -hR --from=:${user} -- ":$(id -gn -- ${quote(copy.owner)})" ${live}`,
     `rm -f -- ${quote(resultAt(copy))}`,
     dropped(copy),

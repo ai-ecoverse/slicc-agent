@@ -2,12 +2,12 @@ import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import type { Copy } from './copy.ts';
 import { run, type Shell } from './kernel.ts';
-import { byParent, COPIES } from './saved.ts';
-import { batched, COPY_SECONDS, packed, quoted, rooted } from './script.ts';
+import { byParent, COPIES, HIDDEN, RECORD } from './saved.ts';
+import { batched, COPY_SECONDS, claim, isWhole, packed, quoted, rooted, stored } from './script.ts';
 import { REMEMBERED_MS } from './trees.ts';
 
-export const HIDDEN = '.slicc-dream-in-progress-';
 export const PENDING = `${COPIES}/hidden`;
+export const PART = `${PENDING}/part-`;
 
 export type Place = Pick<Copy, 'live' | 'source' | 'owner'> & {
   name: string;
@@ -48,7 +48,7 @@ export async function asOwner(
   context: Context
 ): Promise<void> {
   const as = place.owner ? `sudo -u ${quote(place.owner)} -- ` : '';
-  const locked = `set -e; lock=${quote(place.lock)}; echo $$ > "$lock"; ${as}bash -c "$1" || exit`;
+  const locked = `set -e; lock=${quote(place.lock)}; ${claim('"$lock"')}; ${as}bash -c "$1" || exit`;
   for (const some of packed(lines, '\n')) {
     const script = `${inOwn(place)}\n${some}`;
     const done = await run(shell, ['bash', '-c', locked, 'bash', script], context, COPY_SECONDS);
@@ -66,8 +66,8 @@ export async function record(
   note = ':'
 ): Promise<void> {
   const lines = [state, place.owner ?? '', place.source, place.live, place.saved];
-  const at = quote(`${PENDING}/${place.name}`);
-  const script = `mkdir -p -- ${quote(PENDING)} && printf '%s\\n' ${quoted(lines).join(' ')} > ${at} && ${note}`;
+  const written = stored(`${PENDING}/${place.name}`, lines, `${PART}${place.name}`);
+  const script = ['set -e', `mkdir -p -- ${quote(PENDING)}`, ...written, note].join('\n');
   await rooted(shell, script, 'the hidden folder', context);
 }
 
@@ -142,7 +142,7 @@ export async function hiddenOf(
 ): Promise<{ name: string; settled: boolean }[]> {
   const script = [
     'shopt -s dotglob nullglob',
-    `for at in ${quote(PENDING)}/${quote(`${HIDDEN}${key}-`)}*; do mapfile -t of < "$at"; [ "\${of[4]}" != ${quote(saved)} ] || echo "\${of[0]} \${at##*/}"; done`,
+    `for at in ${quote(PENDING)}/${quote(`${HIDDEN}${key}-`)}*; do mapfile -d "" -t of < "$at"; ! ${isWhole(RECORD)} || [ "\${of[4]}" != ${quote(saved)} ] || echo "\${of[0]} \${at##*/}"; done`,
   ].join('\n');
   const { out } = await run(shell, script, context);
   return out

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, test } from 'node:test';
 import { launch, staged } from './chrome.mjs';
-import { folderSettings, keyOf } from './fixtures/dreams.mjs';
+import { folderSettings, keyOf, QUIET } from './fixtures/dreams.mjs';
 import { dreamOf, KB, opening } from './fixtures/write-back.mjs';
 
 const chrome = await launch();
@@ -53,27 +53,30 @@ const given = ({ dream = 'true', ...more }, at) => ({
 const sha = (text) => createHash('sha256').update(text).digest('hex');
 const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
-const stopped = ({ old, rest = {}, dreamt = {}, ...more }, at) => {
+const stopped = (
+  { old, rest = {}, dreamt = {}, state = 'undo', since = '$(date +%s)', ...more },
+  at
+) => {
   const source = more.host === false ? 'fsa:before' : 'device/kb';
   const key = keyOf(KB);
   const texts = [...Object.values(dreamt), ...Object.values(old)];
   const script = [
     'set -e',
     `cd /var/lib/slicc/agent/dreams 2>/dev/null || { mkdir -p /var/lib/slicc/agent/dreams && cd /var/lib/slicc/agent/dreams; }`,
-    'at=$(date +%s)',
+    `at=${since}`,
     `saved=$PWD/${key}-saved-$at name=.slicc-dream-in-progress-${key}-undo-$at`,
     'mkdir -p hidden "$saved/files"',
     ...Object.entries(old).map(
       ([path, text]) =>
         `mkdir -p "$(dirname "$saved/files/"${quoted(path)})" && printf %s ${quoted(text)} > "$saved/files/"${quoted(path)}`
     ),
-    `printf '%s\\n' ${texts.map(sha).join(' ')} > "$saved/made"`,
+    `printf '%s\\0' ${texts.map(sha).join(' ')} > "$saved/made"`,
     `: > "$saved/rest"`,
     ...Object.entries(rest).map(
       ([path, text]) => `printf '%s\\0' ${quoted(`${sha(text)} ./${path}`)} >> "$saved/rest"`
     ),
     `: > "$saved/list"; printf '%s\\n' ${KB} > "$saved/folder"; : > "$saved/complete"`,
-    `printf '%s\\n' undo cone ${source} ${KB} "$saved" > "hidden/$name"`,
+    `printf '%s\\0' ${state} cone ${source} ${KB} "$saved" end > "hidden/$name"`,
     `sudo -u cone -- mkdir ${KB}/"$name"`,
   ].join('\n');
   return { ...given(more, at), now: { ...rest, ...more.now }, stopped: script };
@@ -162,14 +165,17 @@ test('dreams: when SLICC stops while it puts old notes back, a folder a dream ha
   assert.deepEqual(seen, { 'a.md': 'a', 'Sub/Case.md': 'case', 'Sub/deep/Other.md': 'other' });
 });
 
-test("dreams: a note that got a removed one's name after the stop stays, the old one goes beside it under the next free name, and a note is put back also if no line of it is missing", async (t) => {
+test("dreams: a note that got a removed one's name or a line of its owner after the stop stays, the old one goes beside it under the next free name unless its whole text is still there, and a note is put back also if no line of it is missing", async (t) => {
   const page = await opened(t);
   const seen = await staged(
     page,
     'the note with a new name',
     async (given) => {
       await window.stopped(given);
-      await window.sh(`cd ${given.kb} && mv c.md a.md`, 'cone');
+      await window.sh(
+        `cd ${given.kb} && mv c.md a.md && printf '\\nmine' >> longer.md && printf '\\nmine' >> short.md`,
+        'cone'
+      );
       await window.owner.restart();
       const folder = await window.inOrder();
       const saved = await window.savedLine();
@@ -178,8 +184,19 @@ test("dreams: a note that got a removed one's name after the stop stays, the old
     },
     stopped(
       {
-        old: { 'a.md': 'a', 'd.md': 'same', 'twice.md': 'x\ny\nx' },
-        now: { 'a (before the dream).md': 'mine', 'twice.md': 'x\ny' },
+        old: {
+          'a.md': 'a',
+          'd.md': 'same',
+          'twice.md': 'x\ny\nx',
+          'short.md': 'x\ny\nx',
+          'longer.md': 'l',
+        },
+        now: {
+          'a (before the dream).md': 'mine',
+          'twice.md': 'x\ny',
+          'short.md': 'x\ny',
+          'longer.md': 'l',
+        },
         dreamt: { 'twice.md': 'x\ny' },
         rest: { 'c.md': 'c', 'twin.md': 'same' },
       },
@@ -193,8 +210,12 @@ test("dreams: a note that got a removed one's name after the stop stays, the old
     'd.md': 'same',
     'twin.md': 'same',
     'twice.md': 'x\ny\nx',
+    'short.md': 'x\ny\nmine',
+    'short (before the dream).md': 'x\ny\nx',
+    'longer.md': 'l\nmine',
   });
-  assert.match(seen.saved, /\tput back beside newer files: a \(before the dream 2\)\.md$/);
+  assert.match(seen.saved, /\tput back beside newer files: .*a \(before the dream 2\)\.md/);
+  assert.match(seen.saved, /\tput back beside newer files: .*short \(before the dream\)\.md/);
 });
 
 const OTHER = {
@@ -354,6 +375,168 @@ test("dreams: old notes a folder didn't take at one start are back after a later
   );
   assert.deepEqual(seen, { 'a.md': 'a', 'b.md': 'b' });
 });
+
+const SOON = `mkdir -p /etc/slicc/agent /mnt/kb && printf '%s' '${JSON.stringify({
+  ...QUIET,
+  dream: { idleMinutes: 0.03, memory: false, bundles: [] },
+})}' > /etc/slicc/agent/settings.json`;
+
+test("dreams: what a finished dream left in a folder that wasn't there at a start is removed when it is there and the cone has been quiet", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the leftovers',
+    async (given) => {
+      await window.stopped(given);
+      await window.kernel.umount('/mnt/kb');
+      await window.owner.restart();
+      await (await window.owner.connect()).prompt('Go on.');
+      await window.mountFolder(given);
+      const between = await window.sh(`ls -A ${given.kb}`);
+      await when(
+        [every(200)],
+        async () => !(await window.sh(`ls -A ${given.kb}`)).stdout.includes('.slicc'),
+        'the folder tidy'
+      );
+      const folder = await window.inFolder();
+      await window.owner.release();
+      return { between: between.stdout, folder };
+    },
+    {
+      ...stopped(
+        { state: 'settled', old: {}, now: { 'b.md': 'b' }, dreamt: { 'b.md': 'b' } },
+        'tidy'
+      ),
+      prepare: SOON,
+    }
+  );
+  assert.match(seen.between, /\.slicc-dream-in-progress-/);
+  assert.deepEqual(seen.folder, { 'b.md': 'b' });
+});
+
+const HOME = '/home/cone/kb';
+
+test('dreams: a record of old notes that was cut off lets no dream start there, is named, and keeps its saved folder however old that is, while dreams elsewhere run', async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the record that was cut off',
+    async (given) => {
+      await window.stopped(given);
+      await window.sh(
+        'at=$(echo /var/lib/slicc/agent/dreams/hidden/.slicc-*) && head -c 24 "$at" > /tmp/cut && cat /tmp/cut > "$at"'
+      );
+      await window.sh(`mkdir -p ${given.other} && echo x > ${given.other}/x.md`, 'cone');
+      await window.owner.restart();
+      await window.sh('memory dream', 'cone');
+      await window.ended();
+      const rows = (await window.dreams())
+        .split('\n')
+        .filter((line) => line.includes('\tcone\tkb '))
+        .map((line) => line.split('\t'));
+      const out = {
+        rows: Object.fromEntries(rows.map(([state, , kb, , note]) => [kb, [state, note]])),
+        saved: await window.savedLine(),
+        kept: await window.inSaved(),
+        folder: Object.keys(await window.inFolder()),
+      };
+      await window.owner.release();
+      return out;
+    },
+    {
+      ...stopped({ old: { 'a.md': 'a' }, rest: { 'b.md': 'b' }, since: '1700000000' }, 'cut'),
+      other: HOME,
+      prepare: `mkdir -p /etc/slicc/agent /mnt/kb && printf '%s' '${JSON.stringify({
+        ...QUIET,
+        dream: { idleMinutes: 0, memory: false, bundles: [KB, HOME] },
+      })}' > /etc/slicc/agent/settings.json`,
+    }
+  );
+  assert.deepEqual(seen.rows[`kb ${HOME}`], ['done', 'Filed.']);
+  const [state, note] = seen.rows[`kb ${KB}`];
+  assert.equal(state, 'failed');
+  assert.match(
+    note,
+    /\/dreams\/hidden\/\.slicc-dream-in-progress-\w+-undo-1700000000, which says where they go, can't be read; if none is missing, remove it\./
+  );
+  assert.match(seen.saved, /-saved-1700000000\tnot every old file is back/);
+  assert.deepEqual(seen.kept, { 'a.md': 'a' });
+  assert.ok(seen.folder.includes('b.md') && !seen.folder.includes('a.md'));
+});
+
+const disk = async (page) => {
+  const origin = await page.evaluate(() => location.origin);
+  await page.expose('askSpace', async ({ left }) => {
+    const usage = await page.evaluate(async () => (await navigator.storage.estimate()).usage);
+    const quotaSize = left === null ? undefined : usage + left;
+    await page.send('Storage.overrideQuotaForOrigin', {
+      origin,
+      ...(quotaSize ? { quotaSize } : {}),
+    });
+    await page.evaluate(() => {
+      window.spaceAsked = false;
+    });
+  });
+  await page.evaluate(() => {
+    window.space = async (left = null) => {
+      window.spaceAsked = true;
+      window.askSpace(JSON.stringify({ left }));
+      await when([every(20)], () => !window.spaceAsked, 'the disk');
+    };
+  });
+};
+
+for (const [what, at, note] of [
+  [
+    'before the first change',
+    '^mkdir wiki/\\.slicc-dream\\S*-undo-',
+    /^the dream's changes weren't written to \/mnt\/kb\/wiki: /,
+  ],
+  ['between two changes', 'new/b\\.md wiki/', /Not every old file was back in \/mnt\/kb\/wiki: /],
+])
+  test(`dreams: when SLICC's disk gets full ${what}, the dream fails and every note is as before once there is space again`, async (t) => {
+    const page = await opened(t);
+    await disk(page);
+    const seen = await staged(
+      page,
+      'the full disk',
+      async (given) => {
+        window.kb = given.kb;
+        await window.bootFolder(given);
+        await window.fill(given.files);
+        window.holding = { at: given.at, how: 'late' };
+        await window.sh('memory dream', 'cone');
+        await when([every(50)], () => window.heldAt(), 'the write-back');
+        await window.space(0);
+        window.letGo();
+        await when(
+          [every(200)],
+          async () =>
+            (await window.sh(`[ -e /var/lib/slicc/agent/dreams/${given.key} ]`)).status !== 0,
+          'the end of the write-back'
+        );
+        await window.space();
+        await window.ended();
+        const row = await window.row();
+        await window.owner.restart();
+        const folder = await window.inOrder();
+        await window.owner.release();
+        return { row, folder };
+      },
+      {
+        ...given({
+          dream: 'echo x > a.md; echo x > b.md; echo x > c.md',
+          files: { 'a.md': 'a', 'b.md': 'b', 'c.md': 'c' },
+        }),
+        extra: [],
+        at,
+        key: keyOf(KB),
+      }
+    );
+    assert.equal(seen.row[0], 'failed');
+    assert.match(seen.row[1], note);
+    assert.deepEqual(seen.folder, { 'a.md': 'a', 'b.md': 'b', 'c.md': 'c' });
+  });
 
 test('dreams: the command memory dreams prints gets a note back although its folder is gone, asks once, leaves the note alone when that is refused, and the cone can change it', async (t) => {
   const page = await opened(t);
