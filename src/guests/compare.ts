@@ -50,8 +50,10 @@ export const absent = <T>(error: unknown, instead: T): T => {
 
 const AWAY = new Set<unknown>(['ENOENT', 'ENOTDIR']);
 
+export const isGone = (error: unknown): boolean => AWAY.has(codeOf(error));
+
 export const awayAs = <T>(error: unknown, instead: T): T => {
-  if (AWAY.has(codeOf(error))) return instead;
+  if (isGone(error)) return instead;
   throw error;
 };
 

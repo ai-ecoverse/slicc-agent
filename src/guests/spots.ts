@@ -3,12 +3,12 @@ import type { Harness } from '@earendil-works/pi-durable';
 import { absent, MAX_FOUND, type Source } from './compare.ts';
 import { type CopyRecord, type GuestFolderRecord, LOST, Refusal } from './folder-types.ts';
 import type { OwnerSide, Target } from './into.ts';
-import { type Origin, originAt } from './links.ts';
+import { isLinkedOne, type Origin, originAt } from './links.ts';
 import { folded } from './names.ts';
 import type { Opening } from './opening.ts';
 import { type Plan, type Plans, storeOf } from './plans.ts';
 import { DAY_MS } from './policy.ts';
-import type { Recognise } from './recognising.ts';
+import type { Recogniser } from './recognising.ts';
 import { type Base, takenAs } from './rows.ts';
 import { GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
@@ -52,15 +52,16 @@ export function baseOf({ files, links, gone, beside = [] }: Plan, copy: CopyReco
 }
 
 export function originOf(
-  { source, stored, settled }: Pick<CopyRecord, 'source' | 'stored' | 'settled'>,
+  { path: into, source, stored, settled }: CopyRecord,
   files: Iterable<readonly [string, { gone?: true }]>
 ): Origin {
   const taken = new Set(settled);
+  const linked = isLinkedOne(into, source);
   return {
     source,
     then: stored ? ONLY_THERE : AGAIN,
-    files: [...files].flatMap(([path, { gone }]) => (gone ? [] : [path])),
-    gone: async (path) => taken.has(await takenAs(path, null)),
+    files: linked ? [...files].flatMap(([path, { gone }]) => (gone ? [] : [path])) : [],
+    gone: async (path) => taken.size > 0 && taken.has(await takenAs(path, null)),
   };
 }
 
@@ -123,7 +124,7 @@ export interface SpotsOptions {
     copies(context: Context): Promise<CopyRecord[]>;
   };
   plans: Pick<Plans, 'read'>;
-  recognise: Recognise;
+  recogniser: Recogniser;
   now(): number;
 }
 
@@ -133,7 +134,7 @@ export function spotsOf({
   owner,
   records,
   plans,
-  recognise,
+  recogniser,
   now,
 }: SpotsOptions) {
   const seatsNow = async (context: Context) =>
@@ -166,8 +167,10 @@ export function spotsOf({
     waiting: boolean
   ): Promise<Origin> => {
     if (!copy) return originAt((await records.of(seat.id, context)).source, PICK_AGAIN);
+    const { files } = (await known(copy)) as Base;
+    const { recognise, moved } = recogniser;
     const now = await recognise(copy, seat, waiting);
-    return originOf(now, ((await known(copy)) as Base).files);
+    return { ...originOf(now, files), moved: moved(now, files, waiting) };
   };
   const picked = async (spot: Spot, context: Context, waiting = false): Promise<Target | null> => {
     const into = await intoOf(spot, context);

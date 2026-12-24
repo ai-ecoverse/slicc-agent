@@ -101,7 +101,7 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     const found = await target(into, seat, around);
     if (found.into !== into)
       throw new Refusal(`This folder leads somewhere else now. ${origin.then}`);
-    const strange = await strangeIn(found.client.fs, into, origin);
+    const strange = await strangeIn(found, origin);
     if (strange) throw new Refusal(strange);
     return found;
   };

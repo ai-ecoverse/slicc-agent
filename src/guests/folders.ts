@@ -560,7 +560,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
   const plans = planStore(root);
   const seen = previews({ owner, around: accounts.around, floor, free });
 
-  const recognise = recognising({
+  const recogniser = recognising({
     owner,
     accounts,
     plans,
@@ -568,7 +568,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     checked: () => list.later(),
     now,
   });
-  const spots = spotsOf({ harness, accounts, owner, records, plans, recognise, now });
+  const spots = spotsOf({ harness, accounts, owner, records, plans, recogniser, now });
   const { seated, copies } = spots;
 
   const list = lister({
@@ -588,7 +588,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     floor,
     plans,
     copies,
-    recognise,
+    recogniser,
     change: records.changeCopy,
     drop: records.dropCopy,
     root,

@@ -1839,7 +1839,10 @@ test('another folder under the same name is not taken for the one a copy was mad
     out.after = await guests();
     await r.port.takeBack(id);
     await until(() => copy('Anna', path)?.state === 'kept' && copy('Anna', path).note, 'the end');
-    await until(() => copy('Anna', path).changes.length, 'what is kept');
+    await until(
+      () => copy('Anna', path).changes.length && /^Only/.test(copy('Anna', path).note),
+      'what is kept'
+    );
     out.kept = copy('Anna', path);
     out.look = await r.port.look(id, 'new.txt');
     await r.stop();
@@ -2058,6 +2061,68 @@ test('a small folder that was linked again is recognised only if more than half 
   assert.deepEqual(one, ['c.txt']);
   assert.match(most, /can't tell whether it's the same one\. Take the copy back, then share/);
 });
+
+for (const [where, path] of [
+  ['the home folder', '/home/cone/site'],
+  ['a linked folder', '/mnt/device/linked/site'],
+])
+  test(`when the owner moves most files of a folder in ${where} into another one inside it, updating and accepting go on, also after the copy was taken back`, async (t) => {
+    const page = await chrome.page(t);
+    await boot(page, {
+      guests: ['Anna'],
+      owner: `mkdir ${path}; cd ${path}; for f in a b c d e; do echo $f > $f.txt; done`,
+    });
+    const seen = await staged(
+      page,
+      'a folder in a new order',
+      async ({ path }) => {
+        const { port, as, give, ready, userOf, until, copy } = r;
+        const user = await userOf('Anna');
+        const out = {};
+        const taken = async (id) => {
+          await until(() => copy('Anna', path)?.changes[0]?.handle, 'the change');
+          const items = copy('Anna', path).changes.map(({ path, handle }) => ({ path, handle }));
+          const { note = null } = copy('Anna', path);
+          return [note, items.map(({ path }) => path), await port.accept(id, items)];
+        };
+        await give('Anna', path);
+        const { id } = await ready('Anna', path);
+        await as(user, 'echo Anna > ~/site/new.txt');
+        await as('cone', `cd ${path}; mkdir src; mv a.txt b.txt c.txt d.txt src/`);
+        await port.discard(id, []);
+        out.first = await taken(id);
+        let reads = 0;
+        r.broken = (method, at) => {
+          if (method === 'readFile' && at.startsWith(`${path}/src/`)) reads += 1;
+        };
+        for (let i = 0; i < 3; i++) await port.discard(id, []);
+        out.reads = reads;
+        const { handle, newer } = await port.preview('cone', path, id);
+        out.newer = newer.map(({ path, status }) => [path, status]);
+        await port.update(id, { preview: handle });
+        await ready('Anna', path);
+        out.guests = await as(user, 'cd ~/site; shopt -s globstar; echo **/*.txt');
+        await as(user, 'echo late > ~/site/late.txt');
+        await as('cone', `cd ${path}; mkdir lib; mv src/* lib/`);
+        await port.takeBack(id);
+        await until(() => copy('Anna', path)?.state === 'kept', 'the copy taken back');
+        out.kept = await taken(id);
+        out.owners = await as('cone', `cd ${path}; shopt -s globstar; echo **/*.txt`);
+        await r.stop();
+        return out;
+      },
+      { path }
+    );
+    assert.deepEqual(seen.first, [null, ['new.txt'], { failed: [] }]);
+    assert.equal(seen.reads, 0);
+    assert.deepEqual(seen.newer, [
+      ...['a.txt', 'b.txt', 'c.txt', 'd.txt'].map((name) => [name, 'deleted']),
+      ...['a.txt', 'b.txt', 'c.txt', 'd.txt'].map((name) => [`src/${name}`, 'added']),
+    ]);
+    assert.equal(seen.guests, 'e.txt new.txt src/a.txt src/b.txt src/c.txt src/d.txt');
+    assert.deepEqual(seen.kept, [null, ['late.txt'], { failed: [] }]);
+    assert.equal(seen.owners, 'e.txt late.txt lib/a.txt lib/b.txt lib/c.txt lib/d.txt new.txt');
+  });
 
 test("a copy that stopped because the guest's storage is full is taken back although it stays full, with the files they changed, small and large; while the browser has no room nothing is removed", async (t) => {
   const page = await chrome.page(t);

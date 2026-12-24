@@ -16,8 +16,9 @@ import { folded } from './names.ts';
 import type { Opened } from './opening.ts';
 import { type Approved, nextOf, type Plan, type Plans } from './plans.ts';
 import { freeSpace, unlocked } from './previews.ts';
-import type { Recognise } from './recognising.ts';
+import type { Recogniser } from './recognising.ts';
 import { renewing } from './renewing.ts';
+import type { Base } from './rows.ts';
 import type { SeatRecord } from './seats.ts';
 import { HALFWAY, originOf } from './spots.ts';
 
@@ -41,7 +42,7 @@ export interface CopyingOptions {
   floor?: State<VaultState> | undefined;
   plans: Pick<Plans, 'read' | 'write' | 'forget'>;
   copies(): Promise<CopyRecord[]>;
-  recognise: Recognise;
+  recogniser: Recogniser;
   change(id: string, change: (copy: CopyRecord) => void): Promise<void>;
   drop(id: string): Promise<void>;
   free?: KeepingOptions['free'];
@@ -118,11 +119,13 @@ export function copying(options: CopyingOptions) {
     copy: CopyRecord,
     seat: SeatRecord,
     to: Opened,
-    files: Parameters<typeof originOf>[1],
+    files: Base['files'],
     context: Context
   ): Promise<Pair> => {
     const { path, name } = copy;
-    const origin = originOf(await options.recognise(copy, seat, true), files);
+    const { recognise, moved } = options.recogniser;
+    const now = await recognise(copy, seat, true);
+    const origin = { ...originOf(now, files), moved: moved(now, files, true) };
     const linked = async (known: Origin) =>
       owner.picked(path, seat, await accounts.around(context), known);
     const from = await linked({ ...origin, files: [] });
@@ -135,7 +138,7 @@ export function copying(options: CopyingOptions) {
     open();
     const to = await accounts.files(seat, context, true);
     if (!to || 'why' in to || to.kept) throw new Refusal(to && 'why' in to ? to.why : GONE);
-    const all = plan.files.map((file) => [file.path, file] as const);
+    const all = new Map(plan.files.map((file) => [file.path, file]));
     const rest = plan.files.slice(copy.done);
     const [files = []] = chunked(rest);
     const work = async () => {
