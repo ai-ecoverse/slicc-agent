@@ -36,7 +36,7 @@ export type Before = {
   copy: string;
   base: Base;
   taken: ReadonlySet<string>;
-  origin: Origin;
+  origin(): Promise<Origin>;
 };
 
 const KEPT = 100;
@@ -177,10 +177,11 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
     context: Context
   ): Promise<FolderPreview> => {
     open();
-    const to = await placed(agentId, path, await around(context), before?.origin);
+    const known = await before?.origin();
+    const to = await placed(agentId, path, await around(context), known);
     const { client, into, home, source } = to;
     const still = async () => {
-      const origin = before?.origin ?? originAt(source, LOOK_AGAIN);
+      const origin = known ?? originAt(source, LOOK_AGAIN);
       await owner.picked(into, { agentId }, await around(context), origin);
     };
     const scan = async () => {

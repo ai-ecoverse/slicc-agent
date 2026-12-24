@@ -10,7 +10,7 @@ import {
   surely,
 } from './carrying.ts';
 import { chunked } from './checking.ts';
-import { each, landing, type Read, readGuests } from './compare.ts';
+import { each, isAway, landing, type Read, readGuests } from './compare.ts';
 import { equal, Refusal, UNREAD } from './folder-types.ts';
 import type { Approved, Plan } from './plans.ts';
 
@@ -156,14 +156,20 @@ export async function updated(
   };
 
   const removeAll = async (paths: readonly string[]) => {
-    const spot = landing(pair.from.client.fs, pair.from.into);
-    const away: string[] = [];
+    const { client, into } = pair.from;
+    const spot = landing(client.fs, into);
+    const away: { path: string; free: boolean }[] = [];
     const looking = each(paths, async (path) => {
-      if ((await spot(path)) !== 'file') away.push(path);
+      const at = await spot(path);
+      if (at !== 'file') away.push({ path, free: at === 'free' });
     });
     await surely(looking, pair.sure);
     if (away.length) await pair.sure();
-    for (const path of away) await remove(path);
+    for (const { path, free } of away) {
+      if (free && !(await surely(isAway(client.fs, `${into}/${path}`), pair.sure))) continue;
+      await pair.still();
+      await remove(path);
+    }
   };
 
   const { gone = [] } = next;

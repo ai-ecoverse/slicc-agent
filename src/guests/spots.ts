@@ -8,6 +8,7 @@ import { folded } from './names.ts';
 import type { Opening } from './opening.ts';
 import { type Plan, type Plans, storeOf } from './plans.ts';
 import { DAY_MS } from './policy.ts';
+import type { Recognise } from './recognising.ts';
 import { type Base, takenAs } from './rows.ts';
 import { GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
@@ -122,10 +123,19 @@ export interface SpotsOptions {
     copies(context: Context): Promise<CopyRecord[]>;
   };
   plans: Pick<Plans, 'read'>;
+  recognise: Recognise;
   now(): number;
 }
 
-export function spotsOf({ harness, accounts, owner, records, plans, now }: SpotsOptions) {
+export function spotsOf({
+  harness,
+  accounts,
+  owner,
+  records,
+  plans,
+  recognise,
+  now,
+}: SpotsOptions) {
   const seatsNow = async (context: Context) =>
     (await harness.snapshot(GuestsDoc, context))?.seats ?? {};
   const seated = async (id: string) => {
@@ -150,14 +160,19 @@ export function spotsOf({ harness, accounts, owner, records, plans, now }: Spots
     if (!plan) throw new Refusal(LOST);
     return baseOf(plan, copy);
   };
-  const originFor = async ({ seat, copy }: Spot, context: Context): Promise<Origin> => {
-    if (copy) return originOf(copy, ((await known(copy)) as Base).files);
-    return originAt((await records.of(seat.id, context)).source, PICK_AGAIN);
+  const originFor = async (
+    { seat, copy }: Spot,
+    context: Context,
+    waiting: boolean
+  ): Promise<Origin> => {
+    if (!copy) return originAt((await records.of(seat.id, context)).source, PICK_AGAIN);
+    const now = await recognise(copy, seat, waiting);
+    return originOf(now, ((await known(copy)) as Base).files);
   };
-  const picked = async (spot: Spot, context: Context): Promise<Target | null> => {
+  const picked = async (spot: Spot, context: Context, waiting = false): Promise<Target | null> => {
     const into = await intoOf(spot, context);
     if (!into) return null;
-    const origin = await originFor(spot, context);
+    const origin = await originFor(spot, context, waiting);
     return owner.picked(into, spot.seat, await accounts.around(context), origin);
   };
   return { seatsNow, seated, copies, intoOf, originFor, picked, sourceOf, known };

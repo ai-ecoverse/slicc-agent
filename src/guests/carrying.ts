@@ -22,6 +22,7 @@ export type Pair = {
   root: string;
   halfway: string;
   sure(): Promise<void>;
+  still(): Promise<void>;
 };
 
 export type Carried = Approved & { made: string };

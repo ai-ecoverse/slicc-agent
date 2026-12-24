@@ -1,15 +1,13 @@
 import { MOUNTED, mountOf, mountsIn } from '../dreams/copy.ts';
 import { within } from '../dreams/paths.ts';
 import type { KernelFs } from '../kernel/client.ts';
-import { codeOf, each } from './compare.ts';
+import { awayAs, each } from './compare.ts';
 import { Refusal } from './folder-types.ts';
 import { folded } from './names.ts';
 
 export const NOT_LINKED = "This folder isn't linked right now. Link it again to go on.";
 export const INSIDE =
   'Another folder is linked inside this one. Pick that one, or a folder without a linked one in it.';
-
-const AWAY = new Set<unknown>(['ENOENT', 'ENOTDIR']);
 
 export class Relinked extends Refusal {}
 
@@ -64,10 +62,7 @@ export async function strangeIn(
   { files, gone, then }: Pick<Origin, 'files' | 'gone' | 'then'>
 ): Promise<string | null> {
   const namesIn = (dir: string): Promise<string[] | null> =>
-    fs.readdir(dir ? `${root}/${dir}` : root).catch((error: unknown) => {
-      if (AWAY.has(codeOf(error))) return null;
-      throw error;
-    });
+    fs.readdir(dir ? `${root}/${dir}` : root).catch((error: unknown) => awayAs(error, null));
   if (!files.length) return null;
   if (!(await namesIn(''))) return `This folder isn't there any more. ${then}`;
   const dirs = [...Map.groupBy(files, folderOf)].sort(([, a], [, b]) => b.length - a.length);

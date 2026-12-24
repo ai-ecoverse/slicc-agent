@@ -11,11 +11,12 @@ import { each, landing } from './compare.ts';
 import { type CopyRecord, GONE, LOST, Refusal, said } from './folder-types.ts';
 import type { OwnerSide } from './into.ts';
 import { type KeepingOptions, keep } from './keeping.ts';
-import { type Origin, Relinked } from './links.ts';
+import { type Origin, Relinked, stillLinked } from './links.ts';
 import { folded } from './names.ts';
 import type { Opened } from './opening.ts';
 import { type Approved, nextOf, type Plan, type Plans } from './plans.ts';
 import { freeSpace, unlocked } from './previews.ts';
+import type { Recognise } from './recognising.ts';
 import { renewing } from './renewing.ts';
 import type { SeatRecord } from './seats.ts';
 import { HALFWAY, originOf } from './spots.ts';
@@ -40,6 +41,7 @@ export interface CopyingOptions {
   floor?: State<VaultState> | undefined;
   plans: Pick<Plans, 'read' | 'write' | 'forget'>;
   copies(): Promise<CopyRecord[]>;
+  recognise: Recognise;
   change(id: string, change: (copy: CopyRecord) => void): Promise<void>;
   drop(id: string): Promise<void>;
   free?: KeepingOptions['free'];
@@ -120,13 +122,14 @@ export function copying(options: CopyingOptions) {
     context: Context
   ): Promise<Pair> => {
     const { path, name } = copy;
-    const origin = originOf(copy, files);
+    const origin = originOf(await options.recognise(copy, seat, true), files);
     const linked = async (known: Origin) =>
       owner.picked(path, seat, await accounts.around(context), known);
     const from = await linked({ ...origin, files: [] });
     await from.client.fs.readdir(from.into);
     const sure = async () => void (await linked(origin));
-    return { from, to, root: `${to.home}/${name}`, halfway: `${to.home}/${HALFWAY}`, sure };
+    const still = async () => stillLinked(path, origin, (await accounts.around(context)).mounts);
+    return { from, to, root: `${to.home}/${name}`, halfway: `${to.home}/${HALFWAY}`, sure, still };
   };
   const step = async (copy: CopyRecord, seat: SeatRecord, plan: Plan, context: Context) => {
     open();

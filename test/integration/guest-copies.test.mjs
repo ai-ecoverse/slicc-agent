@@ -1658,7 +1658,7 @@ test("a folder that isn't linked right now is never taken for an empty one: the 
     out.preview = await port.preview('cone', path, id);
     out.accepted = await port.accept(id, items);
     out.own = [await port.accept(own().id, ownItems), own().note];
-    out.looked = await told(port.look(id, 'b.txt'));
+    out.looked = await port.look(id, 'b.txt');
     out.listed = copy('Anna', path);
     out.under = await under();
     out.first = await guests();
@@ -1712,7 +1712,8 @@ test("a folder that isn't linked right now is never taken for an empty one: the 
   const [{ failed }, note] = seen.own;
   assert.deepEqual(failed, [{ path: 'own.txt', why: note }]);
   assert.match(note, why);
-  assert.match(seen.looked, why);
+  const { before, after, handle } = seen.looked;
+  assert.deepEqual([before, after, handle], [null, 'b\nAnna\n', undefined]);
   assert.match(seen.listed.note, why);
   assert.deepEqual(
     seen.listed.changes.map(({ path, handle }) => [path, handle]),
@@ -1739,6 +1740,49 @@ test("a folder that isn't linked right now is never taken for an empty one: the 
   assert.equal(seen.last, 'a\nb\nAnna\nc\nmore\ne');
   assert.deepEqual(seen.done, { failed: [] });
   assert.equal(seen.owners, 'back\nb\nAnna\nc\nmore\ne\nAnna');
+});
+
+test("a file that is back in the owner's linked folder a moment before it would be deleted from the copy or written over stays, although the folder's listing doesn't show it yet", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for f in a b c; do echo $f > $f.txt; done',
+  });
+  const seen = await staged(page, 'files that come back', async () => {
+    const { port, as, give, ready, userOf, copy, link } = r;
+    const [path, other] = ['/mnt/device/linked/site', '/mnt/device/other/site'];
+    const user = await userOf('Anna');
+    await as('root', 'mkdir /mnt/device/other');
+    await link({ target: '/mnt/device/other', source: 'device/other' });
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as(user, 'echo Anna > ~/site/new.txt');
+    await as('cone', `rm ${path}/a.txt`);
+    await port.discard(id, []);
+    const [{ handle }] = copy('Anna', path).changes;
+    const preview = await port.preview('cone', path, id);
+    await as('cone', `echo a > ${other}/a.txt; echo mine > ${other}/new.txt`);
+    const out = { newer: preview.newer };
+    out.accepted = await port.accept(id, [{ path: 'new.txt', handle }]);
+    await as('cone', `rm ${path}/a.txt`);
+    const next = await port.preview('cone', path, id);
+    await as('cone', `echo a > ${other}/a.txt`);
+    await port.update(id, { preview: next.handle });
+    await ready('Anna', path);
+    out.guests = await as(user, 'cd ~/site; ls; cat a.txt');
+    out.owners = await as('cone', `cat ${other}/a.txt ${other}/new.txt`);
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.newer, [{ path: 'a.txt', status: 'deleted' }]);
+  assert.deepEqual(
+    seen.accepted.failed.map(({ path }) => path),
+    ['new.txt']
+  );
+  assert.match(seen.accepted.failed[0].why, /Your file there has changed/);
+  assert.equal(seen.owners, 'a\nmine');
+  assert.equal(seen.guests.split('\n').at(-1), 'a');
 });
 
 test('another folder under the same name is not taken for the one a copy was made from: nothing is updated, deleted or accepted, and the owner reads why and what to do', async (t) => {
@@ -1797,6 +1841,7 @@ test('another folder under the same name is not taken for the one a copy was mad
     await until(() => copy('Anna', path)?.state === 'kept' && copy('Anna', path).note, 'the end');
     await until(() => copy('Anna', path).changes.length, 'what is kept');
     out.kept = copy('Anna', path);
+    out.look = await r.port.look(id, 'new.txt');
     await r.stop();
     return { ...out, items };
   });
@@ -1815,6 +1860,7 @@ test('another folder under the same name is not taken for the one a copy was mad
   assert.equal(seen.other, 'c.txt\nown.txt\nother\nother');
   assert.equal(seen.waiting, 'updating');
   assert.equal(seen.after, 'b\nc\nd\ne');
+  assert.deepEqual([seen.look.after, seen.look.handle], ['Anna\n', undefined]);
   assert.match(
     seen.kept.note,
     /^Only 1 of 4 files .* Changes can only go into the folder this copy was made from\.$/
@@ -1825,7 +1871,7 @@ test('another folder under the same name is not taken for the one a copy was mad
   );
 });
 
-test("when a folder was linked again, SLICC can't tell whether it is the same one: a copy or an update that wasn't done ends with that reason, what is there stays usable, and nothing goes into the folder", async (t) => {
+test("when a folder with the same file names but other content is linked in the place of the owner's, a copy or an update that wasn't done ends with that reason, what is there stays usable, and nothing goes into the folder", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
     source: 'fsa:first',
@@ -1845,9 +1891,14 @@ test("when a folder was linked again, SLICC can't tell whether it is the same on
       await stop();
       held.go();
       await eject();
-      await link({ source });
+      await link({ source, folder: other });
+      await as(
+        'cone',
+        `mkdir -p ${path}; cd ${path}; for i in {100..349}; do echo other $i > $i.txt; done`
+      );
       await start();
     };
+    const other = r.another();
     await give('Anna', path);
     const { id } = await ready('Anna', path);
     await as(anna, 'cd ~/site; echo Anna > 101.txt; echo Anna > 300.txt');
@@ -1860,10 +1911,17 @@ test("when a folder was linked again, SLICC can't tell whether it is the same on
     );
     out.updated = copy('Anna', path);
     out.preview = (await r.port.preview('cone', path, id)).refused;
+    out.look = await r.port.look(id, '101.txt');
     out.anna = await as(
       anna,
       'cd ~/site; ls | wc -l; cat 101.txt 101.txt.owner 102.txt 300.txt 349.txt; ls -d ~/.slicc* 100.txt'
     );
+    await eject();
+    await link({ source: 'fsa:empty', folder: r.another() });
+    await as('cone', `mkdir ${path}`);
+    out.empty = (await r.port.preview('cone', path, id)).refused;
+    await eject();
+    await link({ source: 'fsa:first' });
     const seen = await r.port.preview('cone', path);
     await again(() => r.port.add('seat-Ben', { preview: seen.handle }), 'fsa:third');
     await until(() => copy('Ben', path)?.state === 'failed', 'the end of copying');
@@ -1875,6 +1933,8 @@ test("when a folder was linked again, SLICC can't tell whether it is the same on
   const why =
     "A folder was linked here since, and SLICC can't tell whether it's the same one. Take the copy back, then share the folder again.";
   assert.deepEqual([seen.updated.note, seen.preview, seen.copied.note], [why, why, why]);
+  assert.equal(seen.empty, why);
+  assert.deepEqual([seen.look.after, seen.look.handle], ['Anna\n', undefined]);
   assert.deepEqual(
     seen.updated.changes.map(({ path, status, handle }) => [path, status, handle]),
     [
@@ -1887,6 +1947,116 @@ test("when a folder was linked again, SLICC can't tell whether it is the same on
   assert.deepEqual(lines.slice(0, 7), ['Anna', '101', 'new', '102', 'new', 'Anna', '349']);
   assert.equal(lines.slice(7).filter((line) => line.includes('No such file')).length, 2);
   assert.match(seen.ben, /^100\n101\nnew\n.*No such file/);
+});
+
+test("a folder that was ejected and picked again is recognised by its files, once: the update and the copy that weren't done go on, and the owner takes the guest's changes over", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    source: 'fsa:first',
+    guests: ['Anna', 'Ben'],
+    owner:
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for i in {100..349}; do echo $i > $i.txt; done',
+  });
+  const seen = await staged(page, 'a folder picked again', async () => {
+    const { as, give, ready, userOf, until, linked, link, eject, stop, start } = r;
+    const path = '/mnt/device/linked/site';
+    const [anna, ben] = [await userOf('Anna'), await userOf('Ben')];
+    const out = {};
+    const again = async (work, source) => {
+      const held = linked.hold('250.txt');
+      await work();
+      await held.reached;
+      await stop();
+      held.go();
+      await eject();
+      await link({ source });
+      await start();
+    };
+    const items = (id) =>
+      (r.port.list().find((one) => one.id === id)?.changes ?? []).flatMap(({ path, handle }) =>
+        handle ? [{ path, handle }] : []
+      );
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as('cone', `cd ${path}; rm 100.txt; for i in {101..349}; do echo new >> $i.txt; done`);
+    const { handle } = await r.port.preview('cone', path, id);
+    await again(() => r.port.update(id, { preview: handle }), 'fsa:second');
+    out.updated = (await ready('Anna', path)).note;
+    out.anna = await as(anna, 'cd ~/site; ls | wc -l; cat 101.txt 349.txt');
+
+    const preview = await r.port.preview('cone', path);
+    await again(() => r.port.add('seat-Ben', { preview: preview.handle }), 'fsa:third');
+    out.copied = (await ready('Ben', path)).note;
+    out.ben = await as(ben, 'ls ~/site | wc -l');
+
+    await as(anna, 'cd ~/site; for i in {101..240}; do echo Anna > $i.txt; done; rm 349.txt');
+    await r.port.discard(id, []);
+    await until(() => items(id).length === 141, 'the changes');
+    const [last, ...first] = items(id).reverse();
+    out.accepted = [await r.port.accept(id, first), last.path, await r.port.accept(id, [last])];
+    await eject();
+    await link({ source: 'fsa:fourth' });
+    await as(anna, 'echo later > ~/site/300.txt');
+    let reads = 0;
+    r.broken = (method, at) => {
+      if (method === 'readFile' && at.startsWith(path)) reads += 1;
+    };
+    await r.port.discard(id, []);
+    await until(() => items(id).length === 1, 'the folder known again');
+    out.reads = reads;
+    for (let i = 0; i < 3; i++) await r.port.discard(id, []);
+    out.more = reads - out.reads;
+    out.last = await r.port.accept(id, items(id));
+    out.owners = await as('cone', `cd ${path}; ls | wc -l; cat 101.txt 300.txt`);
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual([seen.updated, seen.copied], [undefined, undefined]);
+  assert.equal(seen.anna, '249\n101\nnew\n349\nnew');
+  assert.equal(seen.ben, '249');
+  assert.deepEqual(seen.accepted, [{ failed: [] }, '349.txt', { failed: [] }]);
+  assert.ok(seen.reads >= 124, String(seen.reads));
+  assert.ok(seen.more < 10, String(seen.more));
+  assert.deepEqual(seen.last, { failed: [] });
+  assert.equal(seen.owners, '248\nAnna\nlater');
+});
+
+test('a small folder that was linked again is recognised only if more than half of its files have the same content, and empty ones do not count', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    source: 'fsa:first',
+    guests: ['Anna'],
+    owner:
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for f in a b c; do echo $f > $f.txt; done; for i in 1 2 3 4; do : > empty$i; done',
+  });
+  const seen = await staged(page, 'small folders', async () => {
+    const { port, as, give, ready, link, eject } = r;
+    const path = '/mnt/device/linked/site';
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    const told = async (more, change) => {
+      await eject();
+      await link(more);
+      await as('cone', `mkdir -p ${path}; cd ${path}; ${change}`);
+      const { refused, newer } = await port.preview('cone', path, id);
+      return refused ?? newer.map(({ path }) => path);
+    };
+    const files = (texts) => `for i in 1 2 3 4; do : > empty$i; done; ${texts}`;
+    const out = [
+      await told(
+        { source: 'fsa:other', folder: r.another() },
+        files('echo a > a.txt; echo x > b.txt; echo x > c.txt')
+      ),
+      await told({ source: 'fsa:second' }, 'echo new > c.txt'),
+      await told({ source: 'fsa:third' }, 'echo new > b.txt'),
+    ];
+    await r.stop();
+    return out;
+  });
+  const [other, one, most] = seen;
+  assert.match(other, /can't tell whether it's the same one\. Take the copy back, then share/);
+  assert.deepEqual(one, ['c.txt']);
+  assert.match(most, /can't tell whether it's the same one\. Take the copy back, then share/);
 });
 
 test("a copy that stopped because the guest's storage is full is taken back although it stays full, with the files they changed, small and large; while the browser has no room nothing is removed", async (t) => {

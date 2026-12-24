@@ -81,15 +81,27 @@ export function looking({ spots, owner, locked, busy, issue }: LookingOptions) {
     }).catch(() => null);
   };
 
-  const look = async (spot: Spot, id: string, row: Row, context: Context): Promise<Looked> => {
+  const reached = (spot: Spot, context: Context): Promise<Target | null> =>
+    picked(spot, context).catch((error: unknown) => {
+      if (spot.copy && error instanceof Refusal) return null;
+      throw error;
+    });
+
+  const look = async (
+    spot: Spot,
+    id: string,
+    row: Row,
+    context: Context,
+    without = false
+  ): Promise<Looked> => {
     const path = row.raw;
     const file = await reading(spot, path, context);
     if ((row.status === 'deleted') !== (file === null)) throw new Refusal(CHANGED);
-    const to = await picked(spot, context);
+    const to = without ? null : await reached(spot, context);
     const end = to && `${to.into}/${path}`;
     const at = to && (await landing(to.client.fs, to.into)(path));
     const theirs = to && end && at === 'file' ? await readOwners(to.client.fs, end) : null;
-    if (to?.source) await picked(spot, context);
+    if (to?.source && !(await reached(spot, context))) return look(spot, id, row, context, true);
     const settled = new Set(spot.copy?.settled);
     const base = await known(spot.copy);
     const conflict = await conflictOf(path, { theirs, guests: file }, { base, settled });

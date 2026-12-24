@@ -36,6 +36,7 @@ import { type OwnerSideOptions, ownerSide } from './into.ts';
 import { looking } from './looking.ts';
 import { planStore, type Rooted } from './plans.ts';
 import { type PreviewsOptions, previews } from './previews.ts';
+import { recognising } from './recognising.ts';
 import { type Base, type Row, rowsOf } from './rows.ts';
 import { GuestsDoc, liveSeat, seatIn } from './seats.ts';
 import {
@@ -44,7 +45,6 @@ import {
   endedAt,
   isFolder,
   noteOf,
-  originOf,
   type Spot,
   type Spots,
   spotsOf,
@@ -387,6 +387,7 @@ function lister({ options, show, serial, ...parts }: Listing) {
   };
   return {
     rescan,
+    later,
     compared,
     leaving: () => void open().then(later, () => undefined),
     changed: (id: string) => void serial(() => progress(id)).catch(() => undefined),
@@ -435,7 +436,7 @@ type OfCopies = Pick<PreviewsOptions, 'floor' | 'free'> & {
   located(id: string, context: Context): Promise<Spot>;
   find: ReturnType<typeof previews>['find'];
   seen: Pick<ReturnType<typeof previews>, 'offered' | 'preview'>;
-  spots: Pick<Spots, 'known' | 'picked'>;
+  spots: Pick<Spots, 'known' | 'picked' | 'originFor'>;
   plans: ReturnType<typeof planStore>;
   records: Pick<ReturnType<typeof recordsOf>, 'changeCopy'>;
   serial: ReturnType<typeof queue>;
@@ -487,12 +488,9 @@ function ofCopies({
       const { seat, copy } = await located(id, context).catch(plainly);
       const base = copy && (await spots.known(copy).catch(plainly));
       if (!copy || !base) throw new Refusal(GONE);
-      return seen.preview(seat.agentId, copy.path, context, {
-        copy: id,
-        base,
-        taken: new Set(copy.settled),
-        origin: originOf(copy, base.files),
-      });
+      const origin = () => spots.originFor({ seat, copy }, context, true);
+      const taken = new Set(copy.settled);
+      return seen.preview(seat.agentId, copy.path, context, { copy: id, base, taken, origin });
     },
     update: (id, folder, context) =>
       serial(async () => {
@@ -502,7 +500,7 @@ function ofCopies({
           throw new Refusal(NOT_NOW);
         if (!liveSeat(seat, now())) throw new Refusal(BACK);
         const base = (await spots.known(copy)) as Base;
-        await spots.picked({ seat, copy }, context);
+        await spots.picked({ seat, copy }, context, true);
         const using = { find, accounts, plans, floor, free };
         const files = await planUpdate({ seat, copy, base }, folder, using, context);
         await records.changeCopy(id, (kept) => {
@@ -562,7 +560,15 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
   const plans = planStore(root);
   const seen = previews({ owner, around: accounts.around, floor, free });
 
-  const spots = spotsOf({ harness, accounts, owner, records, plans, now });
+  const recognise = recognising({
+    owner,
+    accounts,
+    plans,
+    change: records.changeCopy,
+    checked: () => list.later(),
+    now,
+  });
+  const spots = spotsOf({ harness, accounts, owner, records, plans, recognise, now });
   const { seated, copies } = spots;
 
   const list = lister({
@@ -582,6 +588,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     floor,
     plans,
     copies,
+    recognise,
     change: records.changeCopy,
     drop: records.dropCopy,
     root,
@@ -650,7 +657,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
         const wanted = items.map(({ path, handle }) => ({ path, seen: find(handle) }));
         together(wanted.flatMap(({ seen }) => seen ?? []));
         const into = await spots.intoOf(spot, context);
-        const origin = await spots.originFor(spot, context);
+        const origin = await spots.originFor(spot, context, true);
         const around = await accounts.around(context);
         const take = async (seen: Seen | undefined, using: Context) => {
           if (seen?.folder !== id) throw new Refusal(GONE);

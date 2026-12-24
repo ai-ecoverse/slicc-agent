@@ -48,6 +48,19 @@ export const absent = <T>(error: unknown, instead: T): T => {
   throw error;
 };
 
+const AWAY = new Set<unknown>(['ENOENT', 'ENOTDIR']);
+
+export const awayAs = <T>(error: unknown, instead: T): T => {
+  if (AWAY.has(codeOf(error))) return instead;
+  throw error;
+};
+
+export const isAway = (fs: Pick<KernelFs, 'lstat'>, path: string): Promise<boolean> =>
+  fs.lstat(path).then(
+    () => false,
+    (error: unknown) => awayAs(error, true)
+  );
+
 export async function each<T>(list: readonly T[], work: (item: T) => Promise<void>) {
   let next = 0;
   const line = async () => {
