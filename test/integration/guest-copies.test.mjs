@@ -1492,3 +1492,70 @@ test("a copy or an update that doesn't fit into the storage the guest has left i
   assert.deepEqual(seen.after, [[], null]);
   assert.match(seen.kernel, /quota/i);
 });
+
+test("when the owner only made a file executable, or not any more, an update brings that and nothing else: it doesn't show up as the guest's change, a text the guest changed gets no older version beside it, and accepting keeps the owner's rights", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir ~/site; cd ~/site; for f in plain off tool both; do echo $f > $f; done; printf "#!/bin/bash\\necho it runs\\n" > go; chmod +x off',
+  });
+  const seen = await staged(page, 'only the rights', async () => {
+    const { port, as, give, ready, userOf, until, copy, shown } = r;
+    const path = '/home/cone/site';
+    const user = await userOf('Anna');
+    const out = {};
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as(user, 'cd ~/site; echo guest >> tool; echo guest >> both');
+    await as('cone', 'cd ~/site; chmod +x go plain tool both; chmod -x off; echo owner >> both');
+    const { handle, newer } = await port.preview('cone', path, id);
+    out.newer = newer.map(({ path }) => path);
+    await port.update(id, { preview: handle });
+    await until(() => copy('Anna', path).state === 'ready', 'the update');
+    await port.discard(id, []);
+    const changes = () => copy('Anna', path).changes;
+    out.list = shown(copy('Anna', path));
+    const ordinary = changes().filter((one) => one.handle);
+    if (ordinary.length) await port.accept(id, ordinary);
+    out.rights = await as('cone', 'cd ~/site; stat -c "%n %a" *');
+    out.guests = await as(user, 'cd ~/site; stat -c "%n %a" *; ./go; cat tool');
+    await as(user, 'cd ~/site; cat both.owner > both; echo guest >> both');
+    await port.discard(id, []);
+    out.done = [];
+    for (const name of ['tool', 'both']) {
+      const looked = await port.look(id, name);
+      out.done.push(looked.executable ?? null);
+      out.done.push(await port.accept(id, [{ path: name, handle: looked.handle }]));
+    }
+    out.accepted = await as('cone', 'cd ~/site; stat -c "%n %a" *; cat tool both');
+    out.left = changes();
+    await r.stop();
+    return out;
+  });
+  const rights = ['both 700', 'go 700', 'off 600', 'plain 700', 'tool 700'];
+  assert.deepEqual(seen.newer, ['both', 'go', 'off', 'plain', 'tool']);
+  assert.deepEqual(seen.rights.split('\n'), rights);
+  assert.deepEqual(seen.list, [
+    ['both', 'modified', 'owner-changed', false],
+    ['tool', 'modified', null, false],
+  ]);
+  assert.deepEqual(seen.guests.split('\n'), [
+    'both 700',
+    'both.owner 700',
+    ...rights.slice(1),
+    'it runs',
+    'tool',
+    'guest',
+  ]);
+  assert.deepEqual(seen.done, [null, { failed: [] }, null, { failed: [] }]);
+  assert.deepEqual(seen.accepted.split('\n'), [
+    ...rights,
+    'tool',
+    'guest',
+    'both',
+    'owner',
+    'guest',
+  ]);
+  assert.deepEqual(seen.left, []);
+});

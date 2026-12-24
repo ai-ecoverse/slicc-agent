@@ -1,5 +1,5 @@
 import type { Context } from '@earendil-works/chord/context';
-import { type Carried, carried, finish, folders, isFull, type Pair } from './carrying.ts';
+import { type Carried, carried, finish, folders, isFull, type Pair, started } from './carrying.ts';
 import { chunked } from './checking.ts';
 import { each, landing, type Read, readGuests } from './compare.ts';
 import { equal, Refusal, UNREAD } from './folder-types.ts';
@@ -74,16 +74,35 @@ export async function updated(
     const seen = there === null || there === 'other' ? null : there.sha;
     base.set(file.path, { ...plain(file), ...(name === file.path ? {} : { seen }) });
   };
+  const giveRights = async (files: readonly Approved[], guests: ReadonlyMap<string, There>) => {
+    const wrong = files.filter(({ path, executable }) => {
+      const there = guests.get(path);
+      if (!there || there === 'other') return false;
+      const was = base.get(path)?.executable ?? false;
+      return there.executable === was && there.executable !== executable;
+    });
+    for (const [mode, wanted] of [['u+x', true] as const, ['a-x', false] as const]) {
+      const paths = wrong.filter(({ executable }) => executable === wanted);
+      const argv = ['chmod', mode, '--', ...paths.map(({ path }) => `${root}/${path}`)];
+      if (paths.length) await started(pair.to.client, argv, context);
+    }
+  };
+  const settle = (file: Approved, there: There) => {
+    const seen = base.get(file.path)?.seen;
+    const same = there !== null && there !== 'other' && there.sha === file.sha;
+    base.set(file.path, { ...plain(file), ...(same || seen === undefined ? {} : { seen }) });
+  };
   const bring = async (files: readonly Approved[]) => {
     const look = looker();
     const guests = new Map<string, There>();
-    await each(files, async (file) => {
-      const there = await look(file.path);
-      if (there !== null && there !== 'other' && there.sha === file.sha)
-        base.set(file.path, plain(file));
-      else guests.set(file.path, there);
+    await each(files, async ({ path }) => void guests.set(path, await look(path)));
+    const { same = [], wanted = [] } = Object.groupBy(files, ({ path, sha }) => {
+      const there = guests.get(path);
+      const theirs = there && there !== 'other' ? there.sha : undefined;
+      return sha === theirs || sha === base.get(path)?.sha ? 'same' : 'wanted';
     });
-    const wanted = files.filter(({ path }) => guests.has(path));
+    await giveRights(same, guests);
+    for (const file of same) settle(file, guests.get(file.path) as There);
     const { ready, missed: turned } = await carried(wanted, pair, open, context);
     missed.push(...turned);
     const names = new Map<Carried, string | undefined>();
@@ -99,6 +118,8 @@ export async function updated(
       pair,
       [...names.values()].filter((name) => name !== undefined)
     );
+    const stay = ready.filter((file) => ![undefined, file.path].includes(names.get(file)));
+    await giveRights(stay, guests);
     for (const [file, name] of names) await put(file, guests.get(file.path) as There, name);
   };
   const room = (files: readonly Approved[]): Promise<boolean> =>
