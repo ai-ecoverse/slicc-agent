@@ -17,9 +17,11 @@ export interface CountingOptions {
   everyMs?: number | undefined;
 }
 
+type Watched = { quiet: number; failed: number; timer?: ReturnType<typeof setTimeout> };
+
 export function countingPrograms(options: CountingOptions) {
   const { client, userOf, tooMany, everyMs = EVERY_MS } = options;
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const watched = new Map<string, Watched>();
   const count = async (seat: string): Promise<number> => {
     const table = (await client.ps?.()) ?? [];
     const user = await userOf(seat);
@@ -31,26 +33,32 @@ export function countingPrograms(options: CountingOptions) {
     await stopPrograms(client, theirs, BACKGROUND_CONTEXT);
     return running;
   };
-  const next = (seat: string, quiet: number, failed: number) => {
-    const timer = setTimeout(async () => {
+  const next = (seat: string, one: Watched) => {
+    one.timer = setTimeout(async () => {
       const running = await count(seat).catch((error: Error) =>
         error.name === 'KernelGoneError' ? 0 : null
       );
-      if (timers.get(seat) !== timer) return;
-      timers.delete(seat);
-      if (running === null ? failed >= UNKNOWN : !running && quiet >= QUIET) return;
-      next(seat, running === 0 ? quiet + 1 : 0, running === null ? failed + 1 : 0);
+      if (watched.get(seat) !== one) return;
+      one.quiet = running === 0 ? one.quiet + 1 : 0;
+      one.failed = running === null ? one.failed + 1 : 0;
+      if (one.quiet > QUIET || one.failed > UNKNOWN) watched.delete(seat);
+      else next(seat, one);
     }, everyMs);
-    timers.set(seat, timer);
   };
   return {
     watch(seat: string) {
-      clearTimeout(timers.get(seat));
-      next(seat, 0, 0);
+      const one = watched.get(seat);
+      if (one) {
+        one.quiet = 0;
+        return;
+      }
+      const made = { quiet: 0, failed: 0 };
+      watched.set(seat, made);
+      next(seat, made);
     },
     leave(seat: string) {
-      clearTimeout(timers.get(seat));
-      timers.delete(seat);
+      clearTimeout(watched.get(seat)?.timer);
+      watched.delete(seat);
     },
   };
 }

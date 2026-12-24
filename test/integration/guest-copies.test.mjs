@@ -170,6 +170,16 @@ async function boot(
             resolve(data.filter((line) => line.startsWith('unhandled:')));
           r.worker.postMessage({ logged: port2 }, [port2]);
         });
+      r.multiply = async (label) => {
+        const name = await r.userOf(label);
+        const { uid } = (await kernel.users.list()).find((one) => one.name === name);
+        const first = 900_000;
+        r.more = new Map([[first, uid]]);
+        const growing = setInterval(() => {
+          if (!r.more.has(first)) return clearInterval(growing);
+          for (let i = 0; i < 5; i++) r.more.set(first + r.more.size, uid);
+        }, 50);
+      };
       r.until = (check, what) => when([changed, every(100)], check, what);
       r.lock = async (locked) => {
         r.vault.welcome({ scrub: r.vault.pair, locked });
@@ -1352,6 +1362,55 @@ test("a guest's folder is where the kernel's user record says, also when it move
   assert.equal(seen.own, 'changed');
   assert.match(seen.ben[0], new RegExp(`^/var/guests/${seen.name}\\n$`));
   assert.equal(seen.ben[1], 'hello\ncone');
+});
+
+test("a guest's programs are counted also while their request makes one call after the other, faster than SLICC counts", async (t) => {
+  const page = await chrome.page(t);
+  const calls = 15;
+  await boot(page, {
+    guests: ['Anna'],
+    steps: [
+      ...Array.from({ length: calls }, (_, at) => ({
+        tool: { name: 'bash', args: { command: `echo call ${at}; sleep 0.3` } },
+      })),
+      { answer: 'Went on.' },
+    ],
+    owner: 'true',
+  });
+  const seen = await staged(page, 'programs that multiply', async () => {
+    const { until, local, model } = r;
+    const entries = () => local.views.value.cone?.entries ?? [];
+    const guest = track(
+      await connectGuest(await r.owner.port({ guest: { id: 'seat-Anna', label: 'Anna' } }))
+    );
+    await guest.control.send(
+      { text: 'Work.', whenBusy: 'followUp', requestId: null },
+      BACKGROUND_CONTEXT
+    );
+    const decided = new Set();
+    await until(async () => {
+      for (const { id, state } of local.approvals.value) {
+        if (state !== 'pending' || decided.has(id)) continue;
+        decided.add(id);
+        if (decided.size === 2) await r.multiply('Anna');
+        await model.approvals.decide(id, 'once');
+      }
+      return JSON.stringify(entries()).includes('Went on.');
+    }, 'the end');
+    await until(() => !r.more.size, 'the end of the programs');
+    const results = entries()
+      .filter(({ kind }) => kind === 'pi.tool-result')
+      .map((one) => JSON.stringify(one.model));
+    await r.stop();
+    return { results };
+  });
+  assert.equal(seen.results.length, calls);
+  assert.equal(
+    seen.results.filter((text) => /More than 64 programs of this guest were running/.test(text))
+      .length,
+    1
+  );
+  assert.match(seen.results.at(-1), new RegExp(`call ${calls - 1}`));
 });
 
 test("when the guest's storage is full, copying stops for good instead of trying again: what is there stays, the owner reads how much is missing and what they can do, and can take the copy back", async (t) => {
