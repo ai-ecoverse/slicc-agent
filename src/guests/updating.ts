@@ -54,7 +54,7 @@ export async function updated(
   next: Plan,
   { pair, open, save, progress }: Updating,
   context: Context
-): Promise<{ plan: Plan; missed: string[]; left: readonly Approved[] }> {
+): Promise<{ plan: Plan; missed: string[]; left: readonly Approved[]; full?: unknown }> {
   const { root } = pair;
   const { fs } = pair.to;
   const base = new Map(before.files.map((file) => [file.path, file]));
@@ -136,12 +136,14 @@ export async function updated(
     await giveRights(stay, guests);
     for (const [file, name] of names) await put(file, guests.get(file.path) as There, name);
   };
+  let full: unknown;
   const room = (files: readonly Approved[]): Promise<boolean> =>
     bring(files).then(
       () => true,
       (error: unknown) => {
-        if (isFull(error)) return false;
-        throw error;
+        if (!isFull(error)) throw error;
+        full = error;
+        return false;
       }
     );
   const remove = async (path: string) => {
@@ -187,5 +189,5 @@ export async function updated(
   const brought = left.length ? [] : next.links;
   await finish(brought, pair, context);
   const links = [...before.links, ...brought];
-  return { plan: { files: [...base.values()], links, beside: besides() }, missed, left };
+  return { plan: { files: [...base.values()], links, beside: besides() }, missed, left, full };
 }

@@ -147,6 +147,7 @@ export function memoryFolder({ names = 'exact', rights = false, from = 1000 } = 
       },
       read: async (fh, offset, size) => handles.get(fh).bytes.slice(offset, offset + size),
       async write(fh, offset, bytes) {
+        if (connect.full) throw fail('ENOSPC', 'the linked computer');
         const file = handles.get(fh);
         if (rights) written.push((file.mode & 0o777).toString(8));
         const all = new Uint8Array(Math.max(file.bytes.length, offset + bytes.length));

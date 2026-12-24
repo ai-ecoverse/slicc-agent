@@ -14,7 +14,7 @@ const ALL = { listed: () => true, most: Number.POSITIVE_INFINITY };
 export interface KeepingOptions {
   plans: Pick<Plans, 'read' | 'write'>;
   root: Pick<Rooted, 'run'> & {
-    fs: Pick<Rooted['fs'], 'mkdir' | 'writeFile' | 'readdir' | 'lstat'>;
+    fs: Pick<Rooted['fs'], 'mkdir' | 'writeFile' | 'readdir' | 'lstat' | 'rm'>;
   };
   start(client: KernelClient, argv: string[], context: Context): Promise<void>;
   free?(): Promise<number | undefined>;
@@ -52,13 +52,11 @@ async function changedAt(
 
 async function write(keeping: Keeping, end: string, { bytes }: Read): Promise<void> {
   const { fs } = keeping.root;
-  const had = await fs.lstat(end).then(
-    ({ size }) => size,
-    () => 0
-  );
-  keeping.left -= bytes.length - had;
+  const had = await fs.lstat(end).catch(() => null);
+  keeping.left -= bytes.length - (had?.size ?? 0);
   if (keeping.left < 0) throw new Refusal(NO_SPACE);
-  await fs.writeFile(end, bytes).catch((error: unknown) => {
+  await fs.writeFile(end, bytes).catch(async (error: unknown) => {
+    if (!had) await fs.rm(end, { force: true }).catch(() => undefined);
     throw codeOf(error) === 'ENOSPC' ? new Refusal(NO_SPACE) : error;
   });
 }
