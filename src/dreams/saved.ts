@@ -74,7 +74,7 @@ export type Originals = {
   base: string;
   files: ReadonlyMap<string, string>;
   modes: ReadonlyMap<string, string>;
-  made: Tree;
+  made: ReadonlySet<string>;
 };
 
 export async function save(
@@ -104,7 +104,7 @@ export async function save(
       (some) => `printf '%s\\0' ${some} >> ${quote(`${dir}/modes`)}`
     ),
     ...batched(
-      [...new Set(made.files.values())].map((hash) => quote(hash)),
+      [...made].map((hash) => quote(hash)),
       (some) => `printf '%s\\n' ${some} >> ${quote(`${dir}/made`)}`
     ),
   ];
@@ -147,7 +147,8 @@ export async function noteBeside(
   context: Context
 ): Promise<void> {
   const text = quoted(paths).join(' ');
-  await rooted(shell, `printf '%s\\0' ${text} >> ${quote(`${dir}/beside`)}`, 'the note', context);
+  const script = `[ ! -d ${quote(dir)} ] || printf '%s\\0' ${text} >> ${quote(`${dir}/beside`)}`;
+  await rooted(shell, script, 'the note', context);
 }
 
 const HELD = [
@@ -207,6 +208,9 @@ async function rowsOf(shell: Shell, context: Context): Promise<Row[]> {
   return rows;
 }
 
+const GET_BACK =
+  'saved=\'<saved folder>\' kb=\'<knowledge base>\' file=\'<file>\' new=$(mktemp); sudo cat -- "$saved/files/$file" > "$new" && mkdir -p -- "$(dirname -- "$kb/$file")" && cat -- "$new" > "$kb/$file"';
+
 const plainRow = (text: string) => text.replace(/\s/g, ' ');
 
 export async function savedRows(shell: Shell | undefined, context: Context): Promise<string> {
@@ -224,5 +228,5 @@ export async function savedRows(shell: Shell | undefined, context: Context): Pro
       .map(plainRow)
       .join('\t')
   );
-  return `${lines.join('\n')}\nEach saved folder has the files a dream changed or removed, as they were before it. To get one back: sudo cat <saved folder>/files/<file> > <knowledge base>/<file>. They stay for ${SAVED_DAYS} days, at most ${SAVED_DREAMS} dreams and ${SAVED_MB} MB for each knowledge base.\n`;
+  return `${lines.join('\n')}\nEach saved folder has the files a dream changed or removed, as they were before it. To get one back, run this in the cone's terminal, not as root: ${GET_BACK}\nThey stay for ${SAVED_DAYS} days, at most ${SAVED_DREAMS} dreams and ${SAVED_MB} MB for each knowledge base.\n`;
 }

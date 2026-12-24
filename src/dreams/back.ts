@@ -3,7 +3,7 @@ import { quote } from '../kernel/env.ts';
 import { asOwner, copies, lent, modeLines, type Place, rel, removed } from './hidden.ts';
 import { run, type Shell } from './kernel.ts';
 import { loose } from './plan.ts';
-import { madeIn, nameOf, noteBeside, SAVED, savedIn, savedModes } from './saved.ts';
+import { COPIES, madeIn, nameOf, noteBeside, SAVED, savedIn, savedModes } from './saved.ts';
 import { batched, packed, parentOf, quoted, rooted } from './script.ts';
 import { look, type Seen, type Tree, tree, treeIf, treeOf } from './trees.ts';
 
@@ -11,7 +11,7 @@ const ROUNDS = 8;
 
 type Files = ReadonlyMap<string, string>;
 
-type Source = { files: Files; from: string; made: ReadonlySet<string>; lend: boolean };
+type Source = { files: Files; from: string; made: ReadonlySet<string>; undo: boolean };
 
 const inside = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
@@ -34,10 +34,11 @@ async function shortOf(
 ): Promise<Set<string>> {
   const short = new Set<string>();
   if (!files.size) return short;
-  const lines = `${place.saved}/lines`;
+  const lines = `${COPIES}/${place.name}-lent-lines`;
   const start = [
     'set -e',
     'set -o pipefail',
+    'umask 077',
     `lines=${quote(lines)} from=${quote(from)}`,
     `cd -- ${quote(place.live)}`,
     LINES,
@@ -53,22 +54,11 @@ async function shortOf(
   return short;
 }
 
-async function lacking(
-  shell: Shell,
-  place: Place,
-  source: Source,
-  now: Tree,
-  context: Context
-): Promise<Map<string, string>> {
-  const there = new Set(now.files.values());
-  const away = new Map([...source.files].filter(([, hash]) => !there.has(hash)));
-  const short = await shortOf(shell, place, { ...source, files: away }, context);
-  return new Map([...away].filter(([path]) => short.has(path) || !now.files.has(path)));
-}
-
 type Spot = { dir: string; name: string; evict?: string; swap?: string; beside?: true };
 
 type Room = { now: Tree; seen: Seen; made: ReadonlySet<string>; given: Set<string> };
+
+type Spots = readonly (readonly [path: string, spot: Spot])[];
 
 const NAME_BYTES = 200;
 
@@ -90,6 +80,11 @@ function realOf(at: string, asked: string, { now, seen }: Room): string | undefi
   if (!seen.answers.has(asked)) return undefined;
   const all = [...now.files.keys(), ...now.dirs, ...now.others];
   return all.find((other) => parentOf(other) === parentOf(at) && loose(other) === loose(at)) ?? at;
+}
+
+function isFree(path: string, room: Room): boolean {
+  const { evict, swap, beside } = spotOf(path, { ...room, given: new Set() });
+  return !evict && !swap && !beside;
 }
 
 function spotOf(path: string, room: Room): Spot {
@@ -116,7 +111,29 @@ function spotOf(path: string, room: Room): Spot {
     : { dir, name, evict: real };
 }
 
-function linesFor(spots: readonly (readonly [string, Spot])[], from: string, now: Tree): string[] {
+async function spotsFor(
+  shell: Shell,
+  place: Place,
+  source: Source,
+  now: Tree,
+  context: Context
+): Promise<Spots> {
+  const there = new Set(now.files.values());
+  const away = new Map([...source.files].filter(([, hash]) => !there.has(hash)));
+  const short = await shortOf(shell, place, { ...source, files: away }, context);
+  const other = [...source.files.keys()].filter((path) => !now.files.has(path));
+  const asked = [...new Set([...short, ...other])];
+  if (!asked.length) return [];
+  const seen = await look(shell, place.live, asked, true, context);
+  const room: Room = { now, seen, made: source.made, given: new Set() };
+  return asked.flatMap((path) => {
+    const needed = away.has(path);
+    if (!needed && !(source.undo && isFree(path, room))) return [];
+    return [[path, spotOf(path, room)] as const];
+  });
+}
+
+function linesFor(spots: Spots, from: string, now: Tree): string[] {
   const dirs = [...new Set(spots.map(([, { dir }]) => dir))].filter((dir) => !now.dirs.has(dir));
   const out = [...new Set(spots.flatMap(([, { evict }]) => evict ?? []))];
   return [
@@ -137,19 +154,16 @@ async function placed(
   shell: Shell,
   place: Place,
   source: Source,
-  needed: Files,
+  spots: Spots,
   now: Tree,
   context: Context
 ): Promise<string[]> {
-  const seen = await look(shell, place.live, [...needed.keys()], true, context);
-  const room: Room = { now, seen, made: source.made, given: new Set() };
-  const spots = [...needed.keys()].map((path) => [path, spotOf(path, room)] as const);
   const free = spots.filter(([, { evict, swap }]) => !evict && !swap);
   const some = free.length ? free : spots;
   const start = 'rm -rf -- "$hidden/undone" && mkdir -p -- "$hidden/undone"';
   await asOwner(shell, place, [start], context);
-  const from = source.lend ? '$hidden/back' : '$hidden/old';
-  if (source.lend)
+  const from = source.undo ? '$hidden/back' : '$hidden/old';
+  if (source.undo)
     await lentTo(
       shell,
       place,
@@ -163,6 +177,8 @@ async function placed(
   return beside;
 }
 
+const lendOf = ({ saved }: Place) => saved.replace(SAVED, '-lent-');
+
 async function lentTo(
   shell: Shell,
   place: Place,
@@ -170,7 +186,7 @@ async function lentTo(
   paths: readonly string[],
   context: Context
 ): Promise<void> {
-  const lend = place.saved.replace(SAVED, '-lent-');
+  const lend = lendOf(place);
   const modes = await savedModes(shell, place.saved, context);
   await lent(shell, { from, to: lend, owner: place.owner }, paths, context);
   const lines = [
@@ -182,7 +198,6 @@ async function lentTo(
   const back = await tree(shell, `${place.live}/${place.name}/back`, context);
   const wrong = paths.find((path) => back.files.get(path) !== files.get(path));
   if (wrong) throw new Error(`${wrong} can't be put back`);
-  await run(shell, `rm -rf -- ${quote(lend)}`, context);
 }
 
 async function restored(
@@ -194,9 +209,9 @@ async function restored(
   const beside: string[] = [];
   for (let round = 0; round < ROUNDS; round++) {
     const now = await tree(shell, place.live, context);
-    const needed = await lacking(shell, place, source, now, context);
-    if (!needed.size) return beside;
-    beside.push(...(await placed(shell, place, source, needed, now, context)));
+    const spots = await spotsFor(shell, place, source, now, context);
+    if (!spots.length) return beside;
+    beside.push(...(await placed(shell, place, source, spots, now, context)));
   }
   throw new Error('some old files are still missing');
 }
@@ -204,8 +219,9 @@ async function restored(
 export async function putBack(shell: Shell, place: Place, context: Context): Promise<string[]> {
   const { files } = await savedIn(shell, place.saved, context);
   const made = await madeIn(shell, place.saved, context);
-  const source: Source = { files, from: `${place.saved}/files`, made, lend: true };
+  const source: Source = { files, from: `${place.saved}/files`, made, undo: true };
   const beside = await restored(shell, place, source, context);
+  await run(shell, `rm -rf -- ${quote(lendOf(place))}`, context);
   await removed(shell, place, context);
   return beside;
 }
@@ -219,7 +235,7 @@ export async function settleHidden(
   const old = (await treeIf(shell, from, context))?.files ?? new Map<string, string>();
   const saved = (await savedIn(shell, place.saved, context)).files;
   const files = new Map([...old].filter(([path, hash]) => saved.get(path) !== hash));
-  const source: Source = { files, from, made: new Set(), lend: false };
+  const source: Source = { files, from, made: new Set(), undo: false };
   const beside = files.size ? await restored(shell, place, source, context) : [];
   await removed(shell, place, context);
   return beside;

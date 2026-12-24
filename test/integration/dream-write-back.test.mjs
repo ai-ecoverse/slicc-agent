@@ -692,6 +692,95 @@ test("dreams: a note that can't go back because somebody else's file has its nam
   );
 });
 
+test('dreams: a note the owner gives the name of a removed one after the stop is never replaced by it, and a removed note comes back also if another one has the same text', async (t) => {
+  const page = await opened(t, away);
+  const seen = await staged(
+    page,
+    'the note with a new name',
+    async (given) => {
+      const { between } = await window.leftAway(given);
+      await window.sh(`cd ${given.kb} && mv c.md a.md`, 'cone');
+      await window.owner.restart();
+      const folder = await window.inOrder();
+      await window.owner.release();
+      return { between: between.filter((path) => !path.startsWith('.')).sort(), folder };
+    },
+    awayGiven(
+      {
+        dream: 'rm a.md d.md sub/z.md',
+        files: { 'a.md': 'a', 'c.md': 'c', 'd.md': 'same', 'twin.md': 'same', 'sub/z.md': 'z' },
+        stop: '^rename wiki/sub/z\\.md ',
+      },
+      'new-name'
+    )
+  );
+  assert.deepEqual(seen, {
+    between: ['c.md', 'sub/z.md', 'twin.md'],
+    folder: {
+      'a.md': 'c',
+      'a (before the dream).md': 'a',
+      'd.md': 'same',
+      'twin.md': 'same',
+      'sub/z.md': 'z',
+    },
+  });
+});
+
+for (const [kb, host] of [
+  ['/home/cone/kb', false],
+  [KB, true],
+])
+  test(`dreams: the command memory dreams prints gets a note back into ${kb} although its folder is gone, and the cone can change it`, async (t) => {
+    const page = await opened(t);
+    const seen = await staged(
+      page,
+      'the note that is fetched',
+      async (given) => {
+        window.kb = given.kb;
+        let asked = 0;
+        window.approve = async () => {
+          asked += 1;
+          return asked === 1 ? 'deny' : 'once';
+        };
+        await window.bootFolder(given);
+        await window.fill(given.files);
+        await window.sh('memory dream', 'cone');
+        await window.ended();
+        const listed = await window.dreams();
+        const [, command] = /To get one back, .*: (saved=.*)$/m.exec(listed);
+        const [, dir] = /^saved\t.*\t(\S+-saved-\d+)/m.exec(listed);
+        const of = (file) =>
+          command
+            .replace('<saved folder>', dir)
+            .replace('<knowledge base>', given.kb)
+            .replace('<file>', file);
+        const ran = async (script) => (await window.sh(script, 'cone')).status === 0;
+        const denied = [await ran(of('a.md')), await window.inFolder()];
+        const got = [await ran(of('a.md')), await ran(of('my notes/on a trip.md'))];
+        const back = await window.inFolder();
+        const changed = await ran(`printf ' more' >> '${given.kb}/my notes/on a trip.md'`);
+        const folder = await window.inFolder();
+        await window.owner.release();
+        return { denied, got, back, changed, folder, asked };
+      },
+      {
+        kb,
+        host,
+        files: { 'a.md': 'a', 'my notes/on a trip.md': 'trip' },
+        steps: dreamOf('rm -r "my notes"; printf " longer" >> a.md'),
+        prepare: folderSettings([], kb),
+      }
+    );
+    assert.deepEqual(seen, {
+      denied: [false, { 'a.md': 'a longer' }],
+      got: [true, true],
+      back: { 'a.md': 'a', 'my notes/on a trip.md': 'trip' },
+      changed: true,
+      folder: { 'a.md': 'a', 'my notes/on a trip.md': 'trip more' },
+      asked: 3,
+    });
+  });
+
 test("dreams: as long as a folder doesn't take the old notes back, no dream starts there, the cone is told why once, and a later start puts them back", async (t) => {
   const page = await opened(t, away);
   const seen = await staged(

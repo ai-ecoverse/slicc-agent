@@ -269,13 +269,19 @@ async function finished(
     const modes = new Map<string, string>();
     await save(
       shell,
-      { dir: saved, live: copy.live, base: copy.base, files, modes, made: trees.made },
+      { dir: saved, live: copy.live, base: copy.base, files, modes, made: oursIn(trees, files) },
       false,
       context
     );
   }
   const gone = result.lost.filter((path) => !known(path));
   return { ...result, lost: [...files.keys()], gone };
+}
+
+function oursIn({ base, made, before }: Trees, files: ReadonlyMap<string, string>): Set<string> {
+  const saved = new Set(files.values());
+  const others = new Set([...base.files.values(), ...before.files.values()]);
+  return new Set([...made.files.values()].filter((hash) => saved.has(hash) || !others.has(hash)));
 }
 
 function originals({ base, made, before }: Trees): Map<string, string> {
@@ -295,7 +301,7 @@ async function savedFor(shell: Shell, copy: Copy, trees: Trees, notes: Notes, co
   if (!notes.complete)
     await save(
       shell,
-      { dir, live: copy.live, base: copy.base, files, modes, made: trees.made },
+      { dir, live: copy.live, base: copy.base, files, modes, made: oursIn(trees, files) },
       true,
       context
     );

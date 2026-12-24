@@ -55,6 +55,7 @@ export const helpers = () => {
     await import('/dist-test/page.js');
     const kernel = await bootKernel(window.packages, {
       ...(users ? { users } : {}),
+      ...(window.approve ? { approve: window.approve } : {}),
       ...window.folder,
     });
     window.kernel = kernel;

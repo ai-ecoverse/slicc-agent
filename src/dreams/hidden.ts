@@ -124,7 +124,7 @@ export const undoOf = (key: string) => `${HIDDEN}${key}-undo`;
 export async function hiddenOf(shell: Shell, key: string, context: Context): Promise<string[]> {
   const script = [
     'shopt -s dotglob nullglob',
-    `for at in ${quote(PENDING)}/${quote(`${HIDDEN}${key}-`)}*; do echo "\${at##*/}"; done`,
+    `for at in ${quote(PENDING)}/${quote(`${HIDDEN}${key}-`)}*; do read -r state < "$at" || :; [ "$state" = settled ] || echo "\${at##*/}"; done`,
   ].join('\n');
   const { out } = await run(shell, script, context);
   return out.split('\n').filter((name) => name && name !== undoOf(key));
