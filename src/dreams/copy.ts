@@ -43,10 +43,15 @@ export async function mounted(shell: Shell, root: string, context: Context): Pro
   return mountOf(root, read.out);
 }
 
-export function copyOf(bundle: Bundle, from: From): From & Places {
-  const at = `${COPIES}/${bundle.key}`;
-  return { ...from, dir: `${at}/bundle`, base: `${at}/base`, ready: `${at}/ready` };
+export function placesOf(key: string): Places {
+  const at = `${COPIES}/${key}`;
+  return { dir: `${at}/bundle`, base: `${at}/base`, ready: `${at}/ready` };
 }
+
+export const copyOf = (bundle: Bundle, from: From): From & Places => ({
+  ...from,
+  ...placesOf(bundle.key),
+});
 
 export const lockOf = (copy: Pick<Copy, 'dir'>) => `${parentOf(copy.dir)}.pid`;
 
@@ -65,9 +70,9 @@ export const waitedFor = (lock: string) => [
   'done',
 ];
 
-const waited = (copy: Copy) => waitedFor(lockOf(copy));
+const waited = (copy: Pick<Copy, 'dir'>) => waitedFor(lockOf(copy));
 
-const dropped = (copy: Copy) =>
+const dropped = (copy: Pick<Copy, 'dir' | 'ready'>) =>
   `rm -f -- ${quote(copy.ready)} && rm -rf -- ${quote(parentOf(copy.dir))}`;
 
 const AT_ONCE = 500;
@@ -164,7 +169,11 @@ export async function makeCopy(
   return copy;
 }
 
-export async function removeCopy(shell: Shell, copy: Copy, context: Context): Promise<void> {
+export async function removeCopy(
+  shell: Shell,
+  copy: Pick<Copy, 'dir' | 'ready'>,
+  context: Context
+): Promise<void> {
   const script = [...waited(copy), `${dropped(copy)}; rm -f -- ${quote(lockOf(copy))}`];
   await run(shell, script.join('\n'), context);
 }

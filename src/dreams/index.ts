@@ -12,6 +12,7 @@ import {
   type Harness,
   type JsonObject,
   type Registry,
+  type TaskId,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
@@ -25,6 +26,7 @@ import { USAGE } from '../memory/runtime.ts';
 import { allowOf, mcpAllowOf, toolAllowed } from './allow.ts';
 import { DREAM_ENV, dreamWraps } from './env.ts';
 import { dreamFiles } from './files.ts';
+import { bundleOf } from './kernel.ts';
 import { dreamPin } from './pin.ts';
 import { type DreamInput, type DreamKind, promptOf } from './prompts.ts';
 import { enqueuer } from './queue.ts';
@@ -132,11 +134,22 @@ export function setupDreams(
   });
   let cancel: () => void = () => undefined;
   let waiting = false;
+  const runningKey = async (context: Context): Promise<string | undefined> => {
+    const { harness } = await ready;
+    const root = await harness.commit(async (tx) => {
+      const { running } = await tx.doc(DreamsDoc);
+      const task = running && (await tx.task(running.task as TaskId));
+      return task && task.state.status !== 'terminal' ? running.job.root : null;
+    }, context);
+    return root ? (await bundleOf(root)).key : undefined;
+  };
   const sweep = async (context: Context): Promise<void> => {
     const { kernel } = await bound;
     cancel();
     waiting = true;
-    const left = kernel?.users ? await sweepHidden(kernel.root, context) : [];
+    const left = kernel?.users
+      ? await sweepHidden(kernel.root, context, await runningKey(context))
+      : [];
     waiting = left.length > 0;
     if (left.some(({ away }) => away))
       cancel = systemTimer(() => void sweep(context).catch(() => undefined), SWEEP_MS);

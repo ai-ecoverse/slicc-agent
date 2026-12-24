@@ -472,6 +472,69 @@ test("dreams: a hidden folder in the cone's home that SLICC can't look for at on
   assert.deepEqual(seen, { between: 1, folder: { 'b.md': 'b' } });
 });
 
+test("dreams: when the command that removes a dream's copy fails once, the next look removes it, so that the dream doesn't count as still running", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the copy that stays',
+    async (given) => {
+      let ending = false;
+      let refused = 0;
+      window.guard = (port) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data, ports }) => {
+          const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+          ending ||= script.includes(".result'.part");
+          if (ending && !refused && /rm -f -- '[^']*\/ready'/.test(script)) {
+            refused += 1;
+            port1.postMessage({ id: data.id, error: 'EAGAIN: try again', code: 'EAGAIN' });
+          } else port.postMessage(data, ports);
+        };
+        port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+        return port2;
+      };
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      await window.sh('memory dream', 'cone');
+      await window.ended();
+      const left = (await window.sh('ls /var/lib/slicc/agent/dreams')).stdout.trim().split('\n');
+      const out = { row: await window.row(), left: left.filter((name) => name === given.key) };
+      await window.owner.release();
+      return { ...out, refused };
+    },
+    {
+      ...given({ kb: '/home/cone/kb', dream: 'echo x > a.md', files: { 'a.md': 'a' } }, 'remove'),
+      key: keyOf('/home/cone/kb'),
+    }
+  );
+  assert.deepEqual(seen, { row: ['done', 'Filed.'], left: [], refused: 1 });
+});
+
+test("dreams: a dream's copy that is left over although no dream runs is removed at the next start, and keeps no old note from going back", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the copy that is left over',
+    async (given) => {
+      await window.stopped(given);
+      const copy = `/var/lib/slicc/agent/dreams/${given.key}`;
+      await window.sh(`mkdir -p ${copy}/bundle ${copy}/base && : > ${copy}/ready`);
+      await window.owner.restart();
+      const folder = await window.inOrder();
+      await when(
+        [every(200)],
+        async () => (await window.sh(`[ -e ${copy} ]`)).status !== 0,
+        'the copy to go'
+      );
+      await window.owner.release();
+      return folder;
+    },
+    { ...stopped({ old: { 'a.md': 'a' }, rest: { 'b.md': 'b' } }, 'copy'), key: keyOf(KB) }
+  );
+  assert.deepEqual(seen, { 'a.md': 'a', 'b.md': 'b' });
+});
+
 const HOME = '/home/cone/kb';
 
 test('dreams: a record of old notes that was cut off lets no dream start there, is named, and keeps its saved folder however old that is, while dreams elsewhere run', async (t) => {
