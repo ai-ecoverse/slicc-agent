@@ -14,11 +14,13 @@ import {
 } from '../services.ts';
 import { plain, type Remote } from '../serving.ts';
 import { createState } from '../state.ts';
-import type { PortEndpoint } from '../wire.ts';
+import { type PortEndpoint, Refused, SEAT } from '../wire.ts';
 import type { GuestOpened, Proposed, ProposeRequest } from './index.ts';
 
 export const GUEST_ONLY = 'a guest can only watch and send messages';
 export const SEAT_REFUSED = "This guest link isn't valid any more.";
+export const UNREACHED = "SLICC on the other side can't be reached right now. Try again.";
+export const ANSWER_MS = 30_000;
 
 const SAID: Record<string, string> = {
   revoked: 'This guest seat was revoked.',
@@ -40,12 +42,22 @@ export interface GuestConnection extends AgentConnection {
   propose(request: ProposeRequest): Promise<Proposed>;
 }
 
-const seatRefused = (error: unknown): unknown =>
-  (error as { code?: unknown } | null)?.code === 'EVERSION' ? error : refusal(SEAT_REFUSED);
+const unreached = () => refusal(UNREACHED, 'EHOSTUNREACH');
+
+const unjoined = (error: unknown): unknown => {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'EVERSION') return error;
+  const refused = error instanceof Refused ? error.reason === SEAT : code === 'forbidden';
+  return refused ? refusal(SEAT_REFUSED) : unreached();
+};
 
 export async function connectGuest(endpoint: PortEndpoint): Promise<GuestConnection> {
-  const { client, handles } = await handshake(endpoint, [AgentGuestService], seatRefused);
+  const { client, handles } = await handshake(endpoint, [AgentGuestService], unjoined, ANSWER_MS);
   const handle = handles[0] as Remote;
+  if (client.link.closed) {
+    await client.close();
+    throw unreached();
+  }
   if (!handle.granted.has('guestSeat')) {
     await client.close();
     throw handle.refused ?? refusal(SEAT_REFUSED);
