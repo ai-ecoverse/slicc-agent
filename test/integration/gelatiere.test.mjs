@@ -226,7 +226,10 @@ const usersBoot = () => {
         user ? { user, tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}
       );
     window.owner = await startTracked({
-      worker: () => new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' }),
+      worker: () => {
+        window.worker = new Worker(`/dist-test/main-worker.js?${query}`, { type: 'module' });
+        return window.worker;
+      },
       kernel: {
         connect: (options) =>
           options?.user?.startsWith(blocked)
@@ -292,18 +295,23 @@ test('gelatiere fails closed when the agent environment cannot be resolved', asy
       await put(store, picked);
       await put('/usr/local/bin/upskill', upskill);
       await window.sh(`echo '[]' > /tmp/mine.json && chmod 644 /tmp/mine.json`);
-      const asked = [];
-      for (const command of [
-        'gelatiere install picked',
-        'gelatiere suggest /tmp/mine.json',
-        'gelatiere catalog',
-      ])
-        asked.push(await window.sh(command, user));
+      const asked = await Promise.all(
+        ['gelatiere install picked', 'gelatiere suggest /tmp/mine.json', 'gelatiere catalog'].map(
+          (command) => window.sh(command, user)
+        )
+      );
       const before = await window.sh('cat /tmp/upskill-ran');
       const host = await window.sh('gelatiere install picked');
+      const { port1, port2 } = new MessageChannel();
+      const logged = new Promise((resolve) => {
+        port1.onmessage = ({ data }) => resolve(data);
+      });
+      window.worker.postMessage({ logged: port2 }, [port2]);
+      const told = (await logged).filter((line) => line.includes(`the commands of ${user}`));
       return {
         asked: asked.map(({ status, stdout, stderr }) => ({ status, text: stdout + stderr })),
         before: before.stdout,
+        told,
         host: { status: host.status, text: host.stdout + host.stderr },
       };
     },
@@ -314,8 +322,10 @@ test('gelatiere fails closed when the agent environment cannot be resolved', asy
   );
   for (const answer of seen.asked) {
     assert.equal(answer.status, 1, answer.text);
-    assert.match(answer.text, /can't find the environment of scoop:/);
+    assert.equal(answer.text, "gelatiere: the SLICC agent isn't running: gelatiere needs it\n");
   }
   assert.equal(seen.before, '');
+  assert.equal(seen.told.length, 1);
+  assert.match(seen.told[0], /the commands of scoop-\S+ don't work: .*refused/);
   assert.equal(seen.host.status, 0, seen.host.text);
 });

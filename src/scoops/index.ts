@@ -29,6 +29,7 @@ export const BUILTIN_ROLES = ['scout', 'worker', 'reviewer', 'oracle', 'delegate
 export const PNPM_HOME = '/home/.local/share/pnpm';
 export const BIN_DIR = '/usr/local/bin';
 const PAUSES = [1_000, 2_000, 5_000, 10_000];
+const TOLD_AFTER = 3;
 
 export type Assets = (path: string) => Promise<string>;
 
@@ -240,6 +241,7 @@ export function spooled(
   let again: ReturnType<typeof setTimeout> | undefined;
   let tries = 0;
   let closed = false;
+  const failed = new Map<string, number>();
   const later = () => {
     if (closed || again) return;
     const pause = PAUSES[Math.min(tries, PAUSES.length - 1)];
@@ -262,11 +264,16 @@ export function spooled(
       const own = user === ROOT_USER ? { env } : await spools.open(user);
       const plane = controlPlane(own.env, cli, { ...options, dir, user });
       await plane.start(context);
+      failed.delete(user);
       const left = () => void reopen(user, plane)();
       own.ended?.then(left, left);
       return plane;
-    } catch {
+    } catch (error) {
       planes.delete(user);
+      const times = (failed.get(user) ?? 0) + 1;
+      failed.set(user, times);
+      if (times === TOLD_AFTER)
+        console.error(`slicc-agent: the commands of ${user} don't work: ${String(error)}`);
       later();
       return undefined;
     }
