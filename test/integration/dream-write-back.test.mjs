@@ -329,6 +329,54 @@ const WAITS = 'So no old text was removed, and these are as before:';
 const SAVED =
   'The files as they were before are in SAVED for 30 days. The next dream files these turns again.';
 
+test("dreams: the next dream is told which files the last one couldn't write and why, and after it has written everything the one after that isn't", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the next dreams',
+    async (given) => {
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      window.refuses = /\/aux\.md$/;
+      const rounds = [];
+      for (let n = 0; n < 3; n++) {
+        await window.sh('memory dream', 'cone');
+        await window.ended();
+        rounds.push((await window.row())[1].split('.')[0]);
+      }
+      const asked = new Map();
+      for (const { messages } of await window.requests()) {
+        const text = JSON.stringify(messages.findLast(({ role }) => role === 'user'));
+        const left = text.includes("The last dream couldn't write");
+        if (text.includes('you were asked to dream'))
+          asked.set(text, (left && /aux\.md \([^)]*\)/.exec(text)?.[0]) || '');
+      }
+      const folder = await window.inFolder();
+      await window.owner.release();
+      return { rounds, told: [...asked.values()], folder };
+    },
+    {
+      kb: KB,
+      host: true,
+      steps: [
+        ...dreamOf('mv note.md aux.md'),
+        ...dreamOf('mv note.md auxiliary.md'),
+        ...dreamOf('echo last > last.md'),
+      ],
+      files: { 'note.md': 'note' },
+      prepare: folderSettings([]),
+    }
+  );
+  assert.deepEqual(seen.told, [
+    '',
+    "aux.md (the folder can't hold a file of that name, or not beside one with almost the same name: use another name)",
+    '',
+  ]);
+  assert.deepEqual(seen.rounds, ['Filed', 'Filed', 'Filed']);
+  assert.deepEqual(seen.folder, { 'auxiliary.md': 'note', 'last.md': 'last' });
+});
+
 test('dreams: a paragraph a dream moves into a note the owner changes meanwhile stays where it was, a note that only gets longer is written, and the message names the saved folder', async (t) => {
   const page = await opened(t);
   const seen = await staged(

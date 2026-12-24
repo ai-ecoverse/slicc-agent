@@ -1466,6 +1466,96 @@ test("dreams: a dream that was skipped because its programs can't be cut off fro
   assert.match(seen.listed, /^failed\tcone\tkb \/home\/cone\/kb\t\S+\tconnect was refused$/m);
 });
 
+const OFTEN = `mkdir -p /etc/slicc/agent && printf '%s' '${JSON.stringify({
+  ...QUIET,
+  dream: { idleMinutes: 0.02, memory: false, bundles: ['/home/cone/kb'] },
+})}' > /etc/slicc/agent/settings.json`;
+
+const often = () => {
+  window.quietly = async (state, note) => {
+    const before = (await window.dreams()).trim();
+    await window.connection.prompt('Go on.');
+    await when(
+      [every(200)],
+      async () => {
+        const now = (await window.dreams()).trim();
+        return (
+          now !== before && new RegExp(`^${state}\t`).test(now) && !/^(running|queued)\t/m.test(now)
+        );
+      },
+      note
+    );
+    return (await window.dreams()).trim().split('\t')[4];
+  };
+  window.titles = () =>
+    window.agent
+      .messages()
+      .filter((message) => message.role === 'lick')
+      .map(({ title }) => title);
+};
+
+const CANT = "A knowledge-base dream can't run: /home/cone/kb";
+
+test('dreams: a cone is warned once about the same kind of problem over several quiet times, although its text is different each time, and memory dreams shows the latest one', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, cuts, often]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the same problem',
+    async (given) => {
+      window.varying = true;
+      window.refuse('EPERM', given.add);
+      await window.bootCut(given);
+      await window.told(1);
+      const notes = [];
+      for (let n = 0; n < 3; n++) notes.push(await window.quietly('failed', `failure ${n}`));
+      const titles = window.titles();
+      await window.owner.release();
+      return { notes, titles };
+    },
+    {
+      steps: Array(12).fill({ answer: 'Noted.' }),
+      prepare: OFTEN,
+      add: cutCalls(HOME_KEY)[0],
+    }
+  );
+  assert.equal(new Set(seen.notes).size, 3);
+  for (const note of seen.notes) assert.match(note, /^add was refused \(\d+, \S+\)$/);
+  assert.deepEqual(seen.titles, [CANT]);
+});
+
+test('dreams: a cone that was warned about a problem is warned about another kind, and about the same one again after a dream has worked', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, cuts, often]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the next problem',
+    async (given) => {
+      window.refuse('EPERM', given.add);
+      await window.bootCut(given);
+      await window.told(1);
+      window.refuse('EACCES', given.add);
+      await window.quietly('failed', 'another kind');
+      const two = (await window.told(2)).length;
+      window.refuse();
+      await window.quietly('(done|skipped)', 'a dream that works');
+      window.refuse('EPERM', given.add);
+      await window.quietly('failed', 'the next failure');
+      const titles = (await window.told(3)).length;
+      await window.owner.release();
+      return [two, titles];
+    },
+    {
+      steps: Array(20).fill({ answer: 'Noted.' }),
+      prepare: OFTEN,
+      add: cutCalls(HOME_KEY)[0],
+    }
+  );
+  assert.deepEqual(seen, [2, 3]);
+});
+
 test("dreams: a dream that was at work when SLICC stopped, and can't be cut off from the network after it, is skipped without its changes, and the next start files the same turns", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
