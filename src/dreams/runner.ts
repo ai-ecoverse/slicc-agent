@@ -32,6 +32,7 @@ import {
   offReason,
   problemLick,
   targetOf,
+  waitLick,
   wasTold,
 } from './state.ts';
 
@@ -84,6 +85,10 @@ async function tellOnce(
   context: Context
 ) {
   if (wasTold(await runtime.snapshot(DreamsDoc, context), job, kind)) return;
+  await tell(deps, job, lick, context);
+}
+
+async function tell(deps: RunnerDeps, job: Job, lick: LickEvent, context: Context) {
   const attached = await deps.attached();
   const marks = await marksAt(attached, [job.root as string], context);
   const all = distinctTaints([...(job.marks ?? []), ...marks]);
@@ -138,6 +143,7 @@ async function prepareKb(
     await tellOnce(deps, runtime, { job, kind: staged.kind, lick }, context);
     return ending(runtime, { state: 'failed', note: staged.problem }, context, staged.kind);
   }
+  for (const saved of staged.waiting) await tell(deps, job, waitLick(job, saved), context);
   return ahead(
     runtime,
     {

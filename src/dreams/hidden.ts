@@ -13,17 +13,21 @@ export type Place = Pick<Copy, 'live' | 'source' | 'owner'> & {
   name: string;
   saved: string;
   lock: string;
+  proof?: string;
 };
+
+export const OTHER = 'another folder is there now';
 
 export const rel = (base: string, parent: string) => `"${base}"/${quote(parent)}`;
 
-const inOwn = ({ live, name }: Place) =>
+const inOwn = ({ live, source, name, proof = name }: Place) =>
   [
     'set -e',
-    'umask 022',
+    `umask ${source ? '077' : '022'}`,
     `root=$(realpath -e -- ${quote(live)})`,
     `[ "$root" = ${quote(live)} ] || { echo "it leads to $root now" >&2; exit 1; }`,
     `hidden="$root"/${quote(name)}`,
+    `[ -d "$root"/${quote(proof)} ] || { echo ${quote(OTHER)} >&2; exit 1; }`,
     'safe() { local seen=0; while IFS= read -r -d "" at; do seen=$((seen + 1)); case "$at/" in "$root"/*) ;; *) echo "$at is outside $root" >&2; return 1 ;; esac; done < <(realpath -mz -- "$@"); [ "$seen" = $# ]; }',
     'taken() { [ -e "$1" ] || [ -L "$1" ]; }',
     'same() { local at got want=() paths=(); for ((at = 1; at < $#; at += 2)); do want+=("${@:at:1}  ${@:at+1:1}"); paths+=("${@:at+1:1}"); [ ! -L "${@:at+1:1}" ] || return 1; done; mapfile -d "" -t got < <(sha256sum -z -- "${paths[@]}" 2>/dev/null); [ "${#got[@]}" = "${#want[@]}" ] || return 1; for at in "${!want[@]}"; do [ "${got[at]}" = "${want[at]}" ] || return 1; done; }',
@@ -70,13 +74,17 @@ export async function record(
 const REMOVE =
   'for tries in 1 2 3; do ! rm -rf -- "$hidden" 2>/dev/null || break; sleep 0.2; done; ! taken "$hidden"';
 
+export async function closed(shell: Shell, place: Place, context: Context): Promise<void> {
+  await run(shell, `rm -f -- ${quote(`${PENDING}/${place.name}`)}`, context);
+}
+
 export async function removed(shell: Shell, place: Place, context: Context): Promise<void> {
+  await record(shell, place, 'settled', context);
   const gone = await asOwner(shell, place, [REMOVE], context).then(
     () => true,
     () => false
   );
-  if (gone) await run(shell, `rm -f -- ${quote(`${PENDING}/${place.name}`)}`, context);
-  else await record(shell, place, 'settled', context);
+  if (gone) await closed(shell, place, context);
 }
 
 export const copies = (from: string, to: string, paths: readonly string[]): string[] =>
@@ -119,13 +127,28 @@ export async function lent(
     await rooted(shell, `set -e\numask 077\nto=${quote(to)}\n${some}`, 'the old text', context);
 }
 
-export const undoOf = (key: string) => `${HIDDEN}${key}-undo`;
+const undoFor = (key: string) => `${HIDDEN}${key}-undo-`;
 
-export async function hiddenOf(shell: Shell, key: string, context: Context): Promise<string[]> {
+export const undoOf = (key: string, saved: string) =>
+  `${undoFor(key)}${saved.slice(saved.lastIndexOf('-') + 1)}`;
+
+export const isUndo = (key: string, name: string) => name.startsWith(undoFor(key));
+
+export async function hiddenOf(
+  shell: Shell,
+  key: string,
+  saved: string,
+  context: Context
+): Promise<{ name: string; settled: boolean }[]> {
   const script = [
     'shopt -s dotglob nullglob',
-    `for at in ${quote(PENDING)}/${quote(`${HIDDEN}${key}-`)}*; do read -r state < "$at" || :; [ "$state" = settled ] || echo "\${at##*/}"; done`,
+    `for at in ${quote(PENDING)}/${quote(`${HIDDEN}${key}-`)}*; do mapfile -t of < "$at"; [ "\${of[4]}" != ${quote(saved)} ] || echo "\${of[0]} \${at##*/}"; done`,
   ].join('\n');
   const { out } = await run(shell, script, context);
-  return out.split('\n').filter((name) => name && name !== undoOf(key));
+  return out
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => line.split(' ') as [string, string])
+    .filter(([, name]) => !isUndo(key, name))
+    .map(([state, name]) => ({ name, settled: state === 'settled' }));
 }

@@ -183,10 +183,13 @@ export const folders = () => {
       'the cone user'
     );
     await window.kernel.users.add({ name: 'other' });
+    await window.mountFolder(given);
+  };
+  window.mountFolder = async (given) => {
     const [uid, gid] = (await window.sh('id -u cone; id -g cone')).stdout.trim().split('\n');
     await window.kernel.mount({
       type: given.host ? 'hostfs' : 'fsa',
-      source: given.host ? 'device/kb' : 'none',
+      source: given.host ? 'device/kb' : (given.source ?? 'none'),
       target: '/mnt/kb',
       options: { uid, gid, ...(given.host ? {} : { umask: given.umask ?? '077' }) },
     });

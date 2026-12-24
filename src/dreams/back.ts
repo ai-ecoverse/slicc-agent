@@ -1,8 +1,9 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
-import { asOwner, copies, lent, modeLines, type Place, rel, removed } from './hidden.ts';
+import { asOwner, closed, copies, lent, modeLines, type Place, rel, removed } from './hidden.ts';
 import { run, type Shell } from './kernel.ts';
 import { loose } from './plan.ts';
+import { proofMade, proven } from './same.ts';
 import { COPIES, madeIn, nameOf, noteBeside, SAVED, savedIn, savedModes } from './saved.ts';
 import { batched, packed, parentOf, quoted, rooted } from './script.ts';
 import { look, type Seen, type Tree, tree, treeIf, treeOf } from './trees.ts';
@@ -217,7 +218,13 @@ async function restored(
 }
 
 export async function putBack(shell: Shell, place: Place, context: Context): Promise<string[]> {
+  const there = await proven(shell, place, context);
   const { files } = await savedIn(shell, place.saved, context);
+  if (!there && !files.size) {
+    await closed(shell, place, context);
+    return [];
+  }
+  if (!there) await proofMade(shell, place, context);
   const made = await madeIn(shell, place.saved, context);
   const source: Source = { files, from: `${place.saved}/files`, made, undo: true };
   const beside = await restored(shell, place, source, context);
@@ -228,9 +235,14 @@ export async function putBack(shell: Shell, place: Place, context: Context): Pro
 
 export async function settleHidden(
   shell: Shell,
-  place: Place,
+  hidden: Place,
   context: Context
 ): Promise<string[]> {
+  const place = { ...hidden, proof: hidden.name };
+  if (!(await proven(shell, place, context))) {
+    await closed(shell, place, context);
+    return [];
+  }
   const from = `${place.live}/${place.name}/old`;
   const old = (await treeIf(shell, from, context))?.files ?? new Map<string, string>();
   const saved = (await savedIn(shell, place.saved, context)).files;
@@ -239,6 +251,12 @@ export async function settleHidden(
   const beside = files.size ? await restored(shell, place, source, context) : [];
   await removed(shell, place, context);
   return beside;
+}
+
+export async function tidied(shell: Shell, place: Place, context: Context): Promise<void> {
+  const own = { ...place, proof: place.name };
+  if (await proven(shell, own, context, true)) await removed(shell, own, context);
+  else await closed(shell, own, context);
 }
 
 export async function returned(shell: Shell, place: Place, context: Context): Promise<void> {

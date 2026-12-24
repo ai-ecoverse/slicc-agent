@@ -165,6 +165,20 @@ export function problemLick(job: Job, problem: string, more = false): LickEvent 
   };
 }
 
+export function waitLick(job: Job, saved: string): LickEvent {
+  const root = plain(job.root as string);
+  return {
+    channel: 'fswatch',
+    source: `dreams:${root}`,
+    title: `Old files of a dream wait for their folder: ${root}`,
+    text: `Another folder is at ${root} now, so the old files of a dream that didn't finish aren't put back there. They are in ${plain(saved)}/files.`,
+    body: `SLICC puts them back when the right folder is there again. Dreams for the folder that is there now run as usual. To give the old files up, remove the saved folder: sudo rm -r ${plain(saved)}`,
+    target: `cone:${job.cone}`,
+    severity: 'warn',
+    eventId: `dreams\n${job.cone}\n${saved}`,
+  };
+}
+
 export function landLick(job: Job): LickEvent {
   const root = plain(job.root as string);
   return {

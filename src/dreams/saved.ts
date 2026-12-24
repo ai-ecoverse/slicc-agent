@@ -14,6 +14,9 @@ export const SAVED = '-saved-';
 export const UNDONE =
   'not every old file is back in the knowledge base yet, so no dream starts there: SLICC tries again when it starts and when the cone has been quiet; the folder must be open and writable and have space';
 
+export const otherText = (dir: string) =>
+  `not every old file is back, because another folder is there now: SLICC writes none of them into that one, and puts them back when the right one is there again; to give them up instead, remove this saved folder: sudo rm -r ${dir}`;
+
 export class NotSaved extends Error {}
 
 export function byParent(paths: readonly string[]): [string, string[]][] {
@@ -75,16 +78,17 @@ export type Originals = {
   files: ReadonlyMap<string, string>;
   modes: ReadonlyMap<string, string>;
   made: ReadonlySet<string>;
+  rest?: ReadonlyMap<string, string>;
 };
 
 export async function save(
   shell: Shell,
-  { dir, live, base, files, modes, made }: Originals,
+  { dir, live, base, files, modes, made, rest = new Map() }: Originals,
   anew: boolean,
   context: Context
 ): Promise<void> {
   const paths = [...files.keys()];
-  const old = `rm -rf -- ${quote(`${dir}/files`)} ${quote(`${dir}/list`)} ${quote(`${dir}/made`)} ${quote(`${dir}/modes`)}`;
+  const old = `rm -rf -- ${quoted(['files', 'list', 'made', 'modes', 'rest'].map((name) => `${dir}/${name}`)).join(' ')}`;
   const lines = [
     ...(anew ? [old] : []),
     `mkdir -p -- ${quote(`${dir}/files`)}`,
@@ -106,6 +110,11 @@ export async function save(
     ...batched(
       [...made].map((hash) => quote(hash)),
       (some) => `printf '%s\\n' ${some} >> ${quote(`${dir}/made`)}`
+    ),
+    `: >> ${quote(`${dir}/rest`)}`,
+    ...batched(
+      quoted([...rest].map(([path, hash]) => `${hash} ./${path}`)),
+      (some) => `printf '%s\\0' ${some} >> ${quote(`${dir}/rest`)}`
     ),
   ];
   try {
@@ -129,6 +138,30 @@ export async function savedIn(shell: Shell, dir: string, context: Context): Prom
 export async function madeIn(shell: Shell, dir: string, context: Context): Promise<Set<string>> {
   const { out } = await run(shell, `cat -- ${quote(`${dir}/made`)} 2>/dev/null`, context);
   return new Set(out.split('\n').filter(Boolean));
+}
+
+export async function restIn(
+  shell: Shell,
+  dir: string,
+  context: Context
+): Promise<ReadonlyMap<string, string> | undefined> {
+  const { code, out } = await run(shell, `cat -- ${quote(`${dir}/rest`)} 2>/dev/null`, context);
+  return code === 0 ? treeOf(out).files : undefined;
+}
+
+export async function noteOther(
+  shell: Shell,
+  dir: string,
+  other: boolean,
+  context: Context
+): Promise<void> {
+  const at = quote(`${dir}/other`);
+  await run(shell, other ? `[ ! -d ${quote(dir)} ] || : > ${at}` : `rm -f -- ${at}`, context);
+}
+
+export async function firstTold(shell: Shell, dir: string, context: Context): Promise<boolean> {
+  const at = quote(`${dir}/told`);
+  return (await run(shell, `[ ! -e ${at} ] && : 2>/dev/null > ${at}`, context)).code === 0;
 }
 
 export async function savedModes(
@@ -180,7 +213,7 @@ export async function pruneSaved(shell: Shell, context: Context): Promise<void> 
   await run(shell, script, context, COPY_SECONDS).catch(() => undefined);
 }
 
-type Row = { at: string; folder: string; dir: string; undone: boolean; beside: string[] };
+type Row = { at: string; folder: string; dir: string; undone: string; beside: string[] };
 
 async function rowsOf(shell: Shell, context: Context): Promise<Row[]> {
   const script = [
@@ -189,7 +222,7 @@ async function rowsOf(shell: Shell, context: Context): Promise<Row[]> {
     ...HELD,
     `for dir in *${SAVED}*; do`,
     '  [ -e "$dir/complete" ] || continue',
-    '  if [[ "$held" == *"/$dir"* ]]; then undone=yes; else undone=; fi',
+    '  if [[ "$held" == *"/$dir"* ]]; then undone=yes; [ ! -e "$dir/other" ] || undone=other; else undone=; fi',
     `  printf '%s\\0' "\${dir##*${SAVED}}" "$(< "$dir/folder")" "$dir" "$undone"`,
     '  if [ -e "$dir/beside" ]; then cat -- "$dir/beside"; fi',
     "  printf '\\0'",
@@ -199,10 +232,10 @@ async function rowsOf(shell: Shell, context: Context): Promise<Row[]> {
   const rows: Row[] = [];
   const parts = out.split('\0');
   for (let at = 0; at + 4 < parts.length; at++) {
-    const [time = '', folder = '', dir = '', undone] = parts.slice(at, at + 4);
+    const [time = '', folder = '', dir = '', undone = ''] = parts.slice(at, at + 4);
     const end = parts.indexOf('', at + 4);
     const beside = [...new Set(parts.slice(at + 4, end))];
-    rows.push({ at: time, folder, dir: `${COPIES}/${dir}`, undone: undone !== '', beside });
+    rows.push({ at: time, folder, dir: `${COPIES}/${dir}`, undone, beside });
     at = end;
   }
   return rows;
@@ -222,7 +255,7 @@ export async function savedRows(shell: Shell | undefined, context: Context): Pro
       `kb ${folder}`,
       new Date(Number(at) * 1000).toISOString(),
       dir,
-      ...(undone ? [UNDONE] : []),
+      ...(undone ? [undone === 'other' ? otherText(dir) : UNDONE] : []),
       ...(beside.length ? [`put back beside newer files: ${beside.join(', ')}`] : []),
     ]
       .map(plainRow)

@@ -128,6 +128,15 @@ export function sealScript(copy: Copy): string {
   ].join('\n');
 }
 
+export async function isThere(
+  shell: Shell,
+  { live, source }: Pick<Copy, 'live' | 'source'>,
+  context: Context
+): Promise<boolean> {
+  const mount = await mounted(shell, live, context);
+  return source ? mount !== null && !mount.empty : mount === null;
+}
+
 export async function isOpen(
   shell: Shell,
   { live, source }: Pick<Copy, 'live' | 'source'>,

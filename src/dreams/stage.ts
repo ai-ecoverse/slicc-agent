@@ -24,10 +24,10 @@ import {
 } from './kernel.ts';
 import { AGAIN, landedNote, notBack } from './note.ts';
 import type { DreamInput, Job } from './prompts.ts';
-import { NotSaved, pruneSaved } from './saved.ts';
+import { firstTold, NotSaved, pruneSaved } from './saved.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
 import type { Outcome } from './state.ts';
-import { sweepHidden } from './sweep.ts';
+import { sweepKey } from './sweep.ts';
 import { dropCopy, type Kept, writeBack } from './write.ts';
 
 type Wrote = { ok: true } | { ok: false; error: { message: string } };
@@ -37,7 +37,7 @@ export async function written(result: Promise<Wrote>): Promise<void> {
   if (!done.ok) throw new Error(done.error.message);
 }
 
-export type Staged = { input: DreamInput; owner: string } | Problem;
+export type Staged = { input: DreamInput; owner: string; waiting: string[] } | Problem;
 
 export type Staging = {
   job: Job;
@@ -130,16 +130,19 @@ export async function stageBundle(
   try {
     const env = await kernel.user(bundle, job.cone);
     await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
-    const [pending] = (await sweepHidden(kernel.root, BACKGROUND_CONTEXT)).filter(
-      ({ key }) => key === bundle.key
-    );
+    const left = await sweepKey(kernel.root, bundle.key, BACKGROUND_CONTEXT);
+    const pending = left.find(({ other }) => !other);
     if (pending)
       throw Object.assign(
         new Error(`${notBack(pending.live, pending.why)} They are in ${pending.saved}/files.`),
         { code: 'not back' }
       );
     const copy = await makeCopy(kernel.root, bundle, from, context);
-    return await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);
+    const staged = await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);
+    const waiting: string[] = [];
+    for (const { saved, other } of left)
+      if (other && (await firstTold(kernel.root, saved, context))) waiting.push(saved);
+    return { ...staged, waiting };
   } catch (error) {
     await undone(kernel, job, site);
     throw error;
@@ -157,7 +160,7 @@ async function stageSources(
   staging: Staging,
   { bundle, env, owner, copy }: Target,
   context: Context
-): Promise<Staged> {
+): Promise<{ input: DreamInput; owner: string }> {
   const { job } = staging;
   const [marked = '', turns = ''] = await sourcesOf(staging, context);
   const dir = `${bundle.home}/${SOURCES}`;

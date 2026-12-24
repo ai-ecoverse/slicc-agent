@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
-import { putBack, returned, settleHidden } from './back.ts';
+import { putBack, returned, settleHidden, tidied } from './back.ts';
 import { type Copy, isOpen, lockOf, removeCopy, sealScript } from './copy.ts';
 import {
   asOwner,
@@ -9,15 +9,16 @@ import {
   hiddenOf,
   lent,
   modeLines,
-  PENDING,
   type Place,
   record,
   rel,
+  removed,
   undoOf,
 } from './hidden.ts';
 import { run, type Shell } from './kernel.ts';
 import { landedNote } from './note.ts';
 import { changedBy, loose, type Plan, planOf, type Step, unseenIn, type Why } from './plan.ts';
+import { knows, OtherFolder, proofMade, proven } from './same.ts';
 import { byParent, modesOf, nameOf, newSaved, save, savedIn } from './saved.ts';
 import { batched, COPY_SECONDS, packed, parentOf, quoted, rooted } from './script.ts';
 import { look, names, type Seen, type Tree, tree, treeOf } from './trees.ts';
@@ -123,11 +124,13 @@ async function staged(
   const write = changedBy(base, made)
     .filter((path) => made.files.has(path) && made.files.get(path) !== live.files.get(path))
     .sort((a, b) => Number(live.files.has(b)) - Number(live.files.has(a)));
-  await record(shell, place, 'hidden', context);
+  await record(shell, place, 'settled', context);
   const start =
     'mkdir -- "$hidden" && mkdir -- "$hidden/new" "$hidden/old" "$hidden/back" && echo x > "$hidden/tried"';
   const tries = batched(quoted(write), (some) => `${TRY}\ntry ${some}`);
-  await asOwner(shell, place, [start, ...tries], context);
+  await asOwner(shell, place, [start], context);
+  await record(shell, place, 'hidden', context);
+  await asOwner(shell, place, tries, context);
   const under = `${place.live}/${place.name}/new`;
   const taken = await names(shell, under, context);
   const fit = write.filter((path) => taken.files.has(path));
@@ -198,7 +201,13 @@ async function attempt(
   return plan;
 }
 
-type Notes = { saved: string; begun: boolean; before: boolean; complete: boolean };
+type Notes = {
+  saved: string;
+  begun: boolean;
+  before: boolean;
+  complete: boolean;
+  done: string;
+};
 
 async function notesOf(shell: Shell, copy: Copy, context: Context): Promise<Notes> {
   const script = [
@@ -206,10 +215,11 @@ async function notesOf(shell: Shell, copy: Copy, context: Context): Promise<Note
     'if [ -e saved ]; then saved=$(< saved); else saved=; fi',
     'echo "$saved"',
     'for note in begun before "$saved/complete"; do if [ -e "$note" ]; then echo yes; else echo; fi; done',
+    'if [ -e done ]; then cat -- done; fi',
   ].join('\n');
   const { out } = await run(shell, script, context);
-  const [saved = '', begun = '', before = '', complete = ''] = out.split('\n');
-  return { saved, begun: begun !== '', before: before !== '', complete: complete !== '' };
+  const [saved = '', begun, before, complete, done = ''] = out.split('\n');
+  return { saved, begun: !!begun, before: !!before, complete: !!complete, done };
 }
 
 async function firstLook(shell: Shell, copy: Copy, notes: Notes, context: Context): Promise<Tree> {
@@ -295,13 +305,19 @@ function originals({ base, made, before }: Trees): Map<string, string> {
 
 async function savedFor(shell: Shell, copy: Copy, trees: Trees, notes: Notes, context: Context) {
   const files = originals(trees);
+  const changed = new Set(changedBy(trees.base, trees.made));
+  const rest = new Map(
+    [...trees.base.files].filter(
+      ([path, hash]) => !changed.has(path) && trees.before.files.get(path) === hash
+    )
+  );
   const dir =
     notes.saved || (await newSaved(shell, nameOf(atOf(copy)), `${atOf(copy)}/saved`, context));
   const modes = await modesOf(shell, copy.live, [...files.keys()], context);
   if (!notes.complete)
     await save(
       shell,
-      { dir, live: copy.live, base: copy.base, files, modes, made: oursIn(trees, files) },
+      { dir, live: copy.live, base: copy.base, files, modes, made: oursIn(trees, files), rest },
       true,
       context
     );
@@ -311,12 +327,22 @@ async function savedFor(shell: Shell, copy: Copy, trees: Trees, notes: Notes, co
 async function opened(shell: Shell, copy: Copy, notes: Notes, context: Context): Promise<Trees> {
   if (!(await isOpen(shell, copy, context)))
     throw new Error(copy.source ? "the folder isn't open" : 'another folder is mounted over it');
-  const [base, made, before] = await Promise.all([
+  const [base, made] = await Promise.all([
     tree(shell, copy.base, context),
     tree(shell, copy.dir, context),
-    firstLook(shell, copy, notes, context),
   ]);
-  return { base, made, before };
+  if (!notes.begun) await sameAs(shell, copy, base, context);
+  else {
+    const place = undoing(copy, notes.saved);
+    if (!(await proven(shell, place, context))) await proofMade(shell, place, context);
+  }
+  return { base, made, before: await firstLook(shell, copy, notes, context) };
+}
+
+async function sameAs(shell: Shell, copy: Copy, base: Tree, context: Context): Promise<void> {
+  if (!copy.source || (await knows(shell, copy.live, base.files, context))) return;
+  const { files } = await tree(shell, copy.live, context);
+  if (base.files.size || files.size) throw new OtherFolder();
 }
 
 const placeOf = (copy: Copy, name: string, saved: string): Place => ({
@@ -324,15 +350,34 @@ const placeOf = (copy: Copy, name: string, saved: string): Place => ({
   name,
   saved,
   lock: lockOf(copy),
+  proof: undoOf(keyOf(copy), saved),
 });
 
 const keyOf = (copy: Copy) => nameOf(atOf(copy));
 
-const undoing = (copy: Copy, saved: string) => placeOf(copy, undoOf(keyOf(copy)), saved);
+const undoing = (copy: Copy, saved: string) => placeOf(copy, undoOf(keyOf(copy), saved), saved);
 
 async function hiddenPlaces(shell: Shell, copy: Copy, saved: string, context: Context) {
-  const all = await hiddenOf(shell, keyOf(copy), context);
-  return all.map((name) => placeOf(copy, name, saved));
+  const all = await hiddenOf(shell, keyOf(copy), saved, context);
+  return all.map(({ name, settled }) => ({ ...placeOf(copy, name, saved), settled }));
+}
+
+async function start(
+  shell: Shell,
+  copy: Copy,
+  base: Tree,
+  saved: string,
+  context: Context
+): Promise<void> {
+  const place = undoing(copy, saved);
+  await record(shell, place, 'settled', context);
+  await proofMade(shell, place, context);
+  try {
+    await sameAs(shell, copy, base, context);
+  } catch (error) {
+    await removed(shell, place, context);
+    throw error;
+  }
 }
 
 async function begin(shell: Shell, copy: Copy, saved: string, context: Context): Promise<void> {
@@ -362,10 +407,36 @@ async function tried(
 
 type Cleared = Pick<Landed, 'beside' | 'pending'>;
 
-async function ended(shell: Shell, copy: Copy, context: Context): Promise<string> {
-  const at = quote(`${PENDING}/${undoOf(keyOf(copy))}`);
-  const { code, err } = await run(shell, `rm -f -- ${at} && [ ! -e ${at} ]`, context);
-  return code === 0 ? '' : err.trim() || "it couldn't be finished";
+async function ended(
+  shell: Shell,
+  copy: Copy,
+  result: Landed & { at: string },
+  context: Context
+): Promise<string> {
+  const { at: saved, ...landed } = result;
+  const at = quote(`${atOf(copy)}/done`);
+  try {
+    const script = `printf '%s' ${quote(JSON.stringify(landed))} > ${at}.part && mv -T -- ${at}.part ${at}`;
+    await rooted(shell, script, "the dream's end", context);
+    await record(shell, undoing(copy, saved), 'settled', context);
+    return '';
+  } catch (error) {
+    await rooted(shell, `rm -f -- ${at}`, "the dream's end", context);
+    return (error as Error).message;
+  }
+}
+
+async function endedBefore(
+  shell: Shell,
+  copy: Copy,
+  { saved, done }: Notes,
+  context: Context
+): Promise<Landed | undefined> {
+  if (!done) return undefined;
+  await record(shell, undoing(copy, saved), 'settled', context);
+  const open = await isOpen(shell, copy, context).catch(() => false);
+  const end = open ? await cleared(shell, copy, { saved, done: true }, context) : {};
+  return { ...(JSON.parse(done) as Landed), ...end };
 }
 
 async function cleared(
@@ -377,11 +448,14 @@ async function cleared(
   const beside: string[] = [];
   try {
     if (!done) beside.push(...(await putBack(shell, undoing(copy, saved), context)));
-    for (const place of await hiddenPlaces(shell, copy, saved, context))
-      beside.push(...(await settleHidden(shell, place, context)));
+    for (const { settled, ...place } of await hiddenPlaces(shell, copy, saved, context))
+      if (settled) await tidied(shell, place, context).catch(() => undefined);
+      else beside.push(...(await settleHidden(shell, place, context)));
+    if (done) await tidied(shell, undoing(copy, saved), context);
     return { beside, pending: '' };
   } catch (error) {
-    return { beside, pending: (error as Error).message };
+    const owed = !done || !(error instanceof OtherFolder);
+    return { beside, pending: owed ? (error as Error).message : '' };
   }
 }
 
@@ -429,18 +503,22 @@ export async function writeBack(shell: Shell, copy: Copy, context: Context): Pro
     async () => {
       await rooted(shell, sealScript(copy), "the dream's copy", context);
       const notes = await notesOf(shell, copy, context);
+      const known = await endedBefore(shell, copy, notes, context);
+      if (known) return known;
       const trees = await opened(shell, copy, notes, context);
       if (!changedBy(trees.base, trees.made).length) return { ...NOTHING, left: unseenOf(trees) };
       for (const place of await hiddenPlaces(shell, copy, notes.saved, context))
         await returned(shell, place, context);
       const { saved, modes, size } = await savedFor(shell, copy, trees, notes, context);
       const keeps = await keepsOf(shell, copy, trees, context);
+      if (!notes.begun) await start(shell, copy, trees.base, saved, context);
       await begin(shell, copy, saved, context);
       const work = { ...trees, modes, keeps };
       const { plan, stopped } = await tried(shell, copy, work, saved, context);
       const first = await finished(shell, copy, trees, { plan, saved }, context);
       const whole = plan !== undefined && !first.lost.length && !first.gone.length;
-      const open = whole ? await ended(shell, copy, context) : '';
+      const result = { ...NOTHING, ...first, saved: size + first.lost.length > 0 ? saved : '' };
+      const open = whole ? await ended(shell, copy, { ...result, at: saved }, context) : '';
       const done = whole && !open;
       const end = await cleared(shell, copy, { saved, done }, context);
       const after = done
@@ -459,6 +537,7 @@ async function givenUp(shell: Shell, copy: Copy, context: Context): Promise<Land
   const { saved } = notes;
   if (!saved || !notes.begun) return NOTHING;
   await run(shell, sealScript(copy), context);
+  if (await endedBefore(shell, copy, notes, context)) return NOTHING;
   return safely(
     shell,
     copy,
