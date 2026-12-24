@@ -126,3 +126,16 @@ export const HOLDING_MV = [
   'esac',
   'exec mv "$@"',
 ].join('\n');
+
+export const MIXED = {
+  steps: dreamOf(
+    'mv note-5.md moved.md; echo new > new.md; echo more >> old.md; rm gone.md; mv sub/Case.md sub/case.md'
+  ),
+  files: { 'note-5.md': 'five', 'old.md': 'old', 'gone.md': 'gone', 'sub/Case.md': 'case' },
+  after: { 'moved.md': 'five', 'new.md': 'new', 'old.md': 'oldmore', 'sub/case.md': 'case' },
+};
+
+export const KEPT = 'Kept as changed in /mnt/kb/wiki during the dream:';
+export const WAITS = 'So no old text was removed, and these are as before:';
+export const SAVED =
+  'The files as they were before are in SAVED for 30 days. The next dream files these turns again.';

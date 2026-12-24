@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { launch, staged } from './chrome.mjs';
 import { folderSettings, keyOf } from './fixtures/dreams.mjs';
-import { dreamOf, HOLDING_MV, KB, opening } from './fixtures/write-back.mjs';
+import { dreamOf, KB, KEPT, opening, SAVED, WAITS } from './fixtures/write-back.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -93,124 +93,6 @@ test("dreams: a name a linked folder can't hold is named as not written, and the
   );
   assert.deepEqual(seen.folder, { 'note.md': 'note', 'gone.md': 'gone', 'fine.md': 'fine' });
 });
-
-const MIXED = {
-  steps: dreamOf(
-    'mv note-5.md moved.md; echo new > new.md; echo more >> old.md; rm gone.md; mv sub/Case.md sub/case.md'
-  ),
-  files: { 'note-5.md': 'five', 'old.md': 'old', 'gone.md': 'gone', 'sub/Case.md': 'case' },
-  after: { 'moved.md': 'five', 'new.md': 'new', 'old.md': 'oldmore', 'sub/case.md': 'case' },
-};
-const STOPS = [
-  ['the new contents are put aside', 'write', 'before'],
-  ['an edited file is replaced', 'new/old\\.md wiki/old', 'after'],
-  ['a moved file appears', 'new/moved\\.md wiki/', 'before'],
-  ['a new file appears', 'new/new\\.md wiki/', 'after'],
-  ['the old name of a renamed file goes', 'wiki/sub/Case\\.md .*old/', 'after'],
-  ['the new name of a renamed file appears', 'new/sub/case\\.md wiki/', 'before'],
-  ['a removed file goes', 'wiki/gone\\.md .*old/', 'after'],
-  ['the old name of a moved file goes', 'wiki/note-5\\.md .*old/', 'before'],
-  ['the last leftovers go', 'unlink .*old/note-5\\.md', 'after'],
-];
-
-for (const [what, at, how] of STOPS)
-  test(`dreams: a write-back into a linked folder that stops while ${what} is finished after a restart and loses nothing`, async (t) => {
-    const page = await opened(t);
-    const seen = await staged(
-      page,
-      'the stopped write-back',
-      async (given) => {
-        window.kb = given.kb;
-        await window.bootFolder(given);
-        await window.fill(given.files);
-        window.holding = given.stop;
-        await window.sh('memory dream', 'cone');
-        await when([every(100)], () => window.heldAt(), 'the stop');
-        await window.owner.restart();
-        window.letGo();
-        await window.ended();
-        const out = {
-          row: await window.row(),
-          folder: await window.inFolder(),
-          saved: await window.inSaved(),
-        };
-        await window.owner.release();
-        return out;
-      },
-      {
-        ...MIXED,
-        kb: KB,
-        names: 'case',
-        host: true,
-        stop: { at, how },
-        prepare: folderSettings([]),
-        extra: [['persist', '/.slicc/test-dream-stop']],
-      }
-    );
-    assert.deepEqual(seen, { row: ['done', 'Filed.'], folder: MIXED.after, saved: MIXED.files });
-  });
-
-for (const kb of ['/home/cone/kb', '/srv/kb'])
-  for (const [what, hold] of [
-    ['a moved file appears', '/new//moved.md'],
-    ['an edited file is replaced', '/new//old.md'],
-    ['the old names go', '/note-5.md'],
-  ])
-    test(`dreams: a write-back into ${kb} that is killed while ${what} is finished after a restart and loses nothing`, async (t) => {
-      const page = await opened(t);
-      const seen = await staged(
-        page,
-        'the killed write-back',
-        async (given) => {
-          window.kb = given.kb;
-          await window.boot(given.steps, 'enforce', given.prepare, given.extra);
-          await when(
-            [every(200)],
-            async () =>
-              (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
-            'the cone user'
-          );
-          await window.sh(
-            `mkdir -p /usr/local/bin ${given.kb} && chown cone:cone ${given.kb} && printf '%s' '${given.mv}' > /usr/local/bin/mv && chmod 755 /usr/local/bin/mv && printf '%s' '${given.hold}' > /tmp/hold && chmod 644 /tmp/hold`
-          );
-          const lines = Object.entries(given.files).map(
-            ([path, text]) => `mkdir -p "$(dirname '${path}')" && printf '%s' '${text}' > '${path}'`
-          );
-          await window.sh(`cd ${given.kb} && ${lines.join(' && ')}`, 'cone');
-          await window.closeGate('gate');
-          await window.sh('memory dream', 'cone');
-          await when(
-            [every(200)],
-            async () => (await window.sh('test -s /tmp/held')).status === 0,
-            'the held step'
-          );
-          await window.owner.restart();
-          await window.sh('kill -9 $(cat /tmp/held /var/lib/slicc/agent/dreams/*.pid)');
-          await window.ended();
-          const out = {
-            row: await window.row(),
-            folder: await window.inFolder(),
-            saved: await window.inSaved(),
-          };
-          await window.owner.release();
-          return out;
-        },
-        {
-          ...MIXED,
-          kb,
-          hold,
-          mv: HOLDING_MV,
-          prepare: folderSettings([], kb),
-          extra: [['persist', '/.slicc/test-dream-killed']],
-        }
-      );
-      assert.deepEqual(seen, { row: ['done', 'Filed.'], folder: MIXED.after, saved: MIXED.files });
-    });
-
-const KEPT = 'Kept as changed in /mnt/kb/wiki during the dream:';
-const WAITS = 'So no old text was removed, and these are as before:';
-const SAVED =
-  'The files as they were before are in SAVED for 30 days. The next dream files these turns again.';
 
 test("dreams: the next dream is told which files the last one couldn't write and why, and after it has written everything the one after that isn't", async (t) => {
   const page = await opened(t);
@@ -382,66 +264,6 @@ test('dreams: hidden files in a bundle are neither shown to a dream nor changed 
     'sub/gone/old.md': 'old',
     'note.md': 'note',
     'shown.md': 'note.md\nshown.md\nsub\ngone',
-  });
-});
-
-test('dreams: a file that is new, changed or gone in the folder while a dream runs or is written back stays as it is, is named, and then nothing is removed, also when SLICC restarts meanwhile', async (t) => {
-  const page = await opened(t);
-  const seen = await staged(
-    page,
-    'the busy folder',
-    async (given) => {
-      window.kb = given.kb;
-      await window.bootFolder(given);
-      await window.fill(given.files);
-      await window.closeGate('looked');
-      window.holding = { at: 'write', how: 'late' };
-      await window.sh('memory dream', 'cone');
-      const copied = '/var/lib/slicc/agent/dreams/*/bundle/moved.md';
-      await window.atWork(`cat ${copied}`, 'five', 'dream at work');
-      await window.sh(
-        `echo mine > ${given.kb}/both.md; echo theirs > ${given.kb}/moved.md`,
-        'cone'
-      );
-      window.letGo();
-      window.holding = { at: 'write', how: 'late' };
-      await window.openGate('looked');
-      await when([every(100)], () => window.heldAt(), 'the write-back');
-      await window.sh(`rm ${given.kb}/vanished.md`, 'cone');
-      await window.owner.restart();
-      window.letGo();
-      await window.ended();
-      const out = { row: await window.row(), folder: await window.inFolder() };
-      await window.owner.release();
-      return out;
-    },
-    {
-      kb: KB,
-      host: true,
-      steps: dreamOf(
-        'echo dreamt > both.md; echo dreamt > edited.md; echo more >> longer.md; echo dreamt > vanished.md; mv note-5.md moved.md; cat /tmp/looked'
-      ),
-      files: {
-        'both.md': 'old',
-        'edited.md': 'old',
-        'longer.md': 'old\n',
-        'vanished.md': 'old',
-        'note-5.md': 'five',
-      },
-      prepare: folderSettings([]),
-      extra: [['persist', '/.slicc/test-dream-busy']],
-    }
-  );
-  assert.deepEqual(seen.row, [
-    'done',
-    `Filed. ${KEPT} both.md, moved.md, vanished.md. ${WAITS} edited.md, note-5.md. ${SAVED}`,
-  ]);
-  assert.deepEqual(seen.folder, {
-    'both.md': 'mine',
-    'edited.md': 'old',
-    'longer.md': 'old\nmore',
-    'moved.md': 'theirs',
-    'note-5.md': 'five',
   });
 });
 
