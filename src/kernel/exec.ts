@@ -149,6 +149,10 @@ export async function sweep(
   }
 }
 
+export function stopNow(process: Pick<KernelProcess, 'signal'>): void {
+  void Promise.resolve(process.signal('SIGKILL')).catch(() => undefined);
+}
+
 function guard(
   process: KernelProcess,
   options: ShellExecOptions | undefined,
@@ -342,7 +346,7 @@ export async function execute(
   const watch = guard(process, options, context, () => {
     if (release()) return;
     if (join) killing = sweep(client, process);
-    else void Promise.resolve(process.signal('SIGKILL'));
+    else stopNow(process);
   });
   over = () => watch.stop('held');
   if (overflowed) over();
