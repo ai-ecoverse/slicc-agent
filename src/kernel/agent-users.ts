@@ -6,12 +6,13 @@ import { IMPORTS_DIR } from '../freezer/paths.ts';
 import type { GelatiereAttach } from '../gelatiere/index.ts';
 import {
   AGENT_DIR,
+  agentOfUser,
   type Layout,
   LEGACY,
   ROOT_HOME,
   ROOT_USER,
-  SESSIONS,
   SHARED_DIR,
+  sessionsScript,
   usersLayout,
 } from '../layout.ts';
 import type { LickTarget } from '../licks/lick.ts';
@@ -32,7 +33,7 @@ import {
 } from './accounts.ts';
 import type { KernelClient } from './client.ts';
 import { type EnvRoute, type EnvTargetLike, HOME, quote, SliccKernelEnv } from './env.ts';
-import type { UserClients } from './users.ts';
+import type { UserClient, UserClients } from './users.ts';
 
 export interface AgentUsers {
   readonly accounts: Accounts;
@@ -108,16 +109,21 @@ export function legacyCwd(state: Readonly<AgentsState>, agentId: string, cwd: st
 
 export function spoolScript(user: string, dir: string): string {
   const at = quote(dir);
-  const made = `mkdir -p ${at}/in ${at}/out`;
-  if (user === ROOT_USER) return made;
-  return `${made} && chown -R ${quote(`${user}:${user}`)} ${at} && chmod 700 ${at} ${at}/in ${at}/out`;
+  const all = `${at}/in ${at}/out ${at}`;
+  if (user === ROOT_USER) return `mkdir -p -- ${all} && chmod 700 -- ${all}`;
+  const old = quote(`${dir.slice(0, dir.lastIndexOf('/'))}/.old-XXXXXXXX`);
+  return [
+    `if [ -e ${at} ] || [ -L ${at} ]; then`,
+    `  old=$(mktemp -d ${old}) && mv -T -- ${at} "$old/was"; rm -rf -- "$old"`,
+    'fi',
+    `mkdir -m 700 -- ${at} ${at}/in ${at}/out && chown -h -- ${quote(`${user}:${user}`)} ${all}`,
+  ].join('\n');
 }
 
 const spoolPaths = (dir: string) => [dir, `${dir}/in`, `${dir}/out`];
 
 export function spoolReady(spool: Spool, found: ReadonlyMap<string, string>): boolean {
   const [dir, ...inner] = spoolPaths(spool.dir);
-  if (spool.user === ROOT_USER) return inner.every((path) => found.has(path));
   const want = `${spool.user}:${spool.user}\t700`;
   return [dir, ...inner].every((path) => found.get(path) === want);
 }
@@ -158,8 +164,12 @@ export async function prepareSpools(
   );
   const missing = spools.filter((spool) => !spoolReady(spool, found));
   if (!missing.length) return;
+  const parents = new Set(missing.map(({ dir }) => dir.slice(0, dir.lastIndexOf('/'))));
   await root.exec(
-    missing.map(({ user, dir }) => spoolScript(user, dir)).join('\n'),
+    [
+      ...[...parents].map((parent) => `mkdir -p -- ${quote(parent)}`),
+      ...missing.map(({ user, dir }) => spoolScript(user, dir)),
+    ].join('\n'),
     undefined,
     context
   );
@@ -176,7 +186,12 @@ export function agentUsers(
   const state = () => agents()?.state() ?? { cones: {}, active: 'cone', next: 2, scoops: {} };
   const envOf = async (agentId: string, home: string) =>
     new SliccKernelEnv(await accounts.client(agentId), { cwd: home });
-  const layout = usersLayout(state, envOf, root, mode === 'enforce');
+  const placing = {
+    exec: root.exec.bind(root),
+    lstat: (path: string) => client.fs.lstat(path),
+    uidOf: async (user: string) => (await pool.users.list()).find(({ name }) => name === user)?.uid,
+  };
+  const layout = usersLayout(state, envOf, placing, mode === 'enforce');
   let ready: () => void = () => undefined;
   const started = new Promise<void>((resolve) => {
     ready = resolve;
@@ -285,6 +300,14 @@ export function agentUsers(
     spools: {
       users: () => [ROOT_USER, ...wanted(state()).map((entry) => entry.spec.name)],
       prepare: (spools, context) => prepareSpools(root, spools, context),
+      async open(user) {
+        const agentId = agentOfUser(state(), user);
+        if (!agentId) throw new Error(`there is no agent for ${user}`);
+        const own: UserClient = await accounts.client(agentId);
+        if (agentId.startsWith(CONE_PREFIX))
+          void layout.ownSessions(user, BACKGROUND_CONTEXT).catch(() => undefined);
+        return { env: new SliccKernelEnv(own, { cwd: homeOf(user) }), ended: own.closed };
+      },
     },
     async route(target) {
       await started;
@@ -296,7 +319,7 @@ export function agentUsers(
     },
     async start(opened) {
       await root.exec(
-        `mkdir -p ${SESSIONS.tmp} ${AGENT_DIR} ${SHARED_DIR} ${IMPORTS_DIR} && chmod 1777 ${SESSIONS.tmp} && chmod 755 ${AGENT_DIR} && chmod 700 ${SHARED_DIR} ${IMPORTS_DIR}`,
+        `mkdir -p ${AGENT_DIR} ${SHARED_DIR} ${IMPORTS_DIR} && chmod 755 ${AGENT_DIR} && chmod 700 ${SHARED_DIR} ${IMPORTS_DIR}\n${sessionsScript(ROOT_USER)}`,
         undefined,
         BACKGROUND_CONTEXT
       );

@@ -260,6 +260,27 @@ async function userPackageTargets(env: ExecutionEnv, using: Context) {
   return [{ path }];
 }
 
+async function loadHomes(
+  { people, trust }: Pick<SkillsAttach, 'people' | 'trust'>,
+  tail: readonly SkillRoot[],
+  left: Set<string>,
+  context: Context
+): Promise<{ skills: Map<string, Skill[]>; problems: Diagnostic[] }> {
+  const loaded = new Map<string, Skill[]>();
+  const all: Diagnostic[] = [];
+  for (const home of people?.homes() ?? []) {
+    const files = await people?.envOf(home);
+    if (!files) continue;
+    const { roots, problems } = await ownRoots(files, { home }, tail, context);
+    const found = await loadSkills(files, roots, context, settling(trust, files, context, left));
+    const skills = await labelPackages(files, found.skills, context);
+    if (!people?.homes().includes(home)) continue;
+    loaded.set(home, skills);
+    all.push(...problems, ...found.diagnostics);
+  }
+  return { skills: loaded, problems: all };
+}
+
 export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
   let current: Skill[] = [];
   let own = new Map<string, Skill[]>();
@@ -301,21 +322,9 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
           settling(options.trust, env, using, out)
         );
         loaded.diagnostics.unshift(...shared.problems);
-        const homesLoaded = new Map<string, Skill[]>();
-        for (const at of homes()) {
-          const files = await options.people?.envOf(at);
-          if (!files) continue;
-          const theirs = await ownRoots(files, { home: at }, tail, using);
-          const found = await loadSkills(
-            files,
-            theirs.roots,
-            using,
-            settling(options.trust, files, using, out)
-          );
-          homesLoaded.set(at, await labelPackages(files, found.skills, using));
-          loaded.diagnostics.push(...theirs.problems, ...found.diagnostics);
-        }
-        own = homesLoaded;
+        const theirs = await loadHomes(options, tail, out, using);
+        loaded.diagnostics.push(...theirs.problems);
+        own = theirs.skills;
         left = out;
         const key = JSON.stringify(
           [...own].map(([at, skills]) => [

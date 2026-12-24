@@ -8,6 +8,7 @@ export const CONTROL_DIR = '/var/lib/slicc/agent/requests';
 export const PROTOCOL = 'slicc-agent/2';
 export const PROTOCOL_MARK = 'slicc-agent/';
 export const STALE_MS = 10 * 60_000;
+export const MOST_BYTES = 16 * 1024 * 1024;
 const COMMAND_NAMES = new Set(['subagent', 'memory', 'gelatiere', 'freezer', 'models', 'panel']);
 
 export interface Request {
@@ -156,6 +157,12 @@ export function controlPlane(
     if (handled.has(id)) return;
     handled.add(id);
     try {
+      const found = await env.fileInfo(`${requests}/${id}`, context);
+      if (!found.ok || found.value.kind !== 'file') return;
+      if (found.value.size > MOST_BYTES) {
+        await answer(id, { code: 2, out: 'agent: this request is larger than 16 MB\n' }, context);
+        return;
+      }
       const bytes = await env.readBinaryFile(`${requests}/${id}`, context);
       if (!bytes.ok) return;
       await env.writeFile(`${responses}/${id}.ack`, '', context);

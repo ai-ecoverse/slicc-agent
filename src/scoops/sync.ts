@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { ConversationId, EntryRecord, TaskId } from '@earendil-works/pi-durable';
 import { answerText } from '../agent.ts';
 import type { ScoopRecord } from '../agents.ts';
+import { scoopUser } from '../kernel/accounts.ts';
 import { quote } from '../kernel/env.ts';
 import { resolve } from '../kernel/paths.ts';
 import {
@@ -25,6 +26,8 @@ import type { Request } from './requests.ts';
 import type { Answer } from './service.ts';
 
 export { SESSIONS } from '../layout.ts';
+
+import { envOf } from '../layout.ts';
 
 type Ending = 'cancel' | 'detach';
 
@@ -108,8 +111,8 @@ async function archive(
   const { entries } = await conversation.context(context);
   const dir = deps.layout.sessions(kept, user);
   const path = `${dir}/${record.folder}.md`;
-  if (kept === 'tmp') await deps.layout.ownDir(dir, user, context);
-  const env = (await deps.layout.envFor(user, context)) ?? deps.env;
+  if (kept === 'tmp' && !(await deps.layout.ownSessions(user, context))) return null;
+  const env = await envOf(deps.layout, deps.env, user, context);
   const written = await env.writeFile(path, transcript(record, entries), context);
   return written.ok ? path : null;
 }
@@ -125,8 +128,11 @@ async function finish(
   const record = deps.agents.state().scoops[id];
   if (!record) return;
   const written = shares.filter((shared) => shared.write).map((shared) => quote(shared.path));
-  if (written.length)
-    await deps.env.exec(`chmod -R g+rwX ${written.join(' ')}`, undefined, context);
+  if (written.length) {
+    const user = scoopUser(record.folder);
+    const own = await envOf(deps.layout, deps.env, user, context).catch(() => undefined);
+    await own?.exec(`chmod -R g+rwX ${written.join(' ')}`, undefined, context);
+  }
   await archive(deps, record, persist, user, context).catch(() => null);
   await deps.scoops.stop(id, false, context);
   await deps.env.remove(
