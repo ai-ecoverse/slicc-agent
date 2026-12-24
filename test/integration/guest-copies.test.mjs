@@ -1047,6 +1047,85 @@ test('only what is known to be deleted by the guest can be deleted for the owner
   assert.equal(seen.left, 'a.md\nc.md');
 });
 
+test("when the owner takes a copy back while the guest's request is running, the request goes on and is told once that the copy is gone, and a next message is told if no request was running", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    steps: [
+      {
+        tool: {
+          name: 'bash',
+          args: { command: 'echo changed > ~/site/a.txt; echo started; sleep 300' },
+        },
+      },
+      { tool: { name: 'write', args: { path: 'site/b.txt', content: 'new' } } },
+      { tool: { name: 'bash', args: { command: 'ls ~; echo own > ~/own.txt' } } },
+      { answer: 'Went on.' },
+      { answer: 'Second.' },
+    ],
+    owner: 'mkdir ~/site ~/docs; echo a > ~/site/a.txt; echo d > ~/docs/d.txt',
+  });
+  const seen = await staged(page, 'a copy taken back in the middle', async () => {
+    const { port, give, ready, until, copy, local, model } = r;
+    const [site, docs] = ['/home/cone/site', '/home/cone/docs'];
+    const entries = () => local.views.value.cone?.entries ?? [];
+    const results = () =>
+      entries()
+        .filter(({ kind }) => kind === 'pi.tool-result')
+        .map((one) => JSON.stringify(one.model));
+    const said = (text) => until(() => JSON.stringify(entries()).includes(text), text);
+    const asked = () => local.approvals.value.filter(({ state }) => state === 'pending');
+    const guest = track(
+      await connectGuest(await r.owner.port({ guest: { id: 'seat-Anna', label: 'Anna' } }))
+    );
+    const ask = (text) =>
+      guest.control.send({ text, whenBusy: 'followUp', requestId: null }, BACKGROUND_CONTEXT);
+    await give('Anna', site);
+    await ready('Anna', site);
+    await give('Anna', docs);
+    await ready('Anna', docs);
+    await ask('Work.');
+    const [first] = await until(() => asked().length && asked(), 'the first review');
+    await model.approvals.decide(first.id, 'once');
+    const user = await r.userOf('Anna');
+    let changed = '';
+    while (!changed.startsWith('changed'))
+      changed = await r.as('root', `cat /home/${user}/site/a.txt; sleep 0.1`);
+    await port.takeBack(copy('Anna', site).id);
+    const [third] = await until(
+      () => asked().filter(({ id }) => id !== first.id).length && asked(),
+      'the next review'
+    );
+    const out = { third: third.detail.arguments, refused: results()[1] };
+    await model.approvals.decide(third.id, 'once');
+    await said('Went on.');
+    out.results = results().length;
+    out.last = results()[2];
+    out.kept = copy('Anna', site)?.state;
+    await port.takeBack(copy('Anna', docs).id);
+    await until(() => !copy('Anna', docs), 'the end of the second copy');
+    await ask('Again.');
+    await said('Second.');
+    const texts = entries().map((one) => JSON.stringify(one.model ?? null));
+    out.told = texts.filter(
+      (text) => /Again\./.test(text) && /took back the copy `[^`]*docs`/.test(text)
+    ).length;
+    out.site = texts.filter((text) => /Again\./.test(text) && /site`/.test(text)).length;
+    await r.stop();
+    return out;
+  });
+  assert.match(
+    seen.refused,
+    /The owner took back the copy `\/home\/guest-[0-9a-f]+\/site`, so it isn't there/
+  );
+  assert.match(seen.third, /own\.txt/);
+  assert.equal(seen.results, 3);
+  assert.doesNotMatch(seen.last, /site|took back/);
+  assert.match(seen.last, /docs/);
+  assert.equal(seen.kept, 'kept');
+  assert.deepEqual([seen.told, seen.site], [1, 0]);
+});
+
 test("when the guest's storage is full, copying stops for good instead of trying again: what is there stays, the owner reads how much is missing and what they can do, and can take the copy back", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {

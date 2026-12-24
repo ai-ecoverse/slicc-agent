@@ -22,6 +22,7 @@ import {
   readSeat,
   rooted,
   specOf,
+  takenText,
   toolsText,
   WORK,
   writeSeat,
@@ -51,7 +52,11 @@ export type Route = (
 
 type Seat = Pick<SeatRecord, 'id' | 'agentId' | 'expiresAt'>;
 
-export type Described = (seat: Pick<Seat, 'id'>, home: string) => Promise<string>;
+export type Described = {
+  copies(seat: Pick<Seat, 'id'>, home: string): Promise<string>;
+  taken(seat: Pick<Seat, 'id'>): Promise<readonly string[]>;
+  told(seat: Pick<Seat, 'id'>, names: readonly string[]): Promise<void>;
+};
 
 export type Paused = Readonly<Record<string, string>>;
 
@@ -64,6 +69,8 @@ export interface GuestAccounts extends Omit<Opening, 'quieted'> {
   file: OpenFile;
   told(seat: Seat): Promise<string | undefined>;
   describe(copies: Described): void;
+  takenBack(seat: Pick<Seat, 'id'>): Promise<{ names: readonly string[]; text: string }>;
+  toldBack(seat: Pick<Seat, 'id'>, names: readonly string[]): Promise<void>;
   taken(seat: string, others: readonly string[]): Promise<boolean>;
   rest(seat: Seat): Promise<void>;
   aside<T>(seat: Pick<Seat, 'id'>, work: () => Promise<T>): Promise<T>;
@@ -144,12 +151,24 @@ function settingAside(
 }
 
 function describing() {
-  let copies: Described = async () => '';
+  let copies: Described | undefined;
+  const takenBack = async (seat: Pick<Seat, 'id'>) => {
+    const { home } = await accountOf(seat.id);
+    const names = (await copies?.taken(seat).catch(() => [])) ?? [];
+    return { names, text: takenText(names, home) };
+  };
   return {
     describe(next: Described) {
       copies = next;
     },
-    described: (seat: Seat, home: string) => copies(seat, home).catch(() => ''),
+    takenBack,
+    toldBack: async (seat: Pick<Seat, 'id'>, names: readonly string[]) => copies?.told(seat, names),
+    async described(seat: Seat, home: string): Promise<string> {
+      const { names, text } = await takenBack(seat);
+      if (names.length) await copies?.told(seat, names).catch(() => undefined);
+      const there = (await copies?.copies(seat, home).catch(() => '')) ?? '';
+      return [text, there].filter(Boolean).join(' ');
+    },
   };
 }
 
@@ -263,7 +282,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const { paused, pause, why: whyNot } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
   const mounts = (context: Context) => mountTable(client, root, context);
-  const { describe, described } = describing();
+  const { described, ...telling } = describing();
   const prepare = preparing(root, users, { has, pause, now });
   const prepared = async (seat: Seat): Promise<Account> => {
     await begun();
@@ -402,7 +421,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       const { home } = await accountOf(seat.id);
       return toolsText(home, await has(NO_NETWORK), await described(seat, home));
     },
-    describe,
+    ...telling,
     taken: async (seat, others) => active && sameKey(seat, others),
     ...apart,
     inside: async (seat) => {

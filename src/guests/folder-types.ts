@@ -69,6 +69,7 @@ export type GuestFolderRecord = {
   settled: string[];
   noticed?: number;
   emptied?: number;
+  taken?: string[];
 };
 
 export type CopyRecord = {

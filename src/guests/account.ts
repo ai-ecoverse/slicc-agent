@@ -20,7 +20,7 @@ export const NO_NETWORK = 'connect-network-false';
 const OFFLINE = "Programs a guest starts can't go online in SLICC.";
 
 export const toolsText = (home: string, noServers: boolean, copies: string): string =>
-  `Tools in this run work as a user of the guest's own, in ${home}. The owner's runs can't open that folder, but the owner can look at its files and take them over: name them in your answer, with a short summary. ${copies}\`read\` asks the owner each time it opens one of the owner's files. There is no sudo, browser, memory or scoop. ${OFFLINE.slice(0, -1)}${noServers ? ' or use local servers' : ''}, so nothing can be installed from npm or PyPI.`;
+  `Tools in this run work as a user of the guest's own, in ${home}. The owner's runs can't open that folder, but the owner can look at its files and take them over: name them in your answer, with a short summary. ${copies ? `${copies.trim()} ` : ''}\`read\` asks the owner each time it opens one of the owner's files. There is no sudo, browser, memory or scoop. ${OFFLINE.slice(0, -1)}${noServers ? ' or use local servers' : ''}, so nothing can be installed from npm or PyPI.`;
 
 const counted = (count: number) => `${count.toLocaleString('en-US')} file${count === 1 ? '' : 's'}`;
 
@@ -38,6 +38,13 @@ export function copiesText(
       : `\`${home}/${name}\` (${counted(total)})${renewed ? ", which the owner has just updated with newer files; that ended the guest's programs, so start again what is needed" : ''}.`
   );
   return `The owner copied folders for this guest, so work on them there: ${lines.join(' ')} A copy has no git history, ignored files, installed packages, very large files or files that may hold secrets. ${newer}`;
+}
+
+export function takenText(names: readonly string[], home: string): string {
+  if (!names.length) return '';
+  const [what, isnt] = names.length > 1 ? ['copies', "they aren't"] : ['copy', "it isn't"];
+  const listed = names.map((name) => `\`${home}/${name}\``).join(', ');
+  return `The owner took back the ${what} ${listed}, so ${isnt} there any more. What this guest changed there is kept for the owner. Don't make a new folder in its place.`;
 }
 
 const USER = 'guest-';

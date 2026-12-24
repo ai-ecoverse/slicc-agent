@@ -32,6 +32,7 @@ export const GUEST_REQUEST = 'guest:';
 export const LICK_REQUEST = 'lick:';
 export const GUEST_TOOL_MEMO = 'slicc.guest-tool';
 export const GUEST_GATED_MEMO = 'slicc.guest-gated';
+export const GUEST_TAKEN_MEMO = 'slicc.guest-taken';
 export { SUMMARY_LENGTH } from '../approvals/arguments.ts';
 
 export const GATE_REASONS = {
@@ -50,7 +51,10 @@ export const GATE_REASONS = {
   paused: 'Tools for guests are paused. The owner can see why.',
 } as const;
 
-export type GuestWork = Pick<GuestAccounts, 'active' | 'refusal' | 'asked' | 'file'>;
+export type GuestWork = Pick<
+  GuestAccounts,
+  'active' | 'refusal' | 'asked' | 'file' | 'takenBack' | 'toldBack'
+>;
 
 export interface GateHost {
   accounts?: GuestWork | undefined;
@@ -78,6 +82,22 @@ export function workOf(seats: readonly (SeatRecord | null | undefined)[], at: nu
 }
 
 type Ready = { why: string; file?: undefined } | { why?: undefined; file?: Asked } | undefined;
+
+type TakenBack = { names: string[]; text: string };
+
+async function toldOnce(
+  accounts: Pick<GuestWork, 'takenBack' | 'toldBack'>,
+  seat: SeatRecord,
+  api: Pick<HookApi, 'memo'>,
+  context: Context
+): Promise<string | undefined> {
+  const known = await api.memo<TakenBack>(GUEST_TAKEN_MEMO, context);
+  const { names, text } = known ?? (await accounts.takenBack(seat));
+  if (!names.length) return undefined;
+  await api.memo<TakenBack>(GUEST_TAKEN_MEMO, { names: [...names], text }, context);
+  await accounts.toldBack(seat, names);
+  return text;
+}
 
 export { canonical, scrubbedArguments, summaryOf };
 
@@ -394,6 +414,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
   const ready = async (
     taints: readonly Taint[],
     call: ToolHookCall,
+    api: HookApi,
     context: Context
   ): Promise<Ready> => {
     const { accounts, now = Date.now } = await awaitWithContext(bound, context);
@@ -403,7 +424,9 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
       now()
     );
     if ('why' in work) return work;
-    const why = await accounts.refusal(work.seat, call.name, context);
+    const why =
+      (await accounts.refusal(work.seat, call.name, context)) ??
+      (await toldOnce(accounts, work.seat, api, context));
     if (why !== undefined) return { why };
     if (call.name !== 'read') return undefined;
     const file = await accounts.asked(work.seat, call.arguments.path, context);
@@ -453,7 +476,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
             if (!taints.length) return undefined;
             await api.memo(GUEST_GATED_MEMO, true, context);
             if (!call.parent) await gatedCall(api.conversationId, call.id, context);
-            const work = await ready(taints, call, context);
+            const work = await ready(taints, call, api, context);
             if (work?.why) return { block: work.why };
             for (const taint of work?.file ? taints.slice(0, 1) : taints) {
               const block = await review(taint, call, api, context, work?.file);

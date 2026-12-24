@@ -10,7 +10,7 @@ import { type VaultState, WAITING } from '../secrets/vault.ts';
 import { vaultHold } from '../secrets/view.ts';
 import { createState, type State } from '../state.ts';
 import { accountOf, copiesText } from './account.ts';
-import type { GuestAccounts } from './accounts.ts';
+import type { Described, GuestAccounts } from './accounts.ts';
 import { adder, planUpdate } from './adding.ts';
 import { within } from './clean-up.ts';
 import { remembering } from './compare.ts';
@@ -231,6 +231,15 @@ function recordsOf(harness: GuestFoldersOptions['harness']) {
         change(copy);
         copy.settled = copy.settled.slice(-SETTLED);
       }, BACKGROUND_CONTEXT),
+    takeBack: (id: string, at: number) =>
+      harness.commit(async (tx) => {
+        const { copies, folders } = await tx.doc(GuestFoldersDoc);
+        const copy = copies?.[id];
+        if (!copy) return;
+        copy.taken = at;
+        const record = (Object.hasOwn(folders, copy.seat) && folders[copy.seat]) || none();
+        folders[copy.seat] = { ...record, taken: [...(record.taken ?? []), copy.name] };
+      }, BACKGROUND_CONTEXT),
     dropCopy: (id: string) =>
       harness.commit(async (tx) => {
         const { copies } = await tx.doc(GuestFoldersDoc);
@@ -438,7 +447,7 @@ type OfCopies = Pick<PreviewsOptions, 'floor' | 'free'> & {
   seen: Pick<ReturnType<typeof previews>, 'offered' | 'preview'>;
   spots: Pick<Spots, 'known' | 'picked' | 'originFor'>;
   plans: ReturnType<typeof planStore>;
-  records: Pick<ReturnType<typeof recordsOf>, 'changeCopy'>;
+  records: Pick<ReturnType<typeof recordsOf>, 'changeCopy' | 'takeBack'>;
   serial: ReturnType<typeof queue>;
   now(): number;
   add: ReturnType<typeof adder>;
@@ -479,9 +488,7 @@ function ofCopies({
         if (!copy) throw new Refusal(GONE);
         if (copy.taken !== undefined || !liveSeat(seat, now())) throw new Refusal(BACK);
         if (copy.updating && why(id) === undefined) throw new Refusal(UPDATING);
-        await records.changeCopy(id, (kept) => {
-          kept.taken = now();
-        });
+        await records.takeBack(id, now());
         await begin();
       }).catch(plainly),
     previewUpdate: async (id, context) => {
@@ -511,18 +518,32 @@ function ofCopies({
   };
 }
 
-const toldOf =
-  (copies: Spots['copies'], { changeCopy }: Pick<ReturnType<typeof recordsOf>, 'changeCopy'>) =>
-  async (seat: { id: string }, home: string) => {
-    const given = (await copies()).filter((copy) => copy.seat === seat.id);
-    const there = given.filter(({ failed, taken }) => failed === undefined && taken === undefined);
-    for (const { id, renewed } of there)
-      if (renewed)
-        await changeCopy(id, (copy) => {
-          delete copy.renewed;
-        });
-    return copiesText(there, home);
+function toldOf(
+  copies: Spots['copies'],
+  { changeCopy, change, of }: Pick<ReturnType<typeof recordsOf>, 'changeCopy' | 'change' | 'of'>
+): Described {
+  return {
+    async copies(seat, home) {
+      const given = (await copies()).filter((copy) => copy.seat === seat.id);
+      const there = given.filter(
+        ({ failed, taken }) => failed === undefined && taken === undefined
+      );
+      for (const { id, renewed } of there)
+        if (renewed)
+          await changeCopy(id, (copy) => {
+            delete copy.renewed;
+          });
+      return copiesText(there, home);
+    },
+    taken: async (seat) => (await of(seat.id, BACKGROUND_CONTEXT)).taken ?? [],
+    told: (seat, names) =>
+      change(seat.id, (record) => {
+        const left = (record.taken ?? []).filter((name) => !names.includes(name));
+        if (left.length) record.taken = left;
+        else delete record.taken;
+      }),
   };
+}
 
 const settler =
   (
