@@ -217,6 +217,7 @@ test('the welcome profile ranks a fake www.sliccy.com catalog through the produc
 
 const usersBoot = () => {
   window.boot = async (query, blocked) => {
+    window.blocked = blocked;
     const { bootKernel } = await import('/kernel.js');
     await import('/dist-test/page.js');
     const kernel = await bootKernel({}, { users: 'enforce' });
@@ -232,7 +233,7 @@ const usersBoot = () => {
       },
       kernel: {
         connect: (options) =>
-          options?.user?.startsWith(blocked)
+          options?.user?.startsWith(window.blocked)
             ? Promise.reject(Object.assign(new Error('refused'), { code: 'EIO' }))
             : kernel.connect(options?.user ? { user: options.user } : undefined),
         users: kernel.users,
@@ -295,11 +296,13 @@ test('gelatiere fails closed when the agent environment cannot be resolved', asy
       await put(store, picked);
       await put('/usr/local/bin/upskill', upskill);
       await window.sh(`echo '[]' > /tmp/mine.json && chmod 644 /tmp/mine.json`);
-      const asked = await Promise.all(
-        ['gelatiere install picked', 'gelatiere suggest /tmp/mine.json', 'gelatiere catalog'].map(
-          (command) => window.sh(command, user)
-        )
-      );
+      const asked = [];
+      for (const command of [
+        'gelatiere install picked',
+        'gelatiere suggest /tmp/mine.json',
+        'gelatiere catalog',
+      ])
+        asked.push(await window.sh(command, user));
       const before = await window.sh('cat /tmp/upskill-ran');
       const host = await window.sh('gelatiere install picked');
       const { port1, port2 } = new MessageChannel();
@@ -307,11 +310,20 @@ test('gelatiere fails closed when the agent environment cannot be resolved', asy
         port1.onmessage = ({ data }) => resolve(data);
       });
       window.worker.postMessage({ logged: port2 }, [port2]);
+      window.blocked = undefined;
+      const requests = '/var/lib/slicc/agent/requests';
+      await when(
+        [every(200)],
+        async () => (await window.sh(`test -e ${requests}/${user}.down`)).status !== 0,
+        'the connection'
+      );
+      const again = await window.sh('gelatiere suggest /tmp/mine.json', user);
       const told = (await logged).filter((line) => line.includes(`the commands of ${user}`));
       return {
         asked: asked.map(({ status, stdout, stderr }) => ({ status, text: stdout + stderr })),
         before: before.stdout,
         told,
+        again: again.stdout + again.stderr,
         host: { status: host.status, text: host.stdout + host.stderr },
       };
     },
@@ -320,11 +332,13 @@ test('gelatiere fails closed when the agent environment cannot be resolved', asy
     UPSKILL,
     JSON.stringify(PICKED)
   );
-  for (const answer of seen.asked) {
-    assert.equal(answer.status, 1, answer.text);
-    assert.equal(answer.text, "gelatiere: the SLICC agent isn't running: gelatiere needs it\n");
-  }
+  for (const answer of seen.asked)
+    assert.deepEqual(answer, {
+      status: 1,
+      text: `gelatiere: SLICC can't work as ${user} right now, so nothing ran. It keeps trying.\n`,
+    });
   assert.equal(seen.before, '');
+  assert.doesNotMatch(seen.again, /right now|isn't running/);
   assert.equal(seen.told.length, 1);
   assert.match(seen.told[0], /the commands of scoop-\S+ don't work: .*refused/);
   assert.equal(seen.host.status, 0, seen.host.text);

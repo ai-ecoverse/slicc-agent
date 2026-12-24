@@ -166,7 +166,7 @@ test('session and request folders belong to their user alone: the terminal’s, 
     'the folders',
     async (modes) => {
       const sessions = '/tmp/agent-sessions';
-      const folders = `${SPOOLS}/root ${SPOOLS}/root/in ${SPOOLS}/root/out ${sessions}`;
+      const folders = `${SPOOLS} ${SPOOLS}/root ${SPOOLS}/root/in ${SPOOLS}/root/out ${sessions}`;
       const run = async (command, user) => {
         const { stdout, stderr } = await window.sh(command, user);
         return (stdout + stderr).trimEnd();
@@ -176,6 +176,8 @@ test('session and request folders belong to their user alone: the terminal’s, 
       const out = {};
       await window.agent.createCone('second');
       out.scoop = await run('agent --async --name ivy --prompt "Look"; agent wait ivy', 'cone');
+      await ready(() => !window.agent.busy('scoop:ivy'), 'the end of its turn');
+      out.idle = await run('agent list; echo $?', 'scoop-ivy');
       out.asked = window.agent
         .messages('scoop:ivy')
         .flatMap(({ parts = [] }) => parts)
@@ -185,7 +187,7 @@ test('session and request folders belong to their user alone: the terminal’s, 
         'the second cone’s folder'
       );
       await run(
-        `mkdir /kept; echo kept > /kept/file; chmod 755 ${SPOOLS}/root ${SPOOLS}/root/*; rm -rf ${sessions}`
+        `touch ${SPOOLS}/cone.down; mkdir /kept; echo kept > /kept/file; chmod 755 ${SPOOLS}/root ${SPOOLS}/root/*; rm -rf ${sessions}`
       );
       await run(`mkdir ${sessions}; ln -s /kept ${sessions}/cone`, 'cone-2');
       window.steps = window.steps.slice(1);
@@ -228,10 +230,12 @@ test('session and request folders belong to their user alone: the terminal’s, 
     },
     modes
   );
+  assert.match(seen.idle, /^ivy\t.*\tidle\n0$/);
   assert.match(seen.asked[0], /sent 0\n.*\/in scoop-ivy 700\n.*\/out scoop-ivy 700/);
   assert.equal(
     seen.folders,
     [
+      `${SPOOLS} root 755`,
       `${SPOOLS}/root root 700`,
       `${SPOOLS}/root/in root 700`,
       `${SPOOLS}/root/out root 700`,

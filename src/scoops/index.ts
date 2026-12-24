@@ -30,6 +30,7 @@ export const PNPM_HOME = '/home/.local/share/pnpm';
 export const BIN_DIR = '/usr/local/bin';
 const PAUSES = [1_000, 2_000, 5_000, 10_000];
 const TOLD_AFTER = 3;
+const DOWN = '.down';
 
 export type Assets = (path: string) => Promise<string>;
 
@@ -242,6 +243,10 @@ export function spooled(
   let tries = 0;
   let closed = false;
   const failed = new Map<string, number>();
+  const down = (user: string) => `${options.dir}/${user}${DOWN}`;
+  const up = async (user: string) => {
+    if (failed.delete(user)) await env.remove(down(user), { force: true }, context);
+  };
   const later = () => {
     if (closed || again) return;
     const pause = PAUSES[Math.min(tries, PAUSES.length - 1)];
@@ -262,9 +267,9 @@ export function spooled(
     try {
       await prepared;
       const own = user === ROOT_USER ? { env } : await spools.open(user);
+      await up(user);
       const plane = controlPlane(own.env, cli, { ...options, dir, user });
       await plane.start(context);
-      failed.delete(user);
       const left = () => void reopen(user, plane)();
       own.ended?.then(left, left);
       return plane;
@@ -272,8 +277,10 @@ export function spooled(
       planes.delete(user);
       const times = (failed.get(user) ?? 0) + 1;
       failed.set(user, times);
-      if (times === TOLD_AFTER)
+      if (times === TOLD_AFTER) {
         console.error(`slicc-agent: the commands of ${user} don't work: ${String(error)}`);
+        await env.writeFile(down(user), '', context);
+      }
       later();
       return undefined;
     }
@@ -281,6 +288,7 @@ export function spooled(
   const sync = () => {
     const step = async () => {
       const wanted = new Set(spools.users());
+      for (const user of [...failed.keys()]) if (!wanted.has(user)) await up(user);
       const fresh = [...wanted].filter((user) => !planes.has(user));
       const prepared = spools.prepare(
         fresh.map((user) => ({ user, dir: `${options.dir}/${user}` })),
@@ -306,6 +314,10 @@ export function spooled(
     (await Promise.all(planes.values())).filter((plane): plane is ControlPlane => !!plane);
   return {
     async start() {
+      const left = await env.listDir(options.dir, context);
+      for (const { name, kind } of left.ok ? left.value : [])
+        if (kind === 'file' && name.endsWith(DOWN))
+          await env.remove(`${options.dir}/${name}`, { force: true }, context);
       off = agents.onChange(() => void sync());
       await sync();
     },

@@ -77,6 +77,13 @@ while true; do
   sleep 0.1
   count=$((count + 1))
   if [ $seen = 0 ] && [ -f "$dir/out/$id.ack" ]; then seen=1; fi
+  if [ $seen = 0 ] && [ -f "$dir.down" ]; then
+    rm -f "$dir/in/$id"
+    sleep 0.3
+    [ -f "$dir/out/$id.ack" ] && continue
+    echo "$as: SLICC can't work as ${USER:-this user} right now, so nothing ran. It keeps trying." >&2
+    exit 1
+  fi
   if [ $seen = 0 ] && [ $count -ge 200 ]; then
     rm -f "$dir/in/$id"
     echo "$as: the SLICC agent isn't running: $as needs it" >&2
