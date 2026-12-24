@@ -10,7 +10,7 @@ import { taggedTaints, UNKNOWN } from '../guests/tags.ts';
 import { CONE_PREFIX } from '../kernel/accounts.ts';
 import type { Lineage } from '../kernel/lineage.ts';
 import { resolve } from '../kernel/paths.ts';
-import { agentOfUser, type Layout, LEGACY, ROOT_USER } from '../layout.ts';
+import { agentOfUser, envOf, type Layout, LEGACY, ROOT_USER } from '../layout.ts';
 import { cronLick, tableHas } from '../licks/crontab.ts';
 import { webhookDelivery } from '../licks/events.ts';
 import { LICK_CHANNELS, type LickTarget } from '../licks/lick.ts';
@@ -334,7 +334,7 @@ export async function readText(
   request: Request,
   context: Context
 ): Promise<string> {
-  const env = (await deps.layout.envFor(request.user ?? null, context)) ?? deps.env;
+  const env = await envOf(deps.layout, deps.env, request.user ?? null, context);
   const read = await env.readTextFile(resolve(request.cwd, value), context);
   if (!read.ok) throw new Error(`can't read ${value}: ${read.error.message}`);
   return read.value;
@@ -892,12 +892,14 @@ async function latest(
   context: Context
 ): Promise<string> {
   const dir = deps.layout.reports(record.folder, record.cone);
-  const listed = await deps.env.listDir(dir, context);
+  const env = await envOf(deps.layout, deps.env, record.cone, context).catch(() => undefined);
+  if (!env) return '(no answer yet)';
+  const listed = await env.listDir(dir, context);
   if (!listed.ok || !listed.value.length) return '(no answer yet)';
   const newest = [...listed.value].sort(
     (a, b) => Number.parseInt(b.name, 10) - Number.parseInt(a.name, 10)
   )[0];
-  const read = await deps.env.readTextFile(`${dir}/${newest?.name}`, context);
+  const read = await env.readTextFile(`${dir}/${newest?.name}`, context);
   return read.ok ? read.value.trimEnd() : '(no answer yet)';
 }
 

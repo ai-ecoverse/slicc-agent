@@ -1,7 +1,6 @@
 import type { Agents, AgentsState } from '../agents.ts';
 import { callerOf } from '../scoops/identity.ts';
-import type { KernelClient } from './client.ts';
-import type { KernelGroups, UserClients, UserSpec } from './users.ts';
+import type { KernelGroups, UserClient, UserClients, UserSpec } from './users.ts';
 
 export type UsersMode = 'off' | 'report' | 'enforce';
 
@@ -64,7 +63,7 @@ export interface Accounts {
   readonly mode: UsersMode;
   agentOf(conversation: number | undefined): string | undefined;
   home(agentId: string): string | undefined;
-  client(agentId: string): Promise<KernelClient>;
+  client(agentId: string): Promise<UserClient>;
   reconcile(): Promise<void>;
   boot(): Promise<void>;
 }

@@ -3,7 +3,7 @@ import type { Harness, Registry, ToolRegistration } from '@earendil-works/pi-dur
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { type Agents, live } from '../agents.ts';
 import type { ProcessGroups } from '../kernel/groups.ts';
-import { type Layout, LEGACY } from '../layout.ts';
+import { type Layout, LEGACY, ROOT_USER } from '../layout.ts';
 import type { Licks } from '../licks/licks.ts';
 import {
   DEFAULT_LIMITS,
@@ -28,6 +28,7 @@ import { choosable, createScoops, type Scoops, type ScoopsHost } from './service
 export const BUILTIN_ROLES = ['scout', 'worker', 'reviewer', 'oracle', 'delegate', 'gelatiere'];
 export const PNPM_HOME = '/home/.local/share/pnpm';
 export const BIN_DIR = '/usr/local/bin';
+const PAUSES = [1_000, 2_000, 5_000, 10_000];
 
 export type Assets = (path: string) => Promise<string>;
 
@@ -70,6 +71,7 @@ export interface Spool {
 
 export interface Spools {
   users(): readonly string[];
+  open(user: string): Promise<{ env: ExecutionEnv; ended?: Promise<unknown> | undefined }>;
   prepare(spools: readonly Spool[], context: Context): Promise<void>;
 }
 
@@ -235,15 +237,37 @@ export function spooled(
   const planes = new Map<string, Promise<ControlPlane | undefined>>();
   let off: () => void = () => undefined;
   let chain: Promise<unknown> = Promise.resolve();
+  let again: ReturnType<typeof setTimeout> | undefined;
+  let tries = 0;
+  let closed = false;
+  const later = () => {
+    if (closed || again) return;
+    const pause = PAUSES[Math.min(tries, PAUSES.length - 1)];
+    tries += 1;
+    again = setTimeout(() => {
+      again = undefined;
+      void sync();
+    }, pause);
+  };
+  const reopen = (user: string, plane: ControlPlane) => async () => {
+    if (closed || (await planes.get(user)) !== plane) return;
+    planes.delete(user);
+    await plane.close(context).catch(() => undefined);
+    later();
+  };
   const open = async (user: string, prepared: Promise<void>): Promise<ControlPlane | undefined> => {
     const dir = `${options.dir}/${user}`;
     try {
       await prepared;
-      const plane = controlPlane(env, cli, { ...options, dir, user });
+      const own = user === ROOT_USER ? { env } : await spools.open(user);
+      const plane = controlPlane(own.env, cli, { ...options, dir, user });
       await plane.start(context);
+      const left = () => void reopen(user, plane)();
+      own.ended?.then(left, left);
       return plane;
     } catch {
       planes.delete(user);
+      later();
       return undefined;
     }
   };
@@ -261,11 +285,11 @@ export function spooled(
         planes.set(user, opened);
         return opened;
       });
-      await Promise.all(opening);
+      if ((await Promise.all(opening)).every(Boolean)) tries = 0;
       for (const [user, plane] of [...planes])
         if (!wanted.has(user)) {
           planes.delete(user);
-          await (await plane)?.close(context);
+          await (await plane)?.close(context).catch(() => undefined);
         }
     };
     chain = chain.then(step, step);
@@ -282,6 +306,8 @@ export function spooled(
       for (const plane of await all()) await plane.sweep(using);
     },
     async close(using) {
+      closed = true;
+      clearTimeout(again);
       off();
       await chain;
       for (const plane of await all()) await plane.close(using);
