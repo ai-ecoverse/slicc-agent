@@ -18,6 +18,7 @@ export type Previewed = {
   agentId: string;
   path: string;
   source: string | null;
+  inode?: number | null | undefined;
   files: Entry[];
   links: Link[];
   secrets: ReadonlyMap<string, Entry>;
@@ -179,7 +180,7 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
     open();
     const known = await before?.origin();
     const to = await placed(agentId, path, await around(context), known);
-    const { client, into, home, source } = to;
+    const { client, into, home, source, inode } = to;
     const still = async () => {
       const origin = known ?? originAt(source, LOOK_AGAIN);
       await owner.picked(into, { agentId }, await around(context), origin);
@@ -217,7 +218,7 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
     const handle = crypto.randomUUID();
     const secrets = new Map([...handles].map(([entry, one]) => [one, entry]));
     const about = before && update ? { copy: before.copy, gone: update.gone } : {};
-    kept.keep(handle, { agentId, path: into, source, files, links, secrets, ...about });
+    kept.keep(handle, { agentId, path: into, source, inode, files, links, secrets, ...about });
     return { ...result, handle };
   };
   return {

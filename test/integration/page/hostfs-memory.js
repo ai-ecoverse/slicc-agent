@@ -26,9 +26,9 @@ function folder(keyOf) {
   };
 }
 
-export function memoryFolder({ names = 'exact' } = {}) {
+export function memoryFolder({ names = 'exact', rights = false, from = 1000 } = {}) {
   const entriesOf = () => folder(FOLDS[names]);
-  let made = 0;
+  let made = from;
   const node = (kind, more = {}) => ({ kind, ino: ++made, mtime: Date.now(), ...more });
   const root = node('directory', { entries: entriesOf() });
   const handles = new Map();
@@ -94,14 +94,28 @@ export function memoryFolder({ names = 'exact' } = {}) {
       entries.set(name, moved);
     },
     setattr({ path, mode, mtime }) {
-      Object.assign(find(path), mode === undefined ? {} : { mode }, mtime ? { mtime } : {});
+      Object.assign(
+        find(path),
+        mode === undefined
+          ? {}
+          : { mode: rights ? (MODES[find(path).kind] & ~0o777) | (mode & 0o777) : mode },
+        mtime ? { mtime } : {}
+      );
     },
-    open({ path, write, create, truncate, exclusive }) {
+    open({ path, write, create, truncate, exclusive, mode = 0o666 }) {
       const { name, entries } = spot(path);
       const known = entries.get(name);
       if (known && exclusive) throw fail('EEXIST', path);
       if (!known && !create) throw fail('ENOENT', path);
-      const file = known ?? add(path, node('file', { bytes: new Uint8Array() }));
+      const file =
+        known ??
+        add(
+          path,
+          node('file', {
+            bytes: new Uint8Array(),
+            ...(rights ? { mode: 0o100000 | (mode & 0o755) } : {}),
+          })
+        );
       if (file.kind !== 'file') throw fail('EISDIR', path);
       if (write && truncate) file.bytes = new Uint8Array();
       handles.set(++made, file);
@@ -110,6 +124,8 @@ export function memoryFolder({ names = 'exact' } = {}) {
     release: ({ fh }) => void handles.delete(fh),
     statfs: () => ({ bsize: 4096, blocks: 1 << 20, bfree: 1 << 20 }),
   };
+  const written = [];
+  const capabilities = { checkedMkdir: true, ...(rights ? { chmod: true } : {}) };
   let away = false;
   const held = new Map();
   const links = new Set();
@@ -117,7 +133,7 @@ export function memoryFolder({ names = 'exact' } = {}) {
     if (away) throw fail('ENOTCONN', 'the linked computer');
     const { port1, port2 } = new MessageChannel();
     const stop = serveHostfsPort(port2, {
-      capabilities: { checkedMkdir: true },
+      capabilities,
       token: 'memory',
       maxIo: 1 << 20,
       async call(op, body = {}) {
@@ -132,6 +148,7 @@ export function memoryFolder({ names = 'exact' } = {}) {
       read: async (fh, offset, size) => handles.get(fh).bytes.slice(offset, offset + size),
       async write(fh, offset, bytes) {
         const file = handles.get(fh);
+        if (rights) written.push((file.mode & 0o777).toString(8));
         const all = new Uint8Array(Math.max(file.bytes.length, offset + bytes.length));
         all.set(file.bytes);
         all.set(bytes, offset);
@@ -150,9 +167,11 @@ export function memoryFolder({ names = 'exact' } = {}) {
           onOpen();
         }),
     });
-    return { port: port1, token: 'memory', capabilities: { checkedMkdir: true } };
+    return { port: port1, token: 'memory', capabilities };
   };
   return Object.assign(connect, {
+    written,
+    rightsOf: (path) => (find(path).mode & 0o777).toString(8),
     leave() {
       away = true;
       for (const stop of [...links]) stop();

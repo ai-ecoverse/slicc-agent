@@ -3,7 +3,7 @@ import type { Harness } from '@earendil-works/pi-durable';
 import { absent, MAX_FOUND, type Source } from './compare.ts';
 import { type CopyRecord, type GuestFolderRecord, LOST, Refusal } from './folder-types.ts';
 import type { OwnerSide, Target } from './into.ts';
-import { isLinkedOne, type Origin, originAt } from './links.ts';
+import { isLinkedOne, NEVER_SEEN, type Origin, originAt } from './links.ts';
 import { folded } from './names.ts';
 import type { Opening } from './opening.ts';
 import { type Plan, type Plans, storeOf } from './plans.ts';
@@ -52,13 +52,14 @@ export function baseOf({ files, links, gone, beside = [] }: Plan, copy: CopyReco
 }
 
 export function originOf(
-  { path: into, source, stored, settled }: CopyRecord,
+  { path: into, source, inode, stored, settled }: CopyRecord,
   files: Iterable<readonly [string, { gone?: true }]>
 ): Origin {
   const taken = new Set(settled);
   const linked = isLinkedOne(into, source);
   return {
     source,
+    inode: linked ? (inode === undefined ? NEVER_SEEN : inode) : undefined,
     then: stored ? ONLY_THERE : AGAIN,
     files: linked ? [...files].flatMap(([path, { gone }]) => (gone ? [] : [path])) : [],
     gone: async (path) => taken.size > 0 && taken.has(await takenAs(path, null)),

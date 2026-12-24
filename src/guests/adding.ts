@@ -113,7 +113,7 @@ export function adder(options: AddingOptions) {
     const seat = await seated(id);
     if (!seat) throw new Refusal(ENDED);
     if (seat.agentId !== seen.agentId) throw new Refusal(OTHER);
-    const { path, links, source } = seen;
+    const { path, links, source, inode } = seen;
     const { mounts } = await accounts.around(context);
     stillLinked(path, { source, then: LOOK_AGAIN }, mounts);
     const own = (await copies(context)).filter((copy) => copy.seat === id);
@@ -133,6 +133,7 @@ export function adder(options: AddingOptions) {
         own.filter(({ stored }) => !stored).map(({ name }) => name)
       ),
       source,
+      ...(source === null || inode === undefined ? {} : { inode }),
       at: Date.now(),
       done: 0,
       total: files.length + links.length,

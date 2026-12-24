@@ -20,13 +20,14 @@ import {
 import { equal, GONE, Refusal, type Seen, THEIRS } from './folder-types.ts';
 import {
   INSIDE,
+  inodeOf,
   isEmpty,
   linkedBelow,
   NOT_LINKED,
   type Origin,
+  sameFolder,
   sourceOf,
   stillLinked,
-  strangeIn,
 } from './links.ts';
 import { NOWHERE, placeProblem } from './names.ts';
 import type { SeatRecord } from './seats.ts';
@@ -38,7 +39,13 @@ const NOT_FOLDER = 'There is a file with this name. Pick a folder.';
 const LOOSE = 'Others can change this folder or one above it. Pick another one.';
 const RIGHTS = "Its rights couldn't be set.";
 
-export type Target = { client: KernelClient; into: string; source: string | null; home: string };
+export type Target = {
+  client: KernelClient;
+  into: string;
+  source: string | null;
+  inode?: number | null | undefined;
+  home: string;
+};
 
 export type Landing = {
   into: string | null;
@@ -89,7 +96,14 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     const there = await client.fs.lstat(into).catch((error: unknown) => absent(error, null));
     if (there && !there.isDirectory) throw new Refusal(NOT_FOLDER);
     if (await openToOthers(client.fs, into, around)) throw new Refusal(LOOSE);
-    return { client, into, source: sourceOf(into, mounts), home: `/home/${cone}` };
+    const source = sourceOf(into, mounts);
+    return {
+      client,
+      into,
+      source,
+      inode: there ? inodeOf(there) : undefined,
+      home: `/home/${cone}`,
+    };
   };
   const picked = async (
     into: string,
@@ -101,8 +115,7 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     const found = await target(into, seat, around);
     if (found.into !== into)
       throw new Refusal(`This folder leads somewhere else now. ${origin.then}`);
-    const strange = await strangeIn(found, origin);
-    if (strange) throw new Refusal(strange);
+    await sameFolder(found, origin);
     return found;
   };
   const checked = async (to: Target, seen: Seen, around: Around): Promise<Read | null> => {
@@ -115,13 +128,22 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     if (!equal(theirs, seen.was)) throw new Refusal(THEIRS);
     return theirs;
   };
+  const ran = async ({ client }: Target, command: string[], context: Context) => {
+    const env = new SliccKernelEnv(client, { cwd: '/' });
+    const options: TaggedExecOptions = { env: { PATH }, tag: cleanTag() };
+    const ended = await env.exec(command, options, context);
+    return ended.ok && ended.value.exitCode === 0;
+  };
   const setRights = async (to: Target, made: string, wanted: number, context: Context) => {
     if (((await to.client.fs.lstat(made)).mode ?? 0) % 0o10000 === wanted) return;
-    const env = new SliccKernelEnv(to.client, { cwd: '/' });
-    const command = ['chmod', wanted.toString(8), '--', made];
-    const options: TaggedExecOptions = { env: { PATH }, tag: cleanTag() };
-    const ran = await env.exec(command, options, context);
-    if (!(ran.ok && ran.value.exitCode === 0) && to.source === null) throw new Refusal(RIGHTS);
+    const set = await ran(to, ['chmod', wanted.toString(8), '--', made], context);
+    if (!set && to.source === null) throw new Refusal(RIGHTS);
+  };
+  const started = async (to: Target, made: string, context: Context): Promise<string> => {
+    if (to.source === null) return made;
+    const script = 'umask 077 && set -C && : > "$1"';
+    if (!(await ran(to, ['bash', '-c', script, 'bash', made], context))) throw new Refusal(RIGHTS);
+    return dirname(made);
   };
   const landed = async ({ into, seen, seat, origin, around }: Landing, near: Near) => {
     if (!into || `${into}/${seen.path}` !== seen.to) throw new Refusal(GONE);
@@ -159,8 +181,9 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
         await fs.rename(made, seen.to);
       };
       try {
+        const like = await started(to, made, context);
         await fs.writeFile(made, bytes);
-        const mode = theirs?.mode ?? (await fs.lstat(made)).mode ?? 0;
+        const mode = theirs?.mode ?? (await fs.lstat(like)).mode ?? 0;
         await setRights(to, made, executableAs(mode, seen.executable), context);
         await trust.writing(seen.to, bytes, CLEAN_TAG, write, true);
       } catch (error) {

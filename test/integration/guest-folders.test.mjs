@@ -11,20 +11,29 @@ const HIDDEN = ['\u00ad', '\u034f', '\u115f', '\u180e', '\u3164', '\uffa0', '\uf
 
 async function boot(
   page,
-  { owner = 'true', guest = 'true', extra = [], steps = [], vault = [], names = 'exact' }
+  {
+    owner = 'true',
+    guest = 'true',
+    extra = [],
+    steps = [],
+    vault = [],
+    names = 'exact',
+    rights = false,
+  }
 ) {
   await page.goto('/');
   await staged(
     page,
     'a guest that made files',
-    async ({ owner, steps, extra, vault, names }) => {
+    async ({ owner, steps, extra, vault, names, rights }) => {
       const { agentSource, bootKernel } = await import('/kernel.js');
       const { memoryFolder } = await import('/hostfs-memory.js');
       await import('/dist-test/page.js');
       const { fakeVault } = await import('/dist-test/scrub-receipts.js');
-      const kernel = await bootKernel({}, { users: 'enforce', hostfs: memoryFolder({ names }) });
+      const linked = memoryFolder({ names, rights });
+      const kernel = await bootKernel({}, { users: 'enforce', hostfs: linked });
       const person = JSON.stringify({ kind: 'user', where: 'terminal:1' });
-      const r = { kernel };
+      const r = { kernel, linked };
       r.as = async (user, command) => {
         const options = user === 'root' ? {} : { user, tag: person };
         const ran = await kernel.run(['bash', '-c', command], options);
@@ -40,7 +49,7 @@ async function boot(
         type: 'hostfs',
         source: 'device/linked',
         target: '/mnt/device/linked',
-        options: { uid: String(uid), gid: String(gid) },
+        options: { uid: String(uid), gid: String(gid), ...(rights ? { noother: '' } : {}) },
       });
       await r.as('cone', owner);
       r.start = async (script = []) => {
@@ -109,7 +118,7 @@ async function boot(
       r.user = `guest-${r.folder().id}`;
       globalThis.r = r;
     },
-    { owner, extra, vault, names, steps: [bash(guest), answer('Made.'), ...steps] }
+    { owner, extra, vault, names, rights, steps: [bash(guest), answer('Made.'), ...steps] }
   );
 }
 
@@ -423,6 +432,41 @@ test('files go only into a folder inside a home folder of the owner or in /mnt, 
     [{ failed: [] }, [null, true], { failed: [] }]
   );
   assert.equal(seen.files, '/home/cone/from-guests 700\na\na\nnote.txt');
+});
+
+test("an accepted file in a linked folder is never more readable on that computer than the one it replaces, also while it is written; a new one gets the folder's rights", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    rights: true,
+    owner:
+      'cd /mnt/device/linked; (umask 077; echo old > own.txt); (umask 027; echo old > team.txt)',
+    guest: 'for f in own team new; do echo "guest $f" > $f.txt; done',
+  });
+  const seen = await staged(page, 'rights on a linked computer', async () => {
+    const { port, as, linked } = r;
+    const files = ['own.txt', 'team.txt', 'new.txt'];
+    const rights = () => files.slice(0, 2).map((path) => linked.rightsOf(path));
+    await r.listed('own.txt');
+    const { id } = r.folder();
+    await port.place(id, '/mnt/device/linked');
+    await r.until(() => files.every((path) => r.row(path)?.handle), 'their handles');
+    const out = { before: rights() };
+    linked.written.length = 0;
+    const items = files.map((path) => ({ path, handle: r.row(path).handle }));
+    out.done = await port.accept(id, items);
+    out.while = [...new Set(linked.written)];
+    out.after = rights();
+    out.fresh = linked.rightsOf('new.txt');
+    out.texts = await as('cone', 'cd /mnt/device/linked; cat own.txt team.txt new.txt; ls -A');
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.before, ['600', '640']);
+  assert.deepEqual(seen.done, { failed: [] });
+  assert.deepEqual(seen.while, ['600']);
+  assert.deepEqual(seen.after, ['600', '640']);
+  assert.equal(seen.fresh, '640');
+  assert.equal(seen.texts, 'guest own\nguest team\nguest new\nnew.txt\nown.txt\nteam.txt');
 });
 
 for (const names of ['case', 'case and form'])

@@ -84,7 +84,7 @@ export function recognising(options: RecognisingOptions): Recogniser {
   const failed = new Map<string, { at: number; error: unknown }>();
   const going = new Map<string, Promise<boolean>>();
 
-  const isSame = async (copy: CopyRecord, seat: Pick<SeatRecord, 'agentId'>, source: string) => {
+  const isSame = async (copy: CopyRecord, to: Target) => {
     const plan = await plans.read(copy.id);
     if (!plan) throw new Refusal(LOST);
     const next = copy.updating ? await plans.read(nextOf(copy.id)) : null;
@@ -94,8 +94,6 @@ export function recognising(options: RecognisingOptions): Recogniser {
     const files = plan.files.filter(
       ({ path, size, gone }) => size > 0 && !gone && !missed.has(path)
     );
-    const around = await accounts.around(BACKGROUND_CONTEXT);
-    const to = await owner.picked(copy.path, seat, around, originAt(source, ''));
     const theirs = ownersFiles(to.client.fs, to.into);
     let of = files.length;
     let same = 0;
@@ -151,20 +149,24 @@ export function recognising(options: RecognisingOptions): Recogniser {
 
   return {
     async recognise(copy, seat, waiting) {
-      const { mounts } = await accounts.around(BACKGROUND_CONTEXT);
-      const mount = mountOf(copy.path, mounts);
-      if (!mount || mount.empty || mount.source === copy.source) return copy;
+      const around = await accounts.around(BACKGROUND_CONTEXT);
+      const mount = mountOf(copy.path, around.mounts);
+      if (!mount || mount.empty) return copy;
       const { source } = mount;
+      const to = await owner.picked(copy.path, seat, around, originAt(source, ''));
+      const { inode } = to;
+      if (inode === undefined || (source === copy.source && inode === copy.inode)) return copy;
       const work = async () => {
-        const same = await isSame(copy, seat, source);
+        const same = await isSame(copy, to);
         if (same)
           await change(copy.id, (kept) => {
-            kept.source = source;
+            Object.assign(kept, { source, inode });
           });
         return same;
       };
-      const same = await once(`${copy.id} ${source}`, work, waiting);
-      return same ? { ...copy, source } : copy;
+      return (await once(`${copy.id} ${source} ${inode}`, work, waiting))
+        ? { ...copy, source, inode }
+        : copy;
     },
     moved: (copy, files, waiting) => async (to, there, missing) => {
       const state = await textHash(JSON.stringify([...missing].sort()));
