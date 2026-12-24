@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { AgentsState } from './agents.ts';
 import { CONE_PREFIX, homeOf, SCOOP_USER, scoopUser } from './kernel/accounts.ts';
+import type { KernelFs } from './kernel/client.ts';
 import { quote } from './kernel/env.ts';
 
 export const SCOOPS_ROOT = '/scoops';
@@ -68,19 +69,37 @@ const KEEP = [
   '}',
 ];
 
-export const sessionsScript = (user?: string): string =>
+export const sessionsScript = (user: string): string =>
   [
     ...KEEP,
-    [
-      `keep ${SESSIONS.tmp} ${ROOT_USER} 755`,
-      ...(user ? [`keep ${quote(`${SESSIONS.tmp}/${user}`)} ${quote(user)} 700`] : []),
-    ].join(' && '),
+    `keep ${SESSIONS.tmp} ${ROOT_USER} 755 && keep ${quote(`${SESSIONS.tmp}/${user}`)} ${quote(user)} 700`,
   ].join('\n');
+
+export interface Placing {
+  exec: ExecutionEnv['exec'];
+  lstat: KernelFs['lstat'];
+  uidOf(user: string): Promise<number | undefined>;
+}
+
+async function placed({ lstat, uidOf }: Placing, user: string): Promise<boolean> {
+  const own = async (path: string, uid: number | undefined, mode: number) => {
+    const { isDirectory, isSymbolicLink, ...found } = await lstat(path);
+    if (!isDirectory || isSymbolicLink || uid === undefined) return false;
+    return found.uid === uid && ((found.mode ?? 0) & 0o7777) === mode;
+  };
+  try {
+    if (!(await own(SESSIONS.tmp, 0, 0o755))) return false;
+    const uid = user === ROOT_USER ? 0 : await uidOf(user);
+    return await own(`${SESSIONS.tmp}/${user}`, uid, 0o700);
+  } catch {
+    return false;
+  }
+}
 
 export function usersLayout(
   state: () => Readonly<AgentsState>,
   opened: (agentId: string, home: string) => Promise<ExecutionEnv>,
-  root: Pick<ExecutionEnv, 'exec'>,
+  root: Placing,
   enforced: boolean
 ): Layout {
   let line: Promise<unknown> = Promise.resolve();
@@ -96,9 +115,10 @@ export function usersLayout(
       persist === 'tmp' ? `${SESSIONS.tmp}/${user ?? ROOT_USER}` : `${homeOfUser(user)}/sessions`,
     homeOf: homeOfUser,
     ownSessions(user, context) {
-      const script = sessionsScript(user ?? ROOT_USER);
+      const owner = user ?? ROOT_USER;
       const next = line.then(async () => {
-        const ran = await root.exec(script, undefined, context);
+        if (await placed(root, owner)) return true;
+        const ran = await root.exec(sessionsScript(owner), undefined, context);
         return ran.ok && ran.value.exitCode === 0;
       });
       line = next.catch(() => undefined);

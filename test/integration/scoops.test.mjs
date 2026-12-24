@@ -74,7 +74,7 @@ test('a terminal runs agent through the production worker: a sync call, an async
   assert.ok(seen.commands.includes('skill:skill:licks'));
 });
 
-test('agent takes exactly one prompt: --prompt @<path> reads a file, - reads stdin, and two prompts are refused before a scoop starts', async (t) => {
+test('agent takes exactly one prompt: --prompt @<path> reads a file, - reads stdin, and two prompts or more than 16 MB are refused before a scoop starts', async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
   const seen = await staged(page, 'agent takes exactly one prompt', async () => {
@@ -121,6 +121,12 @@ test('agent takes exactly one prompt: --prompt @<path> reads a file, - reads std
     const empty = await run('subagent spawn --name empty --prompt " "');
     const none = await run('agent --name none');
     const extra = await run('echo Hi | agent --name extra - more');
+    const tooLarge = await run('head -c 16777216 /dev/zero | agent --name large -');
+    const sized = (bytes) =>
+      run(
+        `size=$(printf '%s\\0' slicc-agent/2 agent '' "$PWD" $$ '' 2 list - | wc -c); exec agent list - < <(head -c $((${bytes} - size)) /dev/zero)`
+      );
+    const largest = [await sized(16777216), await sized(16777217)];
     const listed = await run('agent list');
     const fromFile = await run('agent --name brief --prompt @brief.md');
     const fromStdin = await run('echo "Say it from stdin." | agent --name piped -');
@@ -138,6 +144,8 @@ test('agent takes exactly one prompt: --prompt @<path> reads a file, - reads std
       empty,
       none,
       extra,
+      tooLarge,
+      largest,
       listed,
       fromFile,
       fromStdin,
@@ -161,6 +169,8 @@ test('agent takes exactly one prompt: --prompt @<path> reads a file, - reads std
   assert.match(seen.none.out, /agent needs a prompt: .*, or <cwd> <allowed-commands> <prompt>/);
   assert.equal(seen.extra.code, 2);
   assert.match(seen.extra.out, /unexpected argument more/);
+  assert.deepEqual(seen.tooLarge, { code: 2, out: 'agent: this request is larger than 16 MB\n' });
+  assert.deepEqual(seen.largest, [{ code: 0, out: 'no scoops\n' }, seen.tooLarge]);
   assert.deepEqual(seen.listed, { code: 0, out: 'no scoops\n' });
   assert.deepEqual(seen.fromFile, { code: 0, out: 'From the brief.\n' });
   assert.match(

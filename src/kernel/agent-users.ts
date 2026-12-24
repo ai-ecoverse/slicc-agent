@@ -186,7 +186,12 @@ export function agentUsers(
   const state = () => agents()?.state() ?? { cones: {}, active: 'cone', next: 2, scoops: {} };
   const envOf = async (agentId: string, home: string) =>
     new SliccKernelEnv(await accounts.client(agentId), { cwd: home });
-  const layout = usersLayout(state, envOf, root, mode === 'enforce');
+  const placing = {
+    exec: root.exec.bind(root),
+    lstat: (path: string) => client.fs.lstat(path),
+    uidOf: async (user: string) => (await pool.users.list()).find(({ name }) => name === user)?.uid,
+  };
+  const layout = usersLayout(state, envOf, placing, mode === 'enforce');
   let ready: () => void = () => undefined;
   const started = new Promise<void>((resolve) => {
     ready = resolve;
@@ -299,6 +304,8 @@ export function agentUsers(
         const agentId = agentOfUser(state(), user);
         if (!agentId) throw new Error(`there is no agent for ${user}`);
         const own: UserClient = await accounts.client(agentId);
+        if (agentId.startsWith(CONE_PREFIX))
+          void layout.ownSessions(user, BACKGROUND_CONTEXT).catch(() => undefined);
         return { env: new SliccKernelEnv(own, { cwd: homeOf(user) }), ended: own.closed };
       },
     },
@@ -312,7 +319,7 @@ export function agentUsers(
     },
     async start(opened) {
       await root.exec(
-        `mkdir -p ${AGENT_DIR} ${SHARED_DIR} ${IMPORTS_DIR} && chmod 755 ${AGENT_DIR} && chmod 700 ${SHARED_DIR} ${IMPORTS_DIR}\n${sessionsScript()}`,
+        `mkdir -p ${AGENT_DIR} ${SHARED_DIR} ${IMPORTS_DIR} && chmod 755 ${AGENT_DIR} && chmod 700 ${SHARED_DIR} ${IMPORTS_DIR}\n${sessionsScript(ROOT_USER)}`,
         undefined,
         BACKGROUND_CONTEXT
       );

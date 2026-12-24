@@ -330,6 +330,8 @@ test("a scoop started as another cone with sudo -u by a program with a guest's m
   const page = await chrome.page(t);
   const other = (name) => `sudo -u cone-2 agent --prompt 'bash touch /tmp/by-${name}'`;
   await boot(page, [
+    bash(other('first')),
+    answer('First done.'),
     bash('sleep 3'),
     answer('Guest done.'),
     bash(other('own')),
@@ -347,6 +349,8 @@ test("a scoop started as another cone with sudo -u by a program with a guest's m
       );
       const spool = '/var/lib/slicc/agent/requests/cone-2/in';
       await until(async () => (await root(`test -d ${spool}`)).status === 0, spool);
+      await send('Ask the other cone first.');
+      await said('First done.');
       await local.control.guestOpen(
         {
           id: 'seat-1',
@@ -372,15 +376,17 @@ test("a scoop started as another cone with sudo -u by a program with a guest's m
         return [item.requester.name, item.detail.summary];
       };
       const reviews = [await review('once')];
-      await globalThis.r.left(left);
+      const program = await globalThis.r.left(left);
       reviews.push(await review('deny'));
       await said('Guest done.');
+      await program.exited;
+      await root('agent list');
       await send('Ask it yourself.');
       await said('Own done.');
       const made = async (name) => (await root(`test -e /tmp/by-${name}`)).status === 0;
       const out = {
         reviews,
-        made: [await made('guest'), await made('own')],
+        made: [await made('first'), await made('guest'), await made('own')],
         count: local.approvals.value.length,
       };
       await guest.close();
@@ -394,7 +400,7 @@ test("a scoop started as another cone with sudo -u by a program with a guest's m
       ['Anna', 'sleep 3'],
       ['Anna', 'touch /tmp/by-guest'],
     ],
-    made: [false, true],
+    made: [true, false, true],
     count: 2,
   });
 });
