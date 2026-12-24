@@ -31,6 +31,11 @@ export class GuestFoldersAdapter extends Emitter<GuestFoldersEvents> {
     if (takeBack) this.takeBack = (id) => takeBack(id, BACKGROUND_CONTEXT);
     if (update) this.update = (id, folder) => update(id, folder, BACKGROUND_CONTEXT);
     folders.guestFolders.subscribe(({ folders: next }) => this.emit('folders', next));
+    folders.sharing?.subscribe(() => this.emit('folders', folders.guestFolders.value.folders));
+  }
+
+  shares(): boolean {
+    return this.#folders.sharing?.value.shares === true;
   }
 
   list(): readonly GuestFolder[] {

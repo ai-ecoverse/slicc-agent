@@ -7,8 +7,9 @@ export const MAX_FILES = 200;
 export const SCAN_DEPTH = 3;
 export const SCAN_ENTRIES = 200;
 export const CLONE_COMMAND = 'curl -fsSL https://get.sliccy.ai/slicc | sh';
-export const NO_GIT =
-  "Changes needs git, and git isn't installed. Install it with `cd ~ && pnpm add -g @ai-ecoverse/wasm-git`, then go to a folder under /home and run `git init` there. To clone from the internet, link slicc or the SLICC extension.";
+export const INSTALL_GIT =
+  "git isn't installed. Install it with `cd ~ && pnpm add -g @ai-ecoverse/wasm-git`";
+export const NO_GIT = `Changes needs git, and ${INSTALL_GIT}, then go to a folder under /home and run \`git init\` there. To clone from the internet, link slicc or the SLICC extension.`;
 export const NO_REPO =
   'Changes lists the changes in git repositories, and there are none here yet. Run `git init` in a folder under /home. To clone from the internet, link slicc or the SLICC extension.';
 

@@ -16,7 +16,13 @@ import { cleanTag } from './tags.ts';
 const LINKS_AT_ONCE = 200;
 const NOT_THERE = new Set<unknown>(['ENOENT', 'ENOTDIR', 'EACCES', 'EISDIR', 'ELOOP']);
 
-export type Pair = { from: Target; to: Opened; root: string; halfway: string };
+export type Pair = {
+  from: Target;
+  to: Opened;
+  root: string;
+  halfway: string;
+  sure(): Promise<void>;
+};
 
 export type Carried = Approved & { made: string };
 
@@ -42,9 +48,15 @@ export async function started(
   if (ran.value.exitCode !== 0) throw new Error(`${argv[0]} exited with ${ran.value.exitCode}`);
 }
 
+export const surely = <T>(work: Promise<T>, sure: Pair['sure']): Promise<T> =>
+  work.catch(async (error: unknown) => {
+    await sure();
+    throw error;
+  });
+
 export async function carried(
   files: readonly Approved[],
-  { from, to, halfway }: Pair,
+  { from, to, halfway, sure }: Pair,
   open: () => void,
   context: Context
 ): Promise<{ ready: Carried[]; missed: string[] }> {
@@ -52,11 +64,13 @@ export async function carried(
   const missed: string[] = [];
   const read: (Carried & { bytes: Uint8Array })[] = [];
   const theirs = ownersFiles(from.client.fs, from.into);
-  await each([...files.entries()], async ([at, file]) => {
+  const reading = each([...files.entries()], async ([at, file]) => {
     const bytes = await unchanged(theirs, file);
     if (bytes) read.push({ ...file, bytes, made: `${halfway}/${at}` });
     else missed.push(file.path);
   });
+  await surely(reading, sure);
+  if (missed.length) await sure();
   open();
   const held = await vaultFinds(read, context.abortSignal);
   open();

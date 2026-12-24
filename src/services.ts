@@ -16,7 +16,7 @@ import type { SendAttachment, ShownAttachment } from './attachments.ts';
 import type { ChangesView } from './changes/git.ts';
 import type { FrozenCone } from './freezer/index.ts';
 import type { ImportProgress, ImportResult } from './freezer/v6.ts';
-import type { GuestFolders, GuestFoldersState } from './guests/folder-types.ts';
+import type { GuestFolders, GuestFoldersState, GuestSharing } from './guests/folder-types.ts';
 import type { GuestOpened, Proposed, ProposeRequest } from './guests/index.ts';
 import type { Leftovers } from './guests/leftovers.ts';
 import type { GuestDraft, GuestGates, GuestSeat, ShownAlwaysTool } from './guests/seats.ts';
@@ -798,16 +798,19 @@ export const AgentInventoryService: Contract = contract(
   { since: 2 }
 );
 
-export type AgentGuestFolders = Omit<GuestFolders, 'state' | 'close'> & {
+export type AgentGuestFolders = Omit<GuestFolders, 'state' | 'sharing' | 'close'> & {
   readonly guestFolders: State<GuestFoldersState>;
+  readonly sharing: State<GuestSharing>;
 };
 
 type FirstGuestFolders = 'guestFolders' | 'open' | 'place' | 'look' | 'accept' | 'discard';
 
 export type OfferedGuestFolders = Pick<AgentGuestFolders, FirstGuestFolders> &
-  Partial<AgentGuestFolders>;
+  Partial<Omit<AgentGuestFolders, 'sharing'>> & {
+    readonly sharing?: State<GuestSharing> | undefined;
+  };
 
-export const GUEST_FOLDER_METHODS = keys<Omit<AgentGuestFolders, 'guestFolders'>>({
+export const GUEST_FOLDER_METHODS = keys<Omit<AgentGuestFolders, 'guestFolders' | 'sharing'>>({
   open: true,
   place: true,
   look: true,
@@ -824,9 +827,9 @@ export const GUEST_FOLDER_METHODS = keys<Omit<AgentGuestFolders, 'guestFolders'>
 export const AgentGuestFoldersService: Contract = contract(
   'slicc.agent.guest-folders',
   {
-    state: ['guestFolders'],
+    state: ['guestFolders', 'sharing'],
     methods: GUEST_FOLDER_METHODS,
-    ticks: { folders: { gives: ['guestFolders', ...GUEST_FOLDER_METHODS] } },
+    ticks: { folders: { gives: ['guestFolders', 'sharing', ...GUEST_FOLDER_METHODS] } },
     seats: { owner: ['folders'], control: [], view: [], guestFiles: ['folders'] },
   },
   {
@@ -835,6 +838,7 @@ export const AgentGuestFoldersService: Contract = contract(
       3: ['add'],
       4: ['takeBack'],
       5: ['previewUpdate', 'update'],
+      6: ['sharing'],
     },
   }
 );

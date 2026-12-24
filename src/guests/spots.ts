@@ -3,16 +3,21 @@ import type { Harness } from '@earendil-works/pi-durable';
 import { absent, MAX_FOUND, type Source } from './compare.ts';
 import { type CopyRecord, type GuestFolderRecord, LOST, Refusal } from './folder-types.ts';
 import type { OwnerSide, Target } from './into.ts';
+import { type Origin, originAt } from './links.ts';
 import { folded } from './names.ts';
 import type { Opening } from './opening.ts';
 import { type Plan, type Plans, storeOf } from './plans.ts';
 import { DAY_MS } from './policy.ts';
-import type { Base } from './rows.ts';
+import { type Base, takenAs } from './rows.ts';
 import { GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
 export const HALFWAY = '.slicc-copying';
 const NAMED = 5;
 const CUT = 'There are so many new files that not all of them are compared.';
+
+const AGAIN = 'Take the copy back, then share the folder again.';
+const ONLY_THERE = 'Changes can only go into the folder this copy was made from.';
+const PICK_AGAIN = 'Pick it again.';
 
 export type Spot = { seat: SeatRecord; copy?: CopyRecord | undefined };
 
@@ -42,6 +47,19 @@ export function baseOf({ files, links, gone, beside = [] }: Plan, copy: CopyReco
     gone,
     whole: gone !== undefined || complete(copy),
     beside: new Set(beside.map(({ path }) => path)),
+  };
+}
+
+export function originOf(
+  { source, stored, settled }: Pick<CopyRecord, 'source' | 'stored' | 'settled'>,
+  files: Iterable<readonly [string, { gone?: true }]>
+): Origin {
+  const taken = new Set(settled);
+  return {
+    source,
+    then: stored ? ONLY_THERE : AGAIN,
+    files: [...files].flatMap(([path, { gone }]) => (gone ? [] : [path])),
+    gone: async (path) => taken.has(await takenAs(path, null)),
   };
 }
 
@@ -80,6 +98,21 @@ export const isFolder = async ({ fs, home }: Source): Promise<boolean> => {
   return real === home && (await fs.lstat(home)).isDirectory;
 };
 
+export async function steadily<T extends object>(
+  pick: () => Promise<Target | null>,
+  compare: (to: Target | null) => Promise<T>
+): Promise<T & { place: PromiseSettledResult<Target | null>; to: Target | null }> {
+  const picking = async () => (await Promise.allSettled([pick()]))[0];
+  const place = await picking();
+  const to = place.status === 'fulfilled' ? place.value : null;
+  if (!to?.source) return { ...(await compare(to)), place, to };
+  const [found] = await Promise.allSettled([compare(to)]);
+  const after = await picking();
+  if (after.status === 'rejected') return { ...(await compare(null)), place: after, to: null };
+  if (found.status === 'rejected') throw found.reason;
+  return { ...found.value, place, to };
+}
+
 export interface SpotsOptions {
   harness: Pick<Harness, 'snapshot'>;
   accounts: Pick<Opening, 'files' | 'around' | 'rooted'>;
@@ -102,14 +135,10 @@ export function spotsOf({ harness, accounts, owner, records, plans, now }: Spots
   const copies = () => records.copies(BACKGROUND_CONTEXT);
   const intoOf = async ({ seat, copy }: Spot, context: Context): Promise<string | null> =>
     copy?.path ?? (await records.of(seat.id, context)).into;
-  const picked = async (spot: Spot, context: Context): Promise<Target | null> => {
-    const into = await intoOf(spot, context);
-    return into ? owner.picked(into, spot.seat, await accounts.around(context)) : null;
-  };
   const sourceOf = async ({ seat, copy }: Spot, context: Context) => {
     if (copy?.stored) {
       const kept = await accounts.rooted(seat);
-      return kept && { ...kept, home: storeOf(copy.id) };
+      return kept && { ...kept, home: storeOf(copy.id), stored: true as const };
     }
     const source = await accounts.files(seat, context);
     if (!source || 'why' in source || !copy) return source;
@@ -121,7 +150,17 @@ export function spotsOf({ harness, accounts, owner, records, plans, now }: Spots
     if (!plan) throw new Refusal(LOST);
     return baseOf(plan, copy);
   };
-  return { seatsNow, seated, copies, intoOf, picked, sourceOf, known };
+  const originFor = async ({ seat, copy }: Spot, context: Context): Promise<Origin> => {
+    if (copy) return originOf(copy, ((await known(copy)) as Base).files);
+    return originAt((await records.of(seat.id, context)).source, PICK_AGAIN);
+  };
+  const picked = async (spot: Spot, context: Context): Promise<Target | null> => {
+    const into = await intoOf(spot, context);
+    if (!into) return null;
+    const origin = await originFor(spot, context);
+    return owner.picked(into, spot.seat, await accounts.around(context), origin);
+  };
+  return { seatsNow, seated, copies, intoOf, originFor, picked, sourceOf, known };
 }
 
 export type Spots = ReturnType<typeof spotsOf>;

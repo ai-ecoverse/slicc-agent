@@ -17,8 +17,17 @@ import {
   readOwners,
   realTo,
 } from './compare.ts';
-import { isLinked } from './files.ts';
 import { equal, GONE, Refusal, type Seen, THEIRS } from './folder-types.ts';
+import {
+  INSIDE,
+  isEmpty,
+  linkedBelow,
+  NOT_LINKED,
+  type Origin,
+  sourceOf,
+  stillLinked,
+  strangeIn,
+} from './links.ts';
 import { NOWHERE, placeProblem } from './names.ts';
 import type { SeatRecord } from './seats.ts';
 import { cleanTag } from './tags.ts';
@@ -27,10 +36,19 @@ const NAMED =
   'A folder has this name, a name there differs only in upper and lower case, or a link is on the way.';
 const NOT_FOLDER = 'There is a file with this name. Pick a folder.';
 const LOOSE = 'Others can change this folder or one above it. Pick another one.';
-const MOVED = 'The folder you picked leads somewhere else now. Pick it again.';
 const RIGHTS = "Its rights couldn't be set.";
 
-export type Target = { client: KernelClient; into: string; mounted: boolean; home: string };
+export type Target = { client: KernelClient; into: string; source: string | null; home: string };
+
+export type Landing = {
+  into: string | null;
+  seen: Seen;
+  seat: Seat;
+  origin: Origin;
+  around: Around;
+};
+
+export type Near = () => Promise<Around>;
 
 type Seat = Pick<SeatRecord, 'agentId'>;
 
@@ -60,18 +78,31 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     const cone = coneOf(path, seat);
     const client = await clientOf(cone);
     const homes = new Set([...cones()].map((cone) => `/home/${cone}`));
+    const { mounts } = around;
+    if (isEmpty(path, mounts)) throw new Refusal(NOT_LINKED);
     const into = await realTo(client.fs, path);
     if (into === null) throw new Refusal(NOWHERE);
     const why = placeProblem(into, homes);
     if (why) throw new Refusal(why);
+    if (isEmpty(into, mounts)) throw new Refusal(NOT_LINKED);
+    if (linkedBelow(into, mounts)) throw new Refusal(INSIDE);
     const there = await client.fs.lstat(into).catch((error: unknown) => absent(error, null));
     if (there && !there.isDirectory) throw new Refusal(NOT_FOLDER);
     if (await openToOthers(client.fs, into, around)) throw new Refusal(LOOSE);
-    return { client, into, mounted: isLinked(into, around.mounts), home: `/home/${cone}` };
+    return { client, into, source: sourceOf(into, mounts), home: `/home/${cone}` };
   };
-  const picked = async (into: string, seat: Seat, around: Around): Promise<Target> => {
+  const picked = async (
+    into: string,
+    seat: Seat,
+    around: Around,
+    origin: Origin
+  ): Promise<Target> => {
+    stillLinked(into, origin, around.mounts);
     const found = await target(into, seat, around);
-    if (found.into !== into) throw new Refusal(MOVED);
+    if (found.into !== into)
+      throw new Refusal(`This folder leads somewhere else now. ${origin.then}`);
+    const strange = await strangeIn(found.client.fs, into, origin);
+    if (strange) throw new Refusal(strange);
     return found;
   };
   const checked = async (to: Target, seen: Seen, around: Around): Promise<Read | null> => {
@@ -90,23 +121,19 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
     const command = ['chmod', wanted.toString(8), '--', made];
     const options: TaggedExecOptions = { env: { PATH }, tag: cleanTag() };
     const ran = await env.exec(command, options, context);
-    if (!(ran.ok && ran.value.exitCode === 0) && !to.mounted) throw new Refusal(RIGHTS);
+    if (!(ran.ok && ran.value.exitCode === 0) && to.source === null) throw new Refusal(RIGHTS);
   };
-  const landed = async (
-    { into, seen, seat }: { into: string | null; seen: Seen; seat: Seat },
-    around: Around
-  ) => {
+  const landed = async ({ into, seen, seat, origin, around }: Landing, near: Near) => {
     if (!into || `${into}/${seen.path}` !== seen.to) throw new Refusal(GONE);
-    const to = await picked(into, seat, around);
-    return { to, theirs: await checked(to, seen, around) };
+    const to = await picked(into, seat, around, origin);
+    const theirs = await checked(to, seen, around);
+    stillLinked(into, origin, (await near()).mounts);
+    return { to, theirs };
   };
   return {
     picked,
-    async remove(
-      from: { into: string | null; seen: Seen; seat: Seat },
-      around: Around
-    ): Promise<void> {
-      const { to } = await landed(from, around);
+    async remove(from: Landing, near: Near): Promise<void> {
+      const { to } = await landed(from, near);
       activity?.wrote(from.seen.to);
       await to.client.fs.rm(from.seen.to);
     },
@@ -119,19 +146,15 @@ export function ownerSide({ agents, clientOf, trust, activity }: OwnerSideOption
       if (!full.startsWith('/')) throw new Refusal(NOWHERE);
       return target(resolve('/', full), seat, around);
     },
-    async put(
-      bytes: Uint8Array,
-      { into, seen, seat }: { into: string | null; seen: Seen; seat: Seat },
-      around: Around,
-      context: Context
-    ): Promise<void> {
-      const { to, theirs } = await landed({ into, seen, seat }, around);
+    async put(bytes: Uint8Array, given: Landing, near: Near, context: Context): Promise<void> {
+      const { seen } = given;
+      const { to, theirs } = await landed(given, near);
       const { fs } = to.client;
       const made = `${dirname(seen.to)}/.slicc-${crypto.randomUUID()}`;
       await fs.mkdir(dirname(made));
       activity?.wrote(made);
       const write = async () => {
-        await landed({ into, seen, seat }, around);
+        await landed({ ...given, origin: { ...given.origin, files: [] } }, near);
         context.abortSignal?.throwIfAborted();
         await fs.rename(made, seen.to);
       };

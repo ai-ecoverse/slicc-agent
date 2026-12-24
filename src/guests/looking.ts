@@ -1,9 +1,9 @@
 import type { Context } from '@earendil-works/chord/context';
 import { scrubHold, scrubValues } from '../secrets/scrub.ts';
 import { within } from './clean-up.ts';
-import { type Around, landing, MAX_TEXT, type Read, readGuests, readOwners } from './compare.ts';
+import { landing, MAX_TEXT, type Read, readGuests, readOwners } from './compare.ts';
 import { CHANGED, equal, GONE, type Looked, Refusal, type Seen, wasOf } from './folder-types.ts';
-import type { OwnerSide, Target } from './into.ts';
+import type { Landing, Near, OwnerSide, Target } from './into.ts';
 import { unseenIn } from './names.ts';
 import {
   acceptedAs,
@@ -89,11 +89,12 @@ export function looking({ spots, owner, locked, busy, issue }: LookingOptions) {
     const end = to && `${to.into}/${path}`;
     const at = to && (await landing(to.client.fs, to.into)(path));
     const theirs = to && end && at === 'file' ? await readOwners(to.client.fs, end) : null;
+    if (to?.source) await picked(spot, context);
     const settled = new Set(spot.copy?.settled);
     const base = await known(spot.copy);
     const conflict = await conflictOf(path, { theirs, guests: file }, { base, settled });
     const nameable = file
-      ? !unseenIn(path, to?.mounted ?? false)
+      ? !unseenIn(path, Boolean(to?.source))
       : theirs !== null && base?.whole === true;
     const free = at !== null && at !== 'clash' && !conflict && nameable;
     const sides = { path, file, theirs, to, free };
@@ -111,17 +112,18 @@ export function looking({ spots, owner, locked, busy, issue }: LookingOptions) {
   };
   const take = async (
     spot: Spot,
-    { seen, into }: { seen: Seen; into: string | null },
-    around: Around,
+    given: Omit<Landing, 'seat'>,
+    near: Near,
     context: Context
   ): Promise<string[]> => {
+    const { seen, into } = given;
     const file = await reading(spot, seen.path, context);
     const same = seen.gone
       ? !file && (await isGone(spot, seen.path))
       : file !== null && equal(file, seen);
     if (!same) throw new Refusal(CHANGED);
-    const landing = { into, seen, seat: spot.seat };
-    await (file ? owner.put(file.bytes, landing, around, context) : owner.remove(landing, around));
+    const landing = { ...given, seat: spot.seat };
+    await (file ? owner.put(file.bytes, landing, near, context) : owner.remove(landing, near));
     const settled = await settledIn(seen.version, into as string);
     if (!spot.copy) return [settled];
     return [settled, await acceptedAs(seen.path, file), await takenAs(seen.path, file)];

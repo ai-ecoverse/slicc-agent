@@ -29,35 +29,56 @@ const COMMIT =
 
 async function boot(
   page,
-  { owner, packages = {}, vault = [], names = 'exact', steps = [], guests = [], now = 0 }
+  {
+    owner,
+    packages = {},
+    vault = [],
+    names = 'exact',
+    steps = [],
+    guests = [],
+    now = 0,
+    source = 'device/linked',
+  }
 ) {
   await page.goto('/');
   await staged(
     page,
     'an owner with a folder',
-    async ({ owner, packages, vault, names, steps, guests, now }) => {
+    async ({ owner, packages, vault, names, steps, guests, now, source }) => {
       const { agentSource, bootKernel } = await import('/kernel.js');
       const { memoryFolder } = await import('/hostfs-memory.js');
       await import('/dist-test/page.js');
       const { fakeVault } = await import('/dist-test/scrub-receipts.js');
       const linked = memoryFolder({ names });
-      const kernel = await bootKernel(packages, { users: 'enforce', hostfs: linked });
+      const kernel = await bootKernel(packages, {
+        users: 'enforce',
+        hostfs: (...asked) => r.folder(...asked),
+      });
       const person = JSON.stringify({ kind: 'user', where: 'terminal:1' });
-      const r = { kernel, linked, now };
+      const r = { kernel, linked, now, folder: linked };
       r.as = async (user, command) => {
         const options = user === 'root' ? {} : { user, tag: person };
         const ran = await kernel.run(['bash', '-c', command], options);
         return (ran.stdout + ran.stderr).trimEnd();
       };
       await kernel.users.add({ name: 'cone', groups: ['sudo'], homeMode: 0o710, umask: 0o077 });
-      await r.as('root', 'mkdir -p /mnt/linked; chown root:cone /mnt; chmod 750 /mnt');
+      await r.as(
+        'root',
+        'mkdir -p /mnt/device/linked; chown root:cone /mnt; chown cone /mnt/device/linked; chmod 750 /mnt'
+      );
       const { uid, gid } = (await kernel.users.list()).find(({ name }) => name === 'cone');
-      await kernel.mount({
-        type: 'hostfs',
-        source: 'device/linked',
-        target: '/mnt/linked',
-        options: { uid: String(uid), gid: String(gid) },
-      });
+      r.link = async (more = {}) => {
+        r.folder = more.folder ?? linked;
+        await kernel.mount({
+          type: 'hostfs',
+          source: more.source ?? source,
+          target: more.target ?? '/mnt/device/linked',
+          options: { uid: String(uid), gid: String(gid) },
+        });
+      };
+      r.eject = () => kernel.umount('/mnt/device/linked');
+      r.another = () => memoryFolder({ names });
+      await r.link();
       r.prepared = await r.as('cone', `set -e; ${owner}`);
       const transfersIn = ({ port }) => (port instanceof MessagePort ? [port] : []);
       const limited = (source) => ({
@@ -167,7 +188,7 @@ async function boot(
       for (const label of guests) await r.seat(label);
       globalThis.r = r;
     },
-    { owner, packages, vault, names, steps, guests, now }
+    { owner, packages, vault, names, steps, guests, now, source }
   );
 }
 
@@ -197,6 +218,8 @@ test("before a folder is copied for a guest, the owner sees how much it is and e
     await as('cone', 'cd ~/site; echo old >> .git/info/exclude');
     out.quiet = await port.preview('cone', '~/site');
     out.credentials = await port.preview('cone', '~/gcloud');
+    await as('cone', 'mkdir -p ~/broken/.git');
+    out.broken = await port.preview('cone', '~/broken');
     out.started = await as('cone', 'ls ~/started-by-git');
     out.guests = await as('root', 'ls /home; ls -A /home/cone/site');
     await as('cone', 'cd ~/site; git ls-files > /dev/null');
@@ -209,7 +232,7 @@ test("before a folder is copied for a guest, the owner sees how much it is and e
     '/home/cone/away',
     '/home/cone/private',
     '/home/cone/site',
-    '/mnt/linked',
+    '/mnt/device/linked',
   ]);
   assert.deepEqual(leftOf(seen.preview), [
     ['.env', 'secret', 'name', true],
@@ -224,6 +247,7 @@ test("before a folder is copied for a guest, the owner sees how much it is and e
   ]);
   assert.deepEqual(leftOf(seen.quiet), leftOf(seen.preview));
   assert.match(seen.credentials.refused, /holds credentials/);
+  assert.match(seen.broken.refused, /Git couldn't list the files .* Try `git status`/);
   const { path, files, bytes, ignored, handle } = seen.preview;
   assert.deepEqual([path, files, bytes, ignored], ['/home/cone/site', 6, 55, 2]);
   assert.equal(typeof handle, 'string');
@@ -232,18 +256,18 @@ test("before a folder is copied for a guest, the owner sees how much it is and e
   assert.ok(!seen.guests.includes('guest-'), seen.guests);
 });
 
-test('a folder that is no repository leaves out hidden files, installed packages and the repositories in it; one whose repository git cannot list, one that is not there and a whole home folder are refused', async (t) => {
+test('a folder that is no repository leaves out hidden files, installed packages and the repositories in it; one in a repository without git, one that is not there and a whole home folder are refused', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
     owner: [
       'mkdir -p ~/notes/.cache ~/notes/venv/lib ~/notes/web/node_modules/x ~/notes/project/.git ~/notes/web/.Aws ~/broken/.git ~/broken/src',
       'cd ~/notes; echo x > .cache/a; echo x > .hidden; echo x > .netrc; echo x > venv/pyvenv.cfg; echo x > venv/lib/a.py; echo x > web/node_modules/x/i.js; echo x > project/a; echo x > web/.Aws/config; echo x > web/index.html; echo x > ~/broken/src/ignored.txt',
-      'cp -r web /mnt/linked/web; echo x > /mnt/linked/Id_RSA',
+      'cp -r web /mnt/device/linked/web; echo x > /mnt/device/linked/Id_RSA',
     ].join('; '),
   });
   const seen = await staged(page, 'other folders', async () => {
     const out = {};
-    for (const path of ['~/notes', '/mnt/linked', '~/broken', '~/broken/src', '~/none', '~'])
+    for (const path of ['~/notes', '/mnt/device/linked', '~/broken', '~/broken/src', '~/none', '~'])
       out[path] = await r.port.preview('cone', path);
     await r.stop();
     return out;
@@ -256,14 +280,14 @@ test('a folder that is no repository leaves out hidden files, installed packages
     ['project', 'repository', null, false],
   ]);
   assert.deepEqual([seen['~/notes'].files, seen['~/notes'].ignored], [1, 2]);
-  assert.deepEqual(leftOf(seen['/mnt/linked']), [
+  assert.deepEqual(leftOf(seen['/mnt/device/linked']), [
     ['Id_RSA', 'secret', 'name', true],
     ['web/.Aws', 'secret', null, false],
   ]);
-  assert.equal(seen['/mnt/linked'].files, 1);
+  assert.equal(seen['/mnt/device/linked'].files, 1);
   const refusals = {
-    '~/broken': /Git couldn't list the files/,
-    '~/broken/src': /Git couldn't list the files/,
+    '~/broken': /needs git to know .* git isn't installed\. Install it with `.*wasm-git`, then try/,
+    '~/broken/src': /needs git to know .* git isn't installed/,
     '~/none': /no such folder/,
     '~': /whole home folder/,
   };
@@ -436,11 +460,11 @@ test('when SLICC is closed in the middle of copying, it goes on at the next star
     vault: VAULT,
     guests: ['Anna'],
     owner:
-      'mkdir /mnt/linked/site; cd /mnt/linked/site; for i in {100..349}; do echo "file $i" > $i.txt; done',
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for i in {100..349}; do echo "file $i" > $i.txt; done',
   });
   const seen = await staged(page, 'copying in two parts', async () => {
     const { as, until, linked, port, userOf, copy, stop, start, lock, ready } = r;
-    const path = '/mnt/linked/site';
+    const path = '/mnt/device/linked/site';
     const user = await userOf('Anna');
     const out = {};
     const { handle } = await port.preview('cone', path);
@@ -665,11 +689,11 @@ test('two guests get copies of the same linked folder that ignores upper and low
     names: 'case',
     guests: ['Anna', 'Ben'],
     owner:
-      'mkdir -p /mnt/linked/Site/Docs; cd /mnt/linked/Site; for f in Readme.md Docs/a.md Docs/b.md; do echo "$f" > $f; done',
+      'mkdir -p /mnt/device/linked/Site/Docs; cd /mnt/device/linked/Site; for f in Readme.md Docs/a.md Docs/b.md; do echo "$f" > $f; done',
   });
   const seen = await staged(page, 'two copies', async () => {
     const { port, as, give, ready, userOf, copy, shown } = r;
-    const path = '/mnt/linked/Site';
+    const path = '/mnt/device/linked/Site';
     const [anna, ben] = [await userOf('Anna'), await userOf('Ben')];
     const out = {};
     await give('Anna', path);
@@ -740,7 +764,7 @@ test("the owner takes a copy back: the guest's programs stop, the copy goes away
   await boot(page, {
     guests: ['Anna'],
     owner:
-      'mkdir -p ~/site/docs /mnt/linked/big; cd ~/site; for f in a b c d; do echo "$f" > docs/$f.md; done; for i in {100..349}; do echo $i > /mnt/linked/big/$i.txt; done',
+      'mkdir -p ~/site/docs /mnt/device/linked/big; cd ~/site; for f in a b c d; do echo "$f" > docs/$f.md; done; for i in {100..349}; do echo $i > /mnt/device/linked/big/$i.txt; done',
   });
   const seen = await staged(page, 'taking back', async () => {
     const { port, as, give, ready, userOf, until, copy, shown, kernel } = r;
@@ -787,7 +811,7 @@ test("the owner takes a copy back: the guest's programs stop, the copy goes away
     await port.takeBack(failed.id);
     await until(() => !port.list().some((one) => one.id === failed.id), 'the moved copy to go');
     out.instead = await as(user, 'cat ~/site ~/elsewhere/docs/a.md');
-    const big = '/mnt/linked/big';
+    const big = '/mnt/device/linked/big';
     const { handle } = await port.preview('cone', big);
     const held = r.linked.hold('250.txt');
     await port.add('seat-Anna', { preview: handle });
@@ -1291,11 +1315,11 @@ test("an update that SLICC's end interrupts goes on at the next start; until it 
   await boot(page, {
     guests: ['Anna'],
     owner:
-      'mkdir /mnt/linked/site; cd /mnt/linked/site; for i in {100..349}; do echo "$i" > $i.txt; done',
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for i in {100..349}; do echo "$i" > $i.txt; done',
   });
   const seen = await staged(page, 'the update in two parts', async () => {
     const { port, as, give, ready, userOf, until, copy, linked, stop, start } = r;
-    const path = '/mnt/linked/site';
+    const path = '/mnt/device/linked/site';
     const user = await userOf('Anna');
     await give('Anna', path);
     const { id } = await ready('Anna', path);
@@ -1561,4 +1585,378 @@ test("when the owner only made a file executable, or not any more, an update bri
   ]);
   assert.deepEqual(seen.left, [[], []]);
   assert.deepEqual(seen.later, ['both', 'tool']);
+});
+
+test('a linked folder is offered where it is linked, not the folder of the computer around it, and a folder with a linked one inside is refused for a copy and for what comes back', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir -p ~/site ~/work/deep/far; echo x > ~/site/a.txt; echo x > ~/work/b.txt; echo x > /mnt/device/linked/c.txt',
+  });
+  const seen = await staged(page, 'folders with linked ones inside', async () => {
+    const { port, as, give, ready, link, another } = r;
+    await link({ folder: another(), source: 'device/far', target: '/home/cone/work/deep/far' });
+    await as('cone', 'echo x > ~/work/deep/far/d.txt');
+    const out = { shares: port.shares?.(), offered: await port.offered('cone') };
+    const paths = ['/mnt/device', '~/work', '/home/cone/work/deep'];
+    out.refused = [];
+    for (const path of paths) out.refused.push(await port.preview('cone', path));
+    out.linked = await port.preview('cone', '/mnt/device/linked');
+    out.far = await port.preview('cone', '~/work/deep/far');
+    await give('Anna', '~/site');
+    await ready('Anna', '/home/cone/site');
+    const own = port.list().find(({ path }) => path === null);
+    out.placed = await port.place(own.id, '/mnt/device').catch((error) => error.message);
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.offered, [
+    '/home/cone/site',
+    '/home/cone/work/deep/far',
+    '/mnt/device/linked',
+  ]);
+  for (const { path, refused, handle } of seen.refused) {
+    assert.match(refused, /Another folder is linked inside this one/, path);
+    assert.equal(handle, undefined, path);
+  }
+  assert.match(seen.placed, /Another folder is linked inside this one/);
+  assert.deepEqual([seen.linked.files, seen.far.files], [1, 1]);
+  assert.equal(seen.shares, true);
+});
+
+test("a folder that isn't linked right now is never taken for an empty one: the copy keeps every file, nothing is accepted into the place where the folder was, and an update goes on once it is linked again", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    now: Date.UTC(2030, 0, 1),
+    guests: ['Anna'],
+    owner:
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for f in a b c d e; do echo $f > $f.txt; done',
+  });
+  const seen = await staged(page, 'an ejected folder', async () => {
+    const { port, as, give, ready, userOf, until, copy, linked, link, eject, stop, start } = r;
+    const path = '/mnt/device/linked/site';
+    const user = await userOf('Anna');
+    const out = {};
+    const told = (work) =>
+      work.then(
+        () => 'done',
+        (error) => error.message
+      );
+    const guests = () => as(user, 'cd ~/site; cat [a-z].txt');
+    const under = () => as('root', 'ls -A /mnt/device/linked');
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as(user, 'echo Anna >> ~/site/b.txt; echo Anna > ~/site/new.txt; echo own > ~/own.txt');
+    const own = () => port.list().find((one) => one.path === null);
+    await port.place(own().id, '/mnt/device/linked/from');
+    const [{ handle: ownHandle }] = own().changes;
+    const ownItems = [{ path: 'own.txt', handle: ownHandle }];
+    const items = copy('Anna', path).changes.map(({ path, handle }) => ({ path, handle }));
+
+    await eject();
+    out.preview = await port.preview('cone', path, id);
+    out.accepted = await port.accept(id, items);
+    out.own = [await port.accept(own().id, ownItems), own().note];
+    out.looked = await told(port.look(id, 'b.txt'));
+    out.listed = copy('Anna', path);
+    out.under = await under();
+    out.first = await guests();
+
+    await link();
+    await as('cone', `rm ${path}/a.txt ${path}/d.txt; echo more >> ${path}/c.txt`);
+    const { handle, newer } = await port.preview('cone', path, id);
+    out.newer = newer;
+    await eject();
+    out.update = await told(port.update(id, { preview: handle }));
+    out.second = await guests();
+    await link();
+    await as('cone', `echo back > ${path}/a.txt`);
+
+    const held = linked.hold('c.txt');
+    await port.update(id, { preview: handle });
+    await held.reached;
+    await stop();
+    held.go();
+    await eject();
+    await start();
+    await until(() => /isn't linked right now/.test(copy('Anna', path)?.note), 'the reason');
+    out.waiting = [copy('Anna', path).state, copy('Anna', path).note];
+    out.third = await guests();
+    await link();
+    new BroadcastChannel('slicc-test-clock').postMessage({ now: r.now + 600_000 });
+    await ready('Anna', path);
+    out.last = await guests();
+    await r.port.discard(id, []);
+    const rest = copy('Anna', path).changes.map(({ path, handle }) => ({ path, handle }));
+    out.done = await r.port.accept(id, rest);
+    out.owners = await as('cone', `cd ${path}; cat *.txt`);
+    await r.stop();
+    return { ...out, items };
+  });
+  const why = /^This folder isn't linked right now\. Link it again to go on\.$/;
+  assert.deepEqual(
+    seen.items.map(({ path, handle }) => [path, typeof handle]),
+    [
+      ['b.txt', 'string'],
+      ['new.txt', 'string'],
+    ]
+  );
+  assert.match(seen.preview.refused, why);
+  assert.deepEqual([seen.preview.newer, seen.preview.handle], [undefined, undefined]);
+  assert.deepEqual(
+    seen.accepted.failed.map(({ path }) => path),
+    ['b.txt', 'new.txt']
+  );
+  for (const one of seen.accepted.failed) assert.match(one.why, why);
+  const [{ failed }, note] = seen.own;
+  assert.deepEqual(failed, [{ path: 'own.txt', why: note }]);
+  assert.match(note, why);
+  assert.match(seen.looked, why);
+  assert.match(seen.listed.note, why);
+  assert.deepEqual(
+    seen.listed.changes.map(({ path, handle }) => [path, handle]),
+    [
+      ['b.txt', undefined],
+      ['new.txt', undefined],
+    ]
+  );
+  assert.equal(seen.under, '');
+  const all = 'a\nb\nAnna\nc\nd\ne';
+  assert.deepEqual([seen.first, seen.second], [all, all]);
+  assert.deepEqual(
+    seen.newer.map(({ path, status }) => [path, status]),
+    [
+      ['a.txt', 'deleted'],
+      ['c.txt', 'modified'],
+      ['d.txt', 'deleted'],
+    ]
+  );
+  assert.match(seen.update, why);
+  assert.equal(seen.waiting[0], 'updating');
+  assert.match(seen.waiting[1], why);
+  assert.equal(seen.third, 'a\nb\nAnna\nc\ne');
+  assert.equal(seen.last, 'a\nb\nAnna\nc\nmore\ne');
+  assert.deepEqual(seen.done, { failed: [] });
+  assert.equal(seen.owners, 'back\nb\nAnna\nc\nmore\ne\nAnna');
+});
+
+test('another folder under the same name is not taken for the one a copy was made from: nothing is updated, deleted or accepted, and the owner reads why and what to do', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    source: 'none',
+    guests: ['Anna', 'Ben'],
+    owner:
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for f in a b c d e; do echo $f > $f.txt; done',
+  });
+  const seen = await staged(page, 'another folder of the same name', async () => {
+    const { port, as, give, ready, userOf, until, copy, linked, link, eject, stop, start } = r;
+    const path = '/mnt/device/linked/site';
+    const user = await userOf('Anna');
+    const out = {};
+    const told = (work) =>
+      work.then(
+        () => 'done',
+        (error) => error.message
+      );
+    const guests = () => as(user, 'cd ~/site; cat [a-z].txt');
+    const swap = async (more) => {
+      await eject();
+      await link(more);
+    };
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as(user, 'echo Anna > ~/site/new.txt');
+    await as('cone', `rm ${path}/a.txt; echo more >> ${path}/c.txt`);
+    await port.discard(id, []);
+    const items = copy('Anna', path).changes.map(({ path, handle }) => ({ path, handle }));
+    const { handle } = await port.preview('cone', path, id);
+
+    const other = r.another();
+    await swap({ folder: other });
+    await as('cone', `mkdir ${path}; cd ${path}; echo other > c.txt; echo other > own.txt`);
+    out.preview = await port.preview('cone', path, id);
+    out.update = await told(port.update(id, { preview: handle }));
+    out.accepted = await port.accept(id, items);
+    out.listed = copy('Anna', path);
+    out.guests = await guests();
+    out.other = await as('cone', `cd ${path}; ls; cat *`);
+
+    await swap();
+    const held = linked.hold('c.txt');
+    await port.update(id, { preview: handle });
+    await held.reached;
+    await stop();
+    held.go();
+    await swap({ folder: other });
+    await start();
+    await until(() => /takes it for another folder/.test(copy('Anna', path)?.note), 'the reason');
+    out.waiting = copy('Anna', path).state;
+    out.after = await guests();
+    await r.port.takeBack(id);
+    await until(() => copy('Anna', path)?.state === 'kept' && copy('Anna', path).note, 'the end');
+    await until(() => copy('Anna', path).changes.length, 'what is kept');
+    out.kept = copy('Anna', path);
+    await r.stop();
+    return { ...out, items };
+  });
+  const few =
+    'Only 1 of 5 files of this copy are in the folder now, so SLICC takes it for another folder. Take the copy back, then share the folder again.';
+  assert.equal(seen.preview.refused, few);
+  assert.equal(seen.preview.handle, undefined);
+  assert.equal(seen.update, few);
+  assert.deepEqual(
+    seen.items.map(({ path, handle }) => [path, typeof handle]),
+    [['new.txt', 'string']]
+  );
+  assert.deepEqual(seen.accepted, { failed: [{ path: 'new.txt', why: few }] });
+  assert.equal(seen.listed.note, few);
+  assert.equal(seen.guests, 'a\nb\nc\nd\ne');
+  assert.equal(seen.other, 'c.txt\nown.txt\nother\nother');
+  assert.equal(seen.waiting, 'updating');
+  assert.equal(seen.after, 'b\nc\nd\ne');
+  assert.match(
+    seen.kept.note,
+    /^Only 1 of 4 files .* Changes can only go into the folder this copy was made from\.$/
+  );
+  assert.deepEqual(
+    seen.kept.changes.map(({ path, handle }) => [path, handle]),
+    [['new.txt', undefined]]
+  );
+});
+
+test("when a folder was linked again, SLICC can't tell whether it is the same one: a copy or an update that wasn't done ends with that reason, what is there stays usable, and nothing goes into the folder", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    source: 'fsa:first',
+    guests: ['Anna', 'Ben'],
+    owner:
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for i in {100..349}; do echo $i > $i.txt; done',
+  });
+  const seen = await staged(page, 'a folder linked again', async () => {
+    const { as, give, ready, userOf, until, copy, linked, link, eject, stop, start } = r;
+    const path = '/mnt/device/linked/site';
+    const [anna, ben] = [await userOf('Anna'), await userOf('Ben')];
+    const out = {};
+    const again = async (work, source) => {
+      const held = linked.hold('250.txt');
+      await work();
+      await held.reached;
+      await stop();
+      held.go();
+      await eject();
+      await link({ source });
+      await start();
+    };
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as(anna, 'cd ~/site; echo Anna > 101.txt; echo Anna > 300.txt');
+    await as('cone', `cd ${path}; rm 100.txt; for i in {101..349}; do echo new >> $i.txt; done`);
+    const { handle } = await r.port.preview('cone', path, id);
+    await again(() => r.port.update(id, { preview: handle }), 'fsa:second');
+    await until(
+      () => copy('Anna', path)?.state === 'ready' && copy('Anna', path).changes.length,
+      'the end'
+    );
+    out.updated = copy('Anna', path);
+    out.preview = (await r.port.preview('cone', path, id)).refused;
+    out.anna = await as(
+      anna,
+      'cd ~/site; ls | wc -l; cat 101.txt 101.txt.owner 102.txt 300.txt 349.txt; ls -d ~/.slicc* 100.txt'
+    );
+    const seen = await r.port.preview('cone', path);
+    await again(() => r.port.add('seat-Ben', { preview: seen.handle }), 'fsa:third');
+    await until(() => copy('Ben', path)?.state === 'failed', 'the end of copying');
+    out.copied = copy('Ben', path);
+    out.ben = await as(ben, 'ls ~/site | wc -l; cat ~/site/101.txt; ls -d ~/.slicc*');
+    await r.stop();
+    return out;
+  });
+  const why =
+    "A folder was linked here since, and SLICC can't tell whether it's the same one. Take the copy back, then share the folder again.";
+  assert.deepEqual([seen.updated.note, seen.preview, seen.copied.note], [why, why, why]);
+  assert.deepEqual(
+    seen.updated.changes.map(({ path, status, handle }) => [path, status, handle]),
+    [
+      ['101.txt', 'modified', undefined],
+      ['300.txt', 'modified', undefined],
+    ]
+  );
+  const [count, ...lines] = seen.anna.split('\n');
+  assert.equal(count, '250');
+  assert.deepEqual(lines.slice(0, 7), ['Anna', '101', 'new', '102', 'new', 'Anna', '349']);
+  assert.equal(lines.slice(7).filter((line) => line.includes('No such file')).length, 2);
+  assert.match(seen.ben, /^100\n101\nnew\n.*No such file/);
+});
+
+test("a copy that stopped because the guest's storage is full is taken back although it stays full, with the files they changed, small and large; while the browser has no room nothing is removed", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    now: Date.UTC(2030, 0, 1),
+    guests: ['Anna'],
+    owner:
+      'mkdir /mnt/device/linked/site; cd /mnt/device/linked/site; for i in {100..249}; do echo $i > $i.txt; done; echo x > 101.run',
+  });
+  const seen = await staged(page, 'a full storage of the guest', async () => {
+    const { port, as, userOf, until, copy, kernel, linked } = r;
+    const path = '/mnt/device/linked/site';
+    const user = await userOf('Anna');
+    const out = {};
+    const { handle } = await port.preview('cone', path);
+    const held = linked.hold('249.txt');
+    await port.add('seat-Anna', { preview: handle });
+    await held.reached;
+    const { id } = copy('Anna', path);
+    await as(
+      user,
+      'cd ~/site; echo Anna > 100.txt; head -c 300000 /dev/zero | tr "\\0" x > 102.txt; head -c 26500000 /dev/zero > big.bin; chmod +x 101.run'
+    );
+    await kernel.users.setQuota(user, 2 ** 40);
+    await kernel.users.setQuota(user, (await kernel.users.quota(user)).used);
+    out.full = await as(user, 'echo more > ~/more');
+    held.go();
+    await until(() => copy('Anna', path)?.state === 'failed', 'the full storage');
+    out.failed = copy('Anna', path).note;
+    const fill = 'until [ -e ~/stop ]; do echo more >> ~/filled; sleep 0.02; done 2> /dev/null';
+    const filling = kernel.run(['bash', '-c', fill], { user });
+    r.broken = (method, at) =>
+      method === 'writeFile' && at.startsWith(`/var/lib/slicc/agent/copies/${id}/`)
+        ? 'ENOSPC'
+        : undefined;
+    await port.takeBack(id);
+    await until(() => /browser's own storage/.test(copy('Anna', path)?.note), 'the reason');
+    out.there = await as('root', `cd /home/${user}/site; ls | wc -l; cat 100.txt 101.run`);
+    r.broken = undefined;
+    new BroadcastChannel('slicc-test-clock').postMessage({ now: r.now + 600_000 });
+    await until(() => copy('Anna', path)?.changes.length, 'what is kept');
+    out.kept = r.shown(copy('Anna', path));
+    out.look = (await port.look(id, '100.txt')).after;
+    await as('root', `touch /home/${user}/stop`);
+    await filling;
+    out.left = await as('root', `cd /home/${user}; ls -d site*; ls site-*`);
+    const size = Number(await as('root', `wc -c < /home/${user}/filled`));
+    out.used = (await kernel.users.quota(user)).used - size;
+    await as('root', `chown ${user} /var/lib/slicc/agent/copies/${id}/100.txt`);
+    await port.discard(id, []);
+    const items = copy('Anna', path).changes.flatMap(({ path, handle }) =>
+      handle ? [{ path, handle }] : []
+    );
+    out.done = await port.accept(id, items);
+    out.owners = await as('cone', `cd ${path}; cat 100.txt; stat -c %s 102.txt`);
+    await r.stop();
+    return { ...out, id };
+  });
+  assert.match(seen.full, /quota/i);
+  assert.match(seen.failed, /storage is full, so copying stopped/);
+  assert.equal(seen.there, '100\nAnna\nx');
+  assert.deepEqual(seen.kept, [
+    ['101.run', 'modified', null, false],
+    ['100.txt', 'modified', null, true],
+    ['102.txt', 'modified', null, true],
+  ]);
+  assert.equal(seen.look, 'Anna\n');
+  assert.equal(seen.left, `site-${seen.id.slice(0, 8)}\nbig.bin`);
+  assert.ok(seen.used >= 26_500_000 && seen.used < 26_501_000, String(seen.used));
+  assert.deepEqual(seen.done, { failed: [] });
+  assert.equal(seen.owners, 'Anna\n300000');
 });

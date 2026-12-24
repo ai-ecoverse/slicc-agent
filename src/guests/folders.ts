@@ -25,6 +25,7 @@ import {
   type GuestFolders,
   GuestFoldersDoc,
   type GuestFoldersState,
+  type GuestSharing,
   MIXED,
   type Outcome,
   Refusal,
@@ -43,10 +44,12 @@ import {
   endedAt,
   isFolder,
   noteOf,
+  originOf,
   type Spot,
   type Spots,
   spotsOf,
   stateOf,
+  steadily,
   untilOf,
   walkOf,
 } from './spots.ts';
@@ -297,12 +300,13 @@ function comparer({
       if (held) return held;
       if (copy && !(await isFolder(source))) return failed(COPY_GONE);
       const copied = await spots.known(copy);
-      const [place] = await Promise.allSettled([spots.picked({ seat, copy }, using)]);
-      const to = place.status === 'fulfilled' ? place.value : null;
       const settled = new Set(record.settled);
       const walk = walkOf(own, copied?.files.size);
-      const parts = { key: base.id, source, to, settled, walk, base: copied, files, issue };
-      const { cut, ...rows } = await rowsOf(parts, using.abortSignal);
+      const parts = { key: base.id, source, settled, walk, base: copied, files, issue };
+      const { place, to, cut, ...rows } = await steadily(
+        () => spots.picked({ seat, copy }, using),
+        (to) => rowsOf({ ...parts, to }, using.abortSignal)
+      );
       const note = toldBy(place, copy, cut);
       return {
         ...base,
@@ -431,7 +435,7 @@ type OfCopies = Pick<PreviewsOptions, 'floor' | 'free'> & {
   located(id: string, context: Context): Promise<Spot>;
   find: ReturnType<typeof previews>['find'];
   seen: Pick<ReturnType<typeof previews>, 'offered' | 'preview'>;
-  spots: Pick<Spots, 'known'>;
+  spots: Pick<Spots, 'known' | 'picked'>;
   plans: ReturnType<typeof planStore>;
   records: Pick<ReturnType<typeof recordsOf>, 'changeCopy'>;
   serial: ReturnType<typeof queue>;
@@ -487,6 +491,7 @@ function ofCopies({
         copy: id,
         base,
         taken: new Set(copy.settled),
+        origin: originOf(copy, base.files),
       });
     },
     update: (id, folder, context) =>
@@ -497,6 +502,7 @@ function ofCopies({
           throw new Refusal(NOT_NOW);
         if (!liveSeat(seat, now())) throw new Refusal(BACK);
         const base = (await spots.known(copy)) as Base;
+        await spots.picked({ seat, copy }, context);
         const using = { find, accounts, plans, floor, free };
         const files = await planUpdate({ seat, copy, base }, folder, using, context);
         await records.changeCopy(id, (kept) => {
@@ -518,6 +524,28 @@ const toldOf =
           delete copy.renewed;
         });
     return copiesText(there, home);
+  };
+
+const settler =
+  (
+    { changeCopy, change }: Pick<ReturnType<typeof recordsOf>, 'changeCopy' | 'change'>,
+    rescan: () => Promise<void>
+  ) =>
+  async (
+    { seat, copy }: Spot,
+    items: readonly { path: string; settle(): Promise<string[]> }[]
+  ): Promise<Outcome> => {
+    const failed: Outcome['failed'] = [];
+    const done: string[] = [];
+    for (const { path, settle } of items)
+      await settle().then(
+        (settled) => done.push(...settled),
+        (error: unknown) => failed.push({ path, why: said(error) })
+      );
+    const settle = ({ settled }: { settled: string[] }) => void settled.push(...done);
+    if (done.length) await (copy ? changeCopy(copy.id, settle) : change(seat.id, settle));
+    await rescan();
+    return { failed };
   };
 
 export async function createGuestFolders(options: GuestFoldersOptions): Promise<GuestFolders> {
@@ -558,6 +586,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
     drop: records.dropCopy,
     root,
     seated,
+    free,
     settled: () => serial(async () => undefined),
     changed: list.changed,
     ...(retryMs === undefined ? {} : { retryMs }),
@@ -576,23 +605,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
 
   const viewer = looking({ spots, owner, locked: panel.locked, busy: accounts.busy, issue });
   const located = locator(panel, spots, records, now);
-  const settling = async (
-    { seat, copy }: Spot,
-    items: readonly { path: string; settle(): Promise<string[]> }[]
-  ): Promise<Outcome> => {
-    const failed: Outcome['failed'] = [];
-    const done: string[] = [];
-    for (const { path, settle } of items)
-      await settle().then(
-        (settled) => done.push(...settled),
-        (error: unknown) => failed.push({ path, why: said(error) })
-      );
-    const settle = ({ settled }: { settled: string[] }) => void settled.push(...done);
-    if (done.length)
-      await (copy ? records.changeCopy(copy.id, settle) : records.change(seat.id, settle));
-    await list.rescan();
-    return { failed };
-  };
+  const settling = settler(records, list.rescan);
 
   copier.begin();
   const expiry = expiring({
@@ -609,6 +622,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
 
   return {
     state: panel.state,
+    sharing: createState<GuestSharing>({ shares: true }),
     open: () => list.open().catch(plainly),
     place: (id, into, context) =>
       serial(async () => {
@@ -617,6 +631,7 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
         const to = await owner.place(String(into), seat, await accounts.around(context));
         await records.change(seat.id, (record) => {
           record.into = to.into;
+          record.source = to.source;
         });
         await list.rescan();
       }).catch(plainly),
@@ -635,10 +650,16 @@ export async function createGuestFolders(options: GuestFoldersOptions): Promise<
         const wanted = items.map(({ path, handle }) => ({ path, seen: find(handle) }));
         together(wanted.flatMap(({ seen }) => seen ?? []));
         const into = await spots.intoOf(spot, context);
+        const origin = await spots.originFor(spot, context);
         const around = await accounts.around(context);
         const take = async (seen: Seen | undefined, using: Context) => {
           if (seen?.folder !== id) throw new Refusal(GONE);
-          return viewer.take(spot, { seen, into }, around, using);
+          return viewer.take(
+            spot,
+            { seen, into, origin, around },
+            () => accounts.around(using),
+            using
+          );
         };
         return settling(
           spot,

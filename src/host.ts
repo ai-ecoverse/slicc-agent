@@ -799,6 +799,7 @@ function facetOf(serving: Served) {
         if (!granted.has('folders')) return {};
         return {
           guestFolders: () => self.follow(following(() => folders.state)),
+          sharing: () => self.follow(following(() => folders.sharing)),
           ...served(() => folders, methodsOf(AgentGuestFoldersService, granted)),
         };
       });

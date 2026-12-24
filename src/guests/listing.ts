@@ -1,4 +1,5 @@
 import type { Context } from '@earendil-works/chord/context';
+import { INSTALL_GIT } from '../changes/git.ts';
 import { type Repo, reposOf } from '../changes/repo.ts';
 import { within } from '../dreams/paths.ts';
 import type { KernelClient, KernelFs } from '../kernel/client.ts';
@@ -25,6 +26,7 @@ export const MAX_COPIED = 20_000;
 
 const GIT_FAILED =
   "Git couldn't list the files of this folder, so SLICC can't tell which ones it ignores. Try `git status` there first.";
+const NO_GIT = `This folder is a git repository, and SLICC needs git to know which files it ignores, but ${INSTALL_GIT}, then try again.`;
 export const TOO_MANY = `This folder has more than ${MAX_COPIED.toLocaleString('en-US')} files. Pick a smaller one.`;
 
 const ENVIRONMENT = 'pyvenv.cfg';
@@ -42,10 +44,13 @@ async function inRepository(fs: KernelFs, root: string): Promise<boolean> {
   return false;
 }
 
-function repositoryAt(client: KernelClient, root: string, home: string, context: Context) {
+async function repositoryAt(client: KernelClient, root: string, home: string, context: Context) {
   const env = new SliccKernelEnv(client, { cwd: '/' });
   const users = { users: true, homeOf: () => home, envFor: async () => env };
-  return reposOf(env, users).open(root, context);
+  const repos = reposOf(env, users);
+  const repo = await repos.open(root, context);
+  if (repo) return repo;
+  throw new Refusal((await repos.hasGit([home], context)) ? GIT_FAILED : NO_GIT);
 }
 
 async function named(repo: Repo, args: readonly string[], context: Context): Promise<string[]> {
@@ -147,9 +152,9 @@ export async function listed(
   context: Context
 ): Promise<Listing> {
   const { fs } = client;
-  const plain = !(await inRepository(fs, root));
-  const repo = plain ? null : await repositoryAt(client, root, home, context);
-  if (!plain && !repo) throw new Refusal(GIT_FAILED);
+  const repo = (await inRepository(fs, root))
+    ? await repositoryAt(client, root, home, context)
+    : null;
   const found = sorted(
     repo ? await withGit(repo, context) : await withoutGit(fs, root, context.abortSignal)
   );
