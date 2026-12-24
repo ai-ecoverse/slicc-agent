@@ -67,7 +67,7 @@ export async function record(
 ): Promise<void> {
   const lines = [state, place.owner ?? '', place.source, place.live, place.saved];
   const at = quote(`${PENDING}/${place.name}`);
-  const script = `${note} && mkdir -p -- ${quote(PENDING)} && printf '%s\\n' ${quoted(lines).join(' ')} > ${at}`;
+  const script = `mkdir -p -- ${quote(PENDING)} && printf '%s\\n' ${quoted(lines).join(' ')} > ${at} && ${note}`;
   await rooted(shell, script, 'the hidden folder', context);
 }
 

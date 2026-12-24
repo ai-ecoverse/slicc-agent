@@ -4,7 +4,7 @@ import { putBack, settleHidden, tidied } from './back.ts';
 import { isThere, waitedFor } from './copy.ts';
 import { HIDDEN, isUndo, PENDING, type Place } from './hidden.ts';
 import { run, type Shell } from './kernel.ts';
-import { OtherFolder } from './same.ts';
+import { CLOSED, OtherFolder } from './same.ts';
 import { COPIES, noteOther } from './saved.ts';
 import { COPY_SECONDS } from './script.ts';
 
@@ -66,9 +66,9 @@ async function swept(shell: Shell, key: string, context: Context): Promise<Pendi
       await workOf(place)(shell, place, context).catch((error: Error) => {
         why = error.message;
         other = error instanceof OtherFolder;
-        away = other;
+        away = other || why === CLOSED;
       });
-    else [why, away] = ["the folder isn't open", true];
+    else [why, away] = [CLOSED, true];
     if (settled) continue;
     await noteOther(shell, saved, other, context);
     if (why) left.push({ key, live, saved, why, away, other });

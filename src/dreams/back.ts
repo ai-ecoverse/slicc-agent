@@ -24,7 +24,7 @@ const LINES = [
   'for path in **/*; do if [ -f "$path" ] && [ ! -L "$path" ]; then files+=("./$path"); fi; done',
   ': > "$lines"',
   'for ((at = 0; at < ${#files[@]}; at += 500)); do sort -u -- "$lines" "${files[@]:at:500}" > "$lines.next" && mv -T -- "$lines.next" "$lines"; done',
-  'short() { local path; for path in "$@"; do if [ -n "$(sort -u -- "$from/$path" | comm -23 - "$lines" | head -c 1 | tr "\\0" x)" ]; then printf \'short ./%s\\0\' "$path"; fi; done; }',
+  'short() { local path; for path in "$@"; do sort -u -- "$from/$path" > "$lines.old"; comm -23 -- "$lines.old" "$lines" > "$lines.gone"; [ ! -s "$lines.gone" ] || printf \'short ./%s\\0\' "$path"; done; }',
 ].join('\n');
 
 async function shortOf(
@@ -49,13 +49,25 @@ async function shortOf(
     '\n'
   ))
     for (const path of treeOf(
-      await rooted(shell, `${start}\n${some}\nrm -f -- "$lines"`, 'the lines', context)
+      await rooted(
+        shell,
+        `${start}\n${some}\nrm -f -- "$lines" "$lines.old" "$lines.gone"`,
+        'the lines',
+        context
+      )
     ).files.keys())
       short.add(path);
   return short;
 }
 
-type Spot = { dir: string; name: string; evict?: string; swap?: string; beside?: true };
+type Spot = {
+  dir: string;
+  name: string;
+  evict?: string;
+  swap?: string;
+  beside?: true;
+  there?: true;
+};
 
 type Room = { now: Tree; seen: Seen; made: ReadonlySet<string>; given: Set<string> };
 
@@ -83,12 +95,7 @@ function realOf(at: string, asked: string, { now, seen }: Room): string | undefi
   return all.find((other) => parentOf(other) === parentOf(at) && loose(other) === loose(at)) ?? at;
 }
 
-function isFree(path: string, room: Room): boolean {
-  const { evict, swap, beside } = spotOf(path, { ...room, given: new Set() });
-  return !evict && !swap && !beside;
-}
-
-function spotOf(path: string, room: Room): Spot {
+function spotOf(path: string, own: string, room: Room): Spot {
   const { now, made } = room;
   const ours = (at: string) => made.has(now.files.get(at) ?? '');
   const parts = path.split('/');
@@ -106,6 +113,7 @@ function spotOf(path: string, room: Room): Spot {
   const to = inside(dir, name);
   const real = realOf(to, path, room);
   if (real === undefined) return { dir, name };
+  if (now.files.get(real) === own) return { dir, name, there: true };
   if (!ours(real)) return besideOf(dir, name, room);
   return real === to
     ? { dir, name, swap: now.files.get(to) as string }
@@ -119,19 +127,29 @@ async function spotsFor(
   now: Tree,
   context: Context
 ): Promise<Spots> {
-  const there = new Set(now.files.values());
-  const away = new Map([...source.files].filter(([, hash]) => !there.has(hash)));
-  const short = await shortOf(shell, place, { ...source, files: away }, context);
-  const other = [...source.files.keys()].filter((path) => !now.files.has(path));
-  const asked = [...new Set([...short, ...other])];
+  const { files, made, undo } = source;
+  const texts = new Set(now.files.values());
+  const asked = [...files.keys()].filter((path) =>
+    undo ? now.files.get(path) !== files.get(path) : !texts.has(files.get(path) as string)
+  );
   if (!asked.length) return [];
   const seen = await look(shell, place.live, asked, true, context);
-  const room: Room = { now, seen, made: source.made, given: new Set() };
-  return asked.flatMap((path) => {
-    const needed = away.has(path);
-    if (!needed && !(source.undo && isFree(path, room))) return [];
-    return [[path, spotOf(path, room)] as const];
-  });
+  const spot = (path: string, given: Set<string>) =>
+    spotOf(path, files.get(path) as string, { now, seen, made, given });
+  const known = asked.map((path) => ({ path, ...spot(path, new Set()) }));
+  const blocked = known.filter(
+    ({ beside, path }) => beside && !texts.has(files.get(path) as string)
+  );
+  const compared = blocked.map(({ path }) => path).filter((path) => now.files.has(path));
+  const old = new Map(compared.map((path) => [path, files.get(path) as string]));
+  const short = await shortOf(shell, place, { ...source, files: old }, context);
+  const needed = new Set(
+    blocked.map(({ path }) => path).filter((path) => short.has(path) || !old.has(path))
+  );
+  const given = new Set<string>();
+  return known
+    .filter(({ path, there, beside }) => (beside ? needed.has(path) : !there))
+    .map(({ path }) => [path, spot(path, given)] as const);
 }
 
 function linesFor(spots: Spots, from: string, now: Tree): string[] {
