@@ -86,8 +86,23 @@ async function boot(
       await r.link();
       r.prepared = await r.as('cone', `set -e; ${owner}`);
       const transfersIn = ({ port }) => (port instanceof MessagePort ? [port] : []);
+      const placed = (users) => ({
+        mode: users.mode,
+        list: () => users.list(),
+        remove: (...asked) => users.remove(...asked),
+        quota: (name) => users.quota(name),
+        add: async ({ name, ...spec }) => {
+          if (!r.homes || !name.startsWith('guest-')) return users.add({ name, ...spec });
+          const home = `${r.homes}/${name}`;
+          const added = await users.add({ name, ...spec, home });
+          await kernel.groups.addMember('slicc-guests', name);
+          await r.as('root', `mkdir -p ${home}; chown ${name}:${name} ${home}; chmod 700 ${home}`);
+          return added;
+        },
+      });
       const limited = (source) => ({
         ...source,
+        users: placed(source.users),
         connect: async (options) => {
           if (r.limit && options?.user?.startsWith('guest-'))
             await kernel.users.setQuota(options.user, r.limit);
@@ -1196,6 +1211,103 @@ test("when more programs of a guest run at once than SLICC allows, all of them e
   assert.match(seen.third, /works again/);
   assert.match(seen.results[2], /works again/);
   assert.deepEqual([seen.left, seen.owners, seen.after], [0, 'finished\n', null]);
+});
+
+test("a guest's folder is where the kernel's user record says, also when it moved between two starts: copies, changes, the guest's run and what the model reads follow it", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir -p ~/site; echo one > ~/site/a.txt; echo two > ~/site/b.txt; echo private > ~/note.txt',
+    steps: [
+      { tool: { name: 'bash', args: { command: 'pwd; cat ~/site/a.txt; echo made > made.txt' } } },
+      { tool: { name: 'read', args: { path: 'site/a.txt' } } },
+      { tool: { name: 'read', args: { path: '/home/cone/note.txt' } } },
+      { answer: 'Went on.' },
+      { tool: { name: 'bash', args: { command: 'pwd; echo hello > hello.txt' } } },
+      { answer: 'Started.' },
+    ],
+  });
+  const seen = await staged(page, 'a folder that moves', async () => {
+    const { as, until, stop, start, give, ready, copy, shown, userOf } = r;
+    const path = '/home/cone/site';
+    const user = await userOf('Anna');
+    const entries = () => r.local.views.value.cone?.entries ?? [];
+    const asks = async (label) => {
+      const guest = track(
+        await connectGuest(await r.owner.port({ guest: { id: `seat-${label}`, label } }))
+      );
+      await guest.control.send(
+        { text: 'Work.', whenBusy: 'followUp', requestId: null },
+        BACKGROUND_CONTEXT
+      );
+    };
+    const reviews = [];
+    const approves = async (answer) =>
+      until(async () => {
+        const item = r.local.approvals.value.find(({ state }) => state === 'pending');
+        if (item && !reviews.some(({ id }) => id === item.id)) {
+          reviews.push(item);
+          await r.model.approvals.decide(item.id, 'once');
+        }
+        return JSON.stringify(entries()).includes(answer);
+      }, answer);
+    await give('Anna', path);
+    await ready('Anna', path);
+    await as(user, 'echo changed > ~/site/a.txt');
+    await stop();
+    const out = {};
+    await r.kernel.groups.add('slicc-guests', { gid: 899 });
+    out.moved = await as(
+      'root',
+      `mkdir -p /var/guests /srv; mv /home/${user} /var/guests/; text=$(< /etc/passwd); echo "\${text//\\/home\\/${user}//var/guests/${user}}" > /etc/passwd; ls -ld /var/guests/${user}; for dir in /home /srv /tmp; do chgrp slicc-guests $dir; done; chmod 0705 /home /srv; chmod 1707 /tmp`
+    );
+    r.homes = '/var/guests';
+    await start();
+    await ready('Anna', path);
+    await r.port.discard(copy('Anna', path).id, []);
+    await until(() => copy('Anna', path).changes.length, 'the change');
+    out.shown = shown(copy('Anna', path));
+    await asks('Anna');
+    await approves('Went on.');
+    const results = () =>
+      entries()
+        .filter(({ kind }) => kind === 'pi.tool-result')
+        .map((one) => one.model[0].content.map(({ text }) => text ?? '').join(''));
+    out.results = results();
+    out.reviews = reviews.map(({ detail }) => detail.tool);
+    out.said = JSON.stringify(entries()).includes(
+      `a user of the guest's own, in /var/guests/${user}`
+    );
+    const { id, changes } = copy('Anna', path);
+    out.accepted = await r.port.accept(
+      id,
+      changes.map(({ path, handle }) => ({ path, handle }))
+    );
+    out.own = await as('cone', 'cat ~/site/a.txt');
+    await r.seat('Ben');
+    await asks('Ben');
+    await approves('Started.');
+    const ben = await userOf('Ben');
+    out.ben = [results().at(-1), await as('root', `cat /var/guests/${ben}/hello.txt; ls /home`)];
+    await r.port.takeBack(id);
+    await until(async () => {
+      out.after = await as('root', `ls /var/guests/${user}`);
+      return out.after === 'made.txt';
+    }, 'the end of the copy');
+    await stop();
+    return { ...out, user, name: ben };
+  });
+  const home = `/var/guests/${seen.user}`;
+  assert.equal(seen.moved.split(' ')[0], 'drwx------');
+  assert.deepEqual(seen.shown, [['a.txt', 'modified', null, true]]);
+  assert.deepEqual(seen.results, [`${home}\nchanged\n`, 'changed\n', 'private\n']);
+  assert.deepEqual(seen.reviews, ['bash', 'read', 'read']);
+  assert.ok(seen.said);
+  assert.deepEqual(seen.accepted, { failed: [] });
+  assert.equal(seen.own, 'changed');
+  assert.match(seen.ben[0], new RegExp(`^/var/guests/${seen.name}\\n$`));
+  assert.equal(seen.ben[1], 'hello\ncone');
 });
 
 test("when the guest's storage is full, copying stops for good instead of trying again: what is there stays, the owner reads how much is missing and what they can do, and can take the copy back", async (t) => {

@@ -2,13 +2,12 @@ import { awaitWithContext, type Context, withCancel } from '@earendil-works/chor
 import type { KernelClient } from '../kernel/client.ts';
 import { quote } from '../kernel/env.ts';
 import type { KernelUser } from '../kernel/users.ts';
-import { accountNamed } from './account.ts';
 
 export const STOP_MS = 10_000;
 export const START_MS = 4_000;
 const ROUND_MS = 25;
 
-type Leaving = Pick<KernelUser, 'name' | 'uid'>;
+type Leaving = Pick<KernelUser, 'name' | 'uid' | 'home'>;
 
 export type Program = Awaited<ReturnType<NonNullable<KernelClient['ps']>>>[number];
 
@@ -48,7 +47,7 @@ export function stopPrograms(
   });
 }
 
-export const ownedBy = (users: readonly Leaving[]) => {
+export const ownedBy = (users: readonly Pick<KernelUser, 'uid'>[]) => {
   const uids = new Set(users.map(({ uid }) => uid));
   return ({ uid }: Program): boolean => uid !== undefined && uids.has(uid);
 };
@@ -64,9 +63,9 @@ export function leftoverScript(users: readonly Leaving[]): string {
     '    [ -n "${gone[${found%% *}]}" ] && rm -rf -- "${found#* }"',
     '  done < <(stat --printf \'%u %n\\0\' -- "${paths[@]}" 2>/dev/null)',
     'done',
-    ...users.flatMap(({ name }) => [
+    ...users.flatMap(({ name, home }) => [
       `crontab -r -u ${quote(name)} 2>/dev/null`,
-      `rm -rf -- ${quote(`${accountNamed(name).home}/tmp`)}`,
+      `rm -rf -- ${quote(`${home}/tmp`)}`,
     ]),
     'exit 0',
   ].join('\n');

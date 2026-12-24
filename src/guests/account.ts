@@ -50,14 +50,13 @@ export function takenText(names: readonly string[], home: string): string {
 const USER = 'guest-';
 const NAMED = /^guest-[0-9a-f]{10}$/;
 
-export type Account = { key: string; user: string; home: string; work: string; reads: string };
+export type Account = { key: string; user: string; work: string; reads: string };
 
 export const isGuest = (user: string): boolean => NAMED.test(user);
 
 const accountAt = (key: string): Account => ({
   key,
   user: `${USER}${key}`,
-  home: `/home/${USER}${key}`,
   work: `guest:${key}`,
   reads: `guest:${key}:reads`,
 });

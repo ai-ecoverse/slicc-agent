@@ -70,7 +70,7 @@ export interface GuestAccounts extends Omit<Opening, 'quieted'> {
   file: OpenFile;
   told(seat: Seat): Promise<string | undefined>;
   describe(copies: Described): void;
-  takenBack(seat: Pick<Seat, 'id'>): Promise<{ names: readonly string[]; text: string }>;
+  takenBack(seat: Seat): Promise<{ names: readonly string[]; text: string }>;
   toldBack(seat: Pick<Seat, 'id'>, names: readonly string[]): Promise<void>;
   taken(seat: string, others: readonly string[]): Promise<boolean>;
   rest(seat: Seat): Promise<void>;
@@ -100,7 +100,8 @@ const TOOLS = new Set(['bash', 'read', 'write', 'edit', CODEMODE, TOOL_SEARCH_TO
 const OLD = new Set(['EPERM', 'ENOSYS']);
 
 type Opened = (account: Account) => [string, string, Limits];
-type Connected = { account: Account; client: UserClient };
+type Homed = Account & { home: string };
+type Connected = { account: Homed; client: UserClient };
 
 class Refused extends Error {}
 
@@ -166,12 +167,11 @@ function settingAside(
   };
 }
 
-function describing() {
+function describing(homeOf: (seat: Seat) => Promise<string>) {
   let copies: Described | undefined;
-  const takenBack = async (seat: Pick<Seat, 'id'>) => {
-    const { home } = await accountOf(seat.id);
+  const takenBack = async (seat: Seat) => {
     const names = (await copies?.taken(seat).catch(() => [])) ?? [];
-    return { names, text: takenText(names, home) };
+    return { names, text: names.length ? takenText(names, await homeOf(seat)) : '' };
   };
   return {
     describe(next: Described) {
@@ -197,7 +197,7 @@ function preparing(
     now,
   }: { has(name: string): Promise<boolean>; pause(id: string, why: string): void; now(): number }
 ) {
-  return async (seat: Seat, account: Account) => {
+  return async (seat: Seat, account: Account): Promise<string> => {
     for (const [name, help] of Object.entries(NEEDED)) {
       if (await has(name)) continue;
       pause(seat.id, help);
@@ -207,7 +207,7 @@ function preparing(
     if (kept && over(kept, now())) throw new Refused(GATE_REASONS.ended);
     const { agentId: cone, expiresAt } = seat;
     if (!kept) await writeSeat(root, account, { cone, expiresAt }, BACKGROUND_CONTEXT);
-    await pool.users.add(specOf(account));
+    return (await pool.users.add(specOf(account))).home;
   };
 }
 
@@ -288,6 +288,7 @@ async function mountTable(
 }
 
 interface ReadingOptions extends Pick<Opening, 'around'> {
+  homeOf(seat: Seat): Promise<string>;
   reads(seat: Seat, context: Context): Promise<Connected>;
   mounts(context: Context): Promise<string>;
   whyNot(id: string, error: unknown, context: Context): string;
@@ -297,11 +298,11 @@ interface ReadingOptions extends Pick<Opening, 'around'> {
 }
 
 function reading(options: ReadingOptions): Pick<GuestAccounts, 'asked' | 'file'> {
-  const { reads, mounts, whyNot, seatsIn, now, scrub, around } = options;
+  const { homeOf, reads, mounts, whyNot, seatsIn, now, scrub, around } = options;
   return {
     async asked(seat, raw, context) {
       try {
-        const { home } = await accountOf(seat.id);
+        const home = await homeOf(seat);
         const path = placed(raw, home);
         if (isLinked(path, await mounts(context))) return { why: LINKED };
         if (!isOwners(path, home)) return undefined;
@@ -333,26 +334,27 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const now = options.now ?? Date.now;
   const active = options.mode === 'enforce' && pool !== undefined;
   const users = pool as UserClients;
-  const ready = new Map<string, Promise<void>>();
+  const ready = new Map<string, Promise<string>>();
   const gone = new Set<string>();
   const rests = new Map<string, Promise<unknown>>();
   const { paused, pause, why: whyNot, halt, resume } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
   const mounts = (context: Context) => mountTable(client, root, context);
-  const { described, ...telling } = describing();
   const prepare = preparing(root, users, { has, pause, now });
-  const prepared = async (seat: Seat): Promise<Account> => {
+  const prepared = async (seat: Seat): Promise<Homed> => {
     await begun();
     const account = await accountOf(seat.id);
     if (gone.has(account.key)) throw new Refused(GATE_REASONS.ended);
     const known = ready.get(account.key) ?? prepare(seat, account);
     ready.set(account.key, known);
-    await known.catch((error: unknown) => {
+    const home = await known.catch((error: unknown) => {
       if (ready.get(account.key) === known) ready.delete(account.key);
       throw error;
     });
-    return account;
+    return { ...account, home };
   };
+  const homeOf = async (seat: Seat) => (await prepared(seat)).home;
+  const { described, ...telling } = describing(homeOf);
   const connect = async (seat: Seat, open: Opened): Promise<Connected> => {
     const account = await prepared(seat);
     let known: Promise<unknown> | undefined;
@@ -455,6 +457,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       );
     },
     ...reading({
+      homeOf,
       reads,
       mounts,
       whyNot,
@@ -466,7 +469,8 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     async told(seat) {
       if (!active) return undefined;
       for (const name of Object.keys(NEEDED)) if (!(await has(name))) return undefined;
-      const { home } = await accountOf(seat.id);
+      const home = await homeOf(seat).catch(() => undefined);
+      if (home === undefined) return undefined;
       return toolsText(home, await has(NO_NETWORK), await described(seat, home));
     },
     ...telling,

@@ -53,12 +53,17 @@ export async function cronHeld({ fs }: Files, accounts: Accounts | null): Promis
   return held;
 }
 
-export function agentsOnly(uids: readonly number[], accounts: Accounts | null): Set<number> {
-  const agents = new Set(
-    [...(accounts?.values() ?? [])]
-      .filter(({ home }) => home.startsWith('/home/'))
-      .map(({ uid }) => uid)
+const GUEST = /^guest-[0-9a-f]{10}$/;
+
+export const agentUids = (accounts: Accounts | null): Set<number> =>
+  new Set(
+    [...(accounts ?? [])]
+      .filter(([name, { home }]) => home.startsWith('/home/') || GUEST.test(name))
+      .map(([, { uid }]) => uid)
   );
+
+export function agentsOnly(uids: readonly number[], accounts: Accounts | null): Set<number> {
+  const agents = agentUids(accounts);
   return new Set(uids.filter((uid) => uid === 0 || !accounts || agents.has(uid)));
 }
 

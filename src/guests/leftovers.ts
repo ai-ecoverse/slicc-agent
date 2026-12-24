@@ -7,7 +7,7 @@ import { FileTrustDoc } from '../files/doc.ts';
 import { PASS, ROLE } from '../gelatiere/index.ts';
 import type { KernelClient } from '../kernel/client.ts';
 import { shortCommand } from '../kernel/jobs.ts';
-import { accountsOf } from '../kernel/presence.ts';
+import { accountsOf, agentUids } from '../kernel/presence.ts';
 import { TAINT_TAG, tagsOf } from '../kernel/sightings.ts';
 import { LicksHostDoc } from '../licks/boot.ts';
 import {
@@ -145,10 +145,7 @@ async function tables({ client, env }: LeftoversOptions, note: Note, context: Co
 }
 
 async function programs({ client }: LeftoversOptions, fresh: boolean, context: Context) {
-  const accounts = [...((await accountsOf(client))?.values() ?? [])];
-  const agents = new Set(
-    accounts.filter(({ home }) => home.startsWith('/home/')).map(({ uid }) => uid)
-  );
+  const agents = agentUids(await accountsOf(client));
   const ofAgent = (row: Program) =>
     agents.has(row.uid as number) ||
     tagsOf(row).some((tag) => /^(?:cone|scoop):/.test(String(tagOf(tag)?.agentId)));
