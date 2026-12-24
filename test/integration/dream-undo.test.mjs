@@ -53,14 +53,17 @@ const given = ({ dream = 'true', ...more }, at) => ({
 const sha = (text) => createHash('sha256').update(text).digest('hex');
 const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
-const stopped = ({ old, rest = {}, dreamt = {}, state = 'undo', ...more }, at) => {
+const stopped = (
+  { old, rest = {}, dreamt = {}, state = 'undo', since = '$(date +%s)', ...more },
+  at
+) => {
   const source = more.host === false ? 'fsa:before' : 'device/kb';
   const key = keyOf(KB);
   const texts = [...Object.values(dreamt), ...Object.values(old)];
   const script = [
     'set -e',
     `cd /var/lib/slicc/agent/dreams 2>/dev/null || { mkdir -p /var/lib/slicc/agent/dreams && cd /var/lib/slicc/agent/dreams; }`,
-    'at=$(date +%s)',
+    `at=${since}`,
     `saved=$PWD/${key}-saved-$at name=.slicc-dream-in-progress-${key}-undo-$at`,
     'mkdir -p hidden "$saved/files"',
     ...Object.entries(old).map(
@@ -409,6 +412,56 @@ test("dreams: what a finished dream left in a folder that wasn't there at a star
   );
   assert.match(seen.between, /\.slicc-dream-in-progress-/);
   assert.deepEqual(seen.folder, { 'b.md': 'b' });
+});
+
+const HOME = '/home/cone/kb';
+
+test('dreams: a record of old notes that was cut off lets no dream start there, is named, and keeps its saved folder however old that is, while dreams elsewhere run', async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the record that was cut off',
+    async (given) => {
+      await window.stopped(given);
+      await window.sh(
+        'at=$(echo /var/lib/slicc/agent/dreams/hidden/.slicc-*) && head -c 24 "$at" > /tmp/cut && cat /tmp/cut > "$at"'
+      );
+      await window.sh(`mkdir -p ${given.other} && echo x > ${given.other}/x.md`, 'cone');
+      await window.owner.restart();
+      await window.sh('memory dream', 'cone');
+      await window.ended();
+      const rows = (await window.dreams())
+        .split('\n')
+        .filter((line) => line.includes('\tcone\tkb '))
+        .map((line) => line.split('\t'));
+      const out = {
+        rows: Object.fromEntries(rows.map(([state, , kb, , note]) => [kb, [state, note]])),
+        saved: await window.savedLine(),
+        kept: await window.inSaved(),
+        folder: Object.keys(await window.inFolder()),
+      };
+      await window.owner.release();
+      return out;
+    },
+    {
+      ...stopped({ old: { 'a.md': 'a' }, rest: { 'b.md': 'b' }, since: '1700000000' }, 'cut'),
+      other: HOME,
+      prepare: `mkdir -p /etc/slicc/agent /mnt/kb && printf '%s' '${JSON.stringify({
+        ...QUIET,
+        dream: { idleMinutes: 0, memory: false, bundles: [KB, HOME] },
+      })}' > /etc/slicc/agent/settings.json`,
+    }
+  );
+  assert.deepEqual(seen.rows[`kb ${HOME}`], ['done', 'Filed.']);
+  const [state, note] = seen.rows[`kb ${KB}`];
+  assert.equal(state, 'failed');
+  assert.match(
+    note,
+    /\/dreams\/hidden\/\.slicc-dream-in-progress-\w+-undo-1700000000, which says where they go, can't be read; if none is missing, remove it\./
+  );
+  assert.match(seen.saved, /-saved-1700000000\tnot every old file is back/);
+  assert.deepEqual(seen.kept, { 'a.md': 'a' });
+  assert.ok(seen.folder.includes('b.md') && !seen.folder.includes('a.md'));
 });
 
 const disk = async (page) => {
