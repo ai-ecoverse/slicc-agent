@@ -2,7 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import { type Bundle, run, type Shell } from './kernel.ts';
 import { COPIES } from './saved.ts';
-import { parentOf, rooted } from './script.ts';
+import { claim, parentOf, rooted } from './script.ts';
 
 export const MOUNTED = new Set(['fsa', 'hostfs']);
 const WITHOUT_FILES = new Set(['nomedium', 'pending', 'failed']);
@@ -65,8 +65,6 @@ export const waitedFor = (lock: string) => [
 
 const waited = (copy: Copy) => waitedFor(lockOf(copy));
 
-const claimed = 'echo $$ > "$lock"';
-
 const dropped = (copy: Copy) =>
   `rm -f -- ${quote(copy.ready)} && rm -rf -- ${quote(parentOf(copy.dir))}`;
 
@@ -98,7 +96,7 @@ export function copyScript(bundle: Bundle, copy: From & Places): string {
     'shopt -s dotglob nullglob',
     ...waited(copy),
     `(umask 022 && mkdir -p -- ${quote(COPIES)})`,
-    claimed,
+    claim('"$lock"'),
     `[ "$(stat -c %G -- ${live})" != ${user} ] || chown -hR --from=:${user} -- ":$(id -gn -- ${quote(copy.owner)})" ${live}`,
     `rm -f -- ${quote(resultAt(copy))}`,
     dropped(copy),

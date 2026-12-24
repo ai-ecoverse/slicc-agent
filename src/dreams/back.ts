@@ -2,11 +2,12 @@ import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import { asOwner, closed, copies, lent, modeLines, type Place, rel, removed } from './hidden.ts';
 import { run, type Shell } from './kernel.ts';
+import { containing } from './lines.ts';
 import { loose } from './plan.ts';
 import { proofMade, proven } from './same.ts';
-import { COPIES, madeIn, nameOf, noteBeside, SAVED, savedIn, savedModes } from './saved.ts';
-import { batched, packed, parentOf, quoted, rooted } from './script.ts';
-import { look, type Seen, type Tree, tree, treeIf, treeOf } from './trees.ts';
+import { madeIn, nameOf, noteBeside, SAVED, savedIn, savedModes } from './saved.ts';
+import { parentOf } from './script.ts';
+import { look, type Seen, type Tree, tree, treeIf } from './trees.ts';
 
 const ROUNDS = 8;
 
@@ -16,56 +17,13 @@ type Source = { files: Files; from: string; made: ReadonlySet<string>; undo: boo
 
 const inside = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
-const LINES = [
-  'export LC_ALL=C',
-  'shopt -u dotglob',
-  'shopt -s globstar nullglob',
-  'files=()',
-  'for path in **/*; do if [ -f "$path" ] && [ ! -L "$path" ]; then files+=("./$path"); fi; done',
-  ': > "$lines"',
-  'for ((at = 0; at < ${#files[@]}; at += 500)); do sort -u -- "$lines" "${files[@]:at:500}" > "$lines.next" && mv -T -- "$lines.next" "$lines"; done',
-  'short() { local path; for path in "$@"; do sort -u -- "$from/$path" > "$lines.old"; comm -23 -- "$lines.old" "$lines" > "$lines.gone"; [ ! -s "$lines.gone" ] || printf \'short ./%s\\0\' "$path"; done; }',
-].join('\n');
-
-async function shortOf(
-  shell: Shell,
-  place: Place,
-  { files, from }: Source,
-  context: Context
-): Promise<Set<string>> {
-  const short = new Set<string>();
-  if (!files.size) return short;
-  const lines = `${COPIES}/${place.name}-lent-lines`;
-  const start = [
-    'set -e',
-    'set -o pipefail',
-    'umask 077',
-    `lines=${quote(lines)} from=${quote(from)}`,
-    `cd -- ${quote(place.live)}`,
-    LINES,
-  ].join('\n');
-  for (const some of packed(
-    batched(quoted([...files.keys()]), (few) => `short ${few}`),
-    '\n'
-  ))
-    for (const path of treeOf(
-      await rooted(
-        shell,
-        `${start}\n${some}\nrm -f -- "$lines" "$lines.old" "$lines.gone"`,
-        'the lines',
-        context
-      )
-    ).files.keys())
-      short.add(path);
-  return short;
-}
-
 type Spot = {
   dir: string;
   name: string;
   evict?: string;
   swap?: string;
   beside?: true;
+  over?: string;
   there?: true;
 };
 
@@ -114,7 +72,10 @@ function spotOf(path: string, own: string, room: Room): Spot {
   const real = realOf(to, path, room);
   if (real === undefined) return { dir, name };
   if (now.files.get(real) === own) return { dir, name, there: true };
-  if (!ours(real)) return besideOf(dir, name, room);
+  if (!ours(real)) {
+    const spot = besideOf(dir, name, room);
+    return now.files.has(real) ? { ...spot, over: real } : spot;
+  }
   return real === to
     ? { dir, name, swap: now.files.get(to) as string }
     : { dir, name, evict: real };
@@ -140,12 +101,9 @@ async function spotsFor(
   const blocked = known.filter(
     ({ beside, path }) => beside && !texts.has(files.get(path) as string)
   );
-  const compared = blocked.map(({ path }) => path).filter((path) => now.files.has(path));
-  const old = new Map(compared.map((path) => [path, files.get(path) as string]));
-  const short = await shortOf(shell, place, { ...source, files: old }, context);
-  const needed = new Set(
-    blocked.map(({ path }) => path).filter((path) => short.has(path) || !old.has(path))
-  );
+  const pairs = blocked.flatMap(({ path, over }) => (over ? [{ path, over }] : []));
+  const whole = await containing(shell, { from: source.from, live: place.live }, pairs, context);
+  const needed = new Set(blocked.map(({ path }) => path).filter((path) => !whole.has(path)));
   const given = new Set<string>();
   return known
     .filter(({ path, there, beside }) => (beside ? needed.has(path) : !there))

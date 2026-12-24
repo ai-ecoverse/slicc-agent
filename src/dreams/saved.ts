@@ -1,10 +1,21 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import { run, type Shell } from './kernel.ts';
-import { batched, COPY_SECONDS, packed, parentOf, quoted, rooted } from './script.ts';
+import {
+  batched,
+  COPY_SECONDS,
+  isWhole,
+  packed,
+  parentOf,
+  quoted,
+  rooted,
+  stored,
+} from './script.ts';
 import { type Tree, tree, treeIf, treeOf } from './trees.ts';
 
 export const COPIES = '/var/lib/slicc/agent/dreams';
+export const HIDDEN = '.slicc-dream-in-progress-';
+export const RECORD = 5;
 export const SAVED_DAYS = 30;
 export const SAVED_DREAMS = 10;
 export const SAVED_MB = 100;
@@ -41,12 +52,17 @@ export async function newSaved(
     'at=$(date +%s)',
     `while [ -e ${quote(`${COPIES}/${key}${SAVED}`)}"$at" ]; do at=$((at + 1)); done`,
     `mkdir -m 700 -- ${quote(`${COPIES}/${key}${SAVED}`)}"$at"`,
-    `printf '%s\\n' ${quote(`${COPIES}/${key}${SAVED}`)}"$at" > ${quote(note)}`,
     'echo "$at"',
   ].join('\n');
   const made = await run(shell, script, context);
   if (made.code !== 0) throw new NotSaved(made.err.trim());
-  return `${COPIES}/${key}${SAVED}${made.out.trim()}`;
+  const dir = `${COPIES}/${key}${SAVED}${made.out.trim()}`;
+  await rooted(shell, `set -e\n${stored(note, [dir]).join('\n')}`, 'the old files', context).catch(
+    (error: Error) => {
+      throw new NotSaved(error.message);
+    }
+  );
+  return dir;
 }
 
 export async function modesOf(
@@ -89,6 +105,21 @@ export async function save(
 ): Promise<void> {
   const paths = [...files.keys()];
   const old = `rm -rf -- ${quoted(['files', 'list', 'made', 'modes', 'rest'].map((name) => `${dir}/${name}`)).join(' ')}`;
+  const asked = [
+    ...stored(
+      `${dir}/modes`,
+      [...modes].map(([path, mode]) => `${mode} ./${path}`)
+    ),
+    ...stored(`${dir}/made`, [...made]),
+    ...stored(
+      `${dir}/rest`,
+      [...rest].map(([path, hash]) => `${hash} ./${path}`)
+    ),
+  ];
+  const more = batched(
+    quoted([...made]),
+    (some) => `printf '%s\\0' ${some} >> ${quote(`${dir}/made`)}`
+  );
   const lines = [
     ...(anew ? [old] : []),
     `mkdir -p -- ${quote(`${dir}/files`)}`,
@@ -103,19 +134,7 @@ export async function save(
       ),
       (some) => `printf '%s\\n' ${some} >> ${quote(`${dir}/list`)}`
     ),
-    ...batched(
-      quoted([...modes].map(([path, mode]) => `${mode} ./${path}`)),
-      (some) => `printf '%s\\0' ${some} >> ${quote(`${dir}/modes`)}`
-    ),
-    ...batched(
-      [...made].map((hash) => quote(hash)),
-      (some) => `printf '%s\\n' ${some} >> ${quote(`${dir}/made`)}`
-    ),
-    `: >> ${quote(`${dir}/rest`)}`,
-    ...batched(
-      quoted([...rest].map(([path, hash]) => `${hash} ./${path}`)),
-      (some) => `printf '%s\\0' ${some} >> ${quote(`${dir}/rest`)}`
-    ),
+    ...(anew ? asked : more),
   ];
   try {
     for (const script of packed(lines, '\n'))
@@ -137,7 +156,7 @@ export async function savedIn(shell: Shell, dir: string, context: Context): Prom
 
 export async function madeIn(shell: Shell, dir: string, context: Context): Promise<Set<string>> {
   const { out } = await run(shell, `cat -- ${quote(`${dir}/made`)} 2>/dev/null`, context);
-  return new Set(out.split('\n').filter(Boolean));
+  return new Set(out.split('\0').filter(Boolean));
 }
 
 export async function restIn(
@@ -185,8 +204,14 @@ export async function noteBeside(
 }
 
 const HELD = [
-  'held=',
-  'for at in hidden/*; do read -r state < "$at" || :; [ "$state" = settled ] || held+=$(< "$at"); done',
+  'held= named= unsure=',
+  `for at in hidden/${HIDDEN}*; do`,
+  '  mapfile -d "" -t of < "$at"',
+  `  if ! ${isWhole(RECORD)}; then key=\${at#hidden/${HIDDEN}} unsure+=" \${key%%-*} "; continue; fi`,
+  '  named+="${of[4]} "',
+  '  [ "${of[0]}" = settled ] || held+="${of[4]} "',
+  'done',
+  `holds() { [[ "$held" == *"/$1 "* || "$unsure" == *" \${1%%-*} "* ]]; }`,
 ];
 
 export async function pruneSaved(shell: Shell, context: Context): Promise<void> {
@@ -195,17 +220,16 @@ export async function pruneSaved(shell: Shell, context: Context): Promise<void> 
     `cd -- ${quote(COPIES)} 2>/dev/null || exit 0`,
     'now=$(date +%s)',
     ...HELD,
-    'held+=$(cat -- /dev/null */saved 2>/dev/null)',
-    'named=$(cat -- /dev/null hidden/* 2>/dev/null)',
-    'for dir in *-lent-*; do [[ "$held" == *"/${dir/-lent-/-saved-}"* ]] || rm -rf -- "$dir"; done',
+    'for at in */saved; do mapfile -d "" -t of < "$at"; held+="${of[0]} "; done',
+    'for dir in *-lent-*; do holds "${dir/-lent-/-saved-}" || rm -rf -- "$dir"; done',
     'last= count=0 size=0',
     `all=(*${SAVED}*)`,
     'for ((at = ${#all[@]} - 1; at >= 0; at--)); do',
     '  dir=${all[at]}',
     `  key=\${dir%${SAVED}*} time=\${dir##*${SAVED}}`,
     '  [ "$key" = "$last" ] || { last=$key count=0 size=0; }',
-    '  [[ "$held" != *"/$dir"* ]] || continue',
-    '  if [ ! -e "$dir/complete" ] || { [ ! -e "$dir/list" ] && [ ! -e "$dir/found" ] && [ ! -e "$dir/whole" ] && [[ "$named" != *"/$dir"* ]]; }; then rm -rf -- "$dir"; continue; fi',
+    '  ! holds "$dir" || continue',
+    '  if [ ! -e "$dir/complete" ] || { [ ! -e "$dir/list" ] && [ ! -e "$dir/found" ] && [ ! -e "$dir/whole" ] && [[ "$named" != *"/$dir "* ]]; }; then rm -rf -- "$dir"; continue; fi',
     '  used=$(du -sk -- "$dir") used=${used%%[!0-9]*}',
     '  count=$((count + 1)) size=$((size + used))',
     `  if [ $((now - time)) -gt ${SAVED_DAYS * 86_400} ] || [ "$count" -gt ${SAVED_DREAMS} ] || { [ "$count" -gt 1 ] && [ "$size" -gt ${SAVED_MB * 1024} ]; }; then rm -rf -- "$dir"; fi`,
@@ -223,7 +247,7 @@ async function rowsOf(shell: Shell, context: Context): Promise<Row[]> {
     ...HELD,
     `for dir in *${SAVED}*; do`,
     '  [ -e "$dir/complete" ] || continue',
-    '  if [[ "$held" == *"/$dir"* ]]; then undone=yes; [ ! -e "$dir/other" ] || undone=other; else undone=; fi',
+    '  if holds "$dir"; then undone=yes; [ ! -e "$dir/other" ] || undone=other; else undone=; fi',
     `  printf '%s\\0' "\${dir##*${SAVED}}" "$(< "$dir/folder")" "$dir" "$undone"`,
     '  if [ -e "$dir/beside" ]; then cat -- "$dir/beside"; fi',
     "  printf '\\0'",
@@ -243,7 +267,7 @@ async function rowsOf(shell: Shell, context: Context): Promise<Row[]> {
 }
 
 const GET_BACK =
-  'saved=\'<saved folder>\' kb=\'<knowledge base>\' file=\'<file>\' new=$(mktemp); sudo cat -- "$saved/files/$file" > "$new" && mkdir -p -- "$(dirname -- "$kb/$file")" && cat -- "$new" > "$kb/$file"';
+  'saved=\'<saved folder>\' kb=\'<knowledge base>\' file=\'<file>\' new=$(mktemp); (set -o pipefail; sudo cat -- "$saved/files/$file" | tee -- "$new" > /dev/null) && mkdir -p -- "$(dirname -- "$kb/$file")" && cp -- "$new" "$kb/$file"';
 
 const plainRow = (text: string) => text.replace(/\s/g, ' ');
 

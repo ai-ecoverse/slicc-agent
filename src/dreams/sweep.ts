@@ -2,11 +2,11 @@ import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import { putBack, settleHidden, tidied } from './back.ts';
 import { isThere, waitedFor } from './copy.ts';
-import { HIDDEN, isUndo, PENDING, type Place } from './hidden.ts';
+import { isUndo, PART, PENDING, type Place } from './hidden.ts';
 import { run, type Shell } from './kernel.ts';
 import { CLOSED, OtherFolder } from './same.ts';
-import { COPIES, noteOther } from './saved.ts';
-import { COPY_SECONDS } from './script.ts';
+import { COPIES, HIDDEN, noteOther, RECORD } from './saved.ts';
+import { COPY_SECONDS, isWhole } from './script.ts';
 
 export type Pending = {
   key: string;
@@ -15,9 +15,10 @@ export type Pending = {
   why: string;
   away: boolean;
   other: boolean;
+  settled?: true;
 };
 
-type Kept = Place & { undo: boolean; settled: boolean };
+type Kept = Place & { undo: boolean; settled: boolean; whole: boolean };
 
 const lockAt = (key: string) => `${COPIES}/${key}.back.pid`;
 
@@ -31,23 +32,42 @@ const listing = (key: string, each: string) =>
 
 const UNLOCKED = `for lock in ${quote(COPIES)}/*.back.pid; do key=\${lock##*/} all=(${quote(PENDING)}/${HIDDEN}"\${key%.back.pid}"-*); [ \${#all[@]} -gt 0 ] || rm -f -- "$lock"; done`;
 
-async function answer(shell: Shell, script: string, context: Context): Promise<string[]> {
+const PARTS = `for at in ${quote(PART + HIDDEN)}*; do key=\${at#${PART}${HIDDEN}} key=\${key%%-*}; [ -e ${quote(COPIES)}/"$key" ] || echo "$key"; done`;
+
+async function answer(shell: Shell, script: string, context: Context): Promise<string> {
   const { code, out, err } = await run(shell, script, context, COPY_SECONDS);
   if (code !== 0) throw new Error(err.trim() || "the old files' records can't be read");
-  return out.split('\n');
+  return out;
 }
 
 async function keptOf(shell: Shell, key: string, context: Context): Promise<Kept[]> {
   const lock = lockAt(key);
-  const free = `if [ -e ${quote(lock)} ]; then\n${waitedFor(lock).join('\n')}\nrm -f -- ${quote(lock)}; fi`;
-  const each = `printf '%s\n' "$name"; cat -- "$at"`;
-  const lines = await answer(shell, `${free}\n${listing(`${key}-`, each)}`, context);
+  const script = [
+    `if [ -e ${quote(lock)} ]; then`,
+    ...waitedFor(lock),
+    `rm -f -- ${quote(lock)}; fi`,
+    'shopt -s dotglob nullglob',
+    `[ -e ${quote(`${COPIES}/${key}`)} ] || rm -f -- ${quote(`${PART}${HIDDEN}${key}-`)}*`,
+    listing(
+      `${key}-`,
+      `mapfile -d "" -t of < "$at"; ${isWhole(RECORD)} || of=(cut "" "" "" ""); printf '%s\\0' "$name" "\${of[@]:0:${RECORD}}"`
+    ),
+  ].join('\n');
+  const entries = (await answer(shell, script, context)).split('\0');
   const all: Kept[] = [];
-  for (let at = 0; at + 5 < lines.length; at += 6) {
-    const [name = '', state, owner = '', source = '', live = '', saved = ''] = lines.slice(at);
-    const undo = isUndo(key, name);
-    const settled = state === 'settled';
-    all.push({ name, undo, settled, source, live, saved, lock, ...(owner ? { owner } : {}) });
+  for (let at = 0; at + RECORD < entries.length; at += RECORD + 1) {
+    const [name = '', state, owner = '', source = '', live = '', saved = ''] = entries.slice(at);
+    all.push({
+      name,
+      undo: isUndo(key, name),
+      settled: state === 'settled',
+      whole: state !== 'cut',
+      source,
+      live,
+      saved,
+      lock,
+      ...(owner ? { owner } : {}),
+    });
   }
   return all.sort((a, b) => Number(b.undo) - Number(a.undo));
 }
@@ -58,7 +78,12 @@ async function swept(shell: Shell, key: string, context: Context): Promise<Pendi
   const left: Pending[] = [];
   const all = await keptOf(shell, key, context);
   for (const place of all) {
-    const { live, saved, settled } = place;
+    const { live, saved, settled, whole } = place;
+    if (!whole) {
+      const why = `${PENDING}/${place.name}, which says where they go, can't be read; if none is missing, remove it`;
+      left.push({ key, live, saved, why, away: false, other: false });
+      continue;
+    }
     if (left.some((one) => one.saved === saved)) continue;
     let why = '';
     let [away, other] = [false, false];
@@ -69,7 +94,10 @@ async function swept(shell: Shell, key: string, context: Context): Promise<Pendi
         away = other || why === CLOSED;
       });
     else [why, away] = [CLOSED, true];
-    if (settled) continue;
+    if (settled) {
+      if (away && !other) left.push({ key, live, saved, why, away, other, settled });
+      continue;
+    }
     await noteOther(shell, saved, other, context);
     if (why) left.push({ key, live, saved, why, away, other });
   }
@@ -91,7 +119,8 @@ export function sweepKey(shell: Shell, key: string, context: Context): Promise<P
 }
 
 export async function sweepHidden(shell: Shell, context: Context): Promise<Pending[]> {
-  const keys = new Set(await answer(shell, `${listing('', 'echo "$key"')}\n${UNLOCKED}`, context));
+  const script = [listing('', 'echo "$key"'), PARTS, UNLOCKED].join('\n');
+  const keys = new Set((await answer(shell, script, context)).split('\n'));
   const unsure = (key: string) => (error: Error) => [
     { key, live: '', saved: '', why: error.message, away: false, other: false },
   ];

@@ -16,7 +16,7 @@ export const EVERYONE = 'users';
 
 export type Bundle = { root: string; key: string; user: string; home: string; agentId: string };
 
-export type Shell = Pick<ExecutionEnv, 'exec'>;
+export type Shell = Pick<ExecutionEnv, 'exec' | 'readBinaryFile'>;
 
 export type Ran = { code: number; out: string; err: string };
 

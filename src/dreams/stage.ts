@@ -130,13 +130,15 @@ export async function stageBundle(
   try {
     const env = await kernel.user(bundle, job.cone);
     await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
-    const left = await sweepKey(kernel.root, bundle.key, BACKGROUND_CONTEXT);
+    const all = await sweepKey(kernel.root, bundle.key, BACKGROUND_CONTEXT);
+    const left = all.filter(({ settled }) => !settled);
     const pending = left.find(({ other }) => !other);
-    if (pending)
-      throw Object.assign(
-        new Error(`${notBack(pending.live, pending.why)} They are in ${pending.saved}/files.`),
-        { code: 'not back' }
-      );
+    if (pending) {
+      const where = pending.saved ? ` They are in ${pending.saved}/files.` : '';
+      throw Object.assign(new Error(`${notBack(from.live, pending.why)}${where}`), {
+        code: 'not back',
+      });
+    }
     const copy = await makeCopy(kernel.root, bundle, from, context);
     const staged = await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);
     const waiting: string[] = [];
