@@ -218,9 +218,10 @@ export interface Client {
   close(): Promise<void>;
 }
 
-export async function openClient(endpoint: PortEndpoint): Promise<Client> {
+export async function openClient(endpoint: PortEndpoint, ms?: number): Promise<Client> {
   const link = new PortLink(endpoint, helloOf(), true);
-  const hello = await link.peer;
+  const timer = ms === undefined ? undefined : setTimeout(() => link.close(), ms);
+  const hello = await link.peer.finally(() => clearTimeout(timer));
   const stop = new AbortController();
   const context = withAbortSignal(stop.signal, BACKGROUND_CONTEXT);
   const host = createHost<AgentPrincipal>({ callWindow: CALL_WINDOW, onError: reportClient });
@@ -268,9 +269,10 @@ export const followed = <T extends object>(
 export async function handshake(
   endpoint: PortEndpoint,
   contracts: readonly Contract[],
-  failed: (error: unknown) => unknown = (error) => error
+  failed: (error: unknown) => unknown = (error) => error,
+  ms?: number
 ): Promise<{ client: Client; handles: Remote[] }> {
-  const client = await openClient(endpoint).catch((error: unknown) => {
+  const client = await openClient(endpoint, ms).catch((error: unknown) => {
     throw failed(error);
   });
   try {
