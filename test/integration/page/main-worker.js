@@ -1643,6 +1643,16 @@ if (params.has('own')) {
 }
 if (params.has('at')) Object.defineProperty(self, 'location', { value: new URL(params.get('at')) });
 if (params.has('abandon-abort')) globalThis.sliccAbandonOnAbort = true;
+let submissionReads = 0;
+class CountedStorage extends MemoryStorage {
+  submission(...args) {
+    submissionReads += 1;
+    return super.submission(...args);
+  }
+}
+self.addEventListener('message', ({ data }) => {
+  data?.submissionReads?.postMessage(submissionReads);
+});
 const running = runAgentWorker(self, {
   ...(attach ? { attach } : {}),
   ...(params.has('redirect')
@@ -1671,7 +1681,7 @@ const running = runAgentWorker(self, {
     : {
         storage: params.has('persist')
           ? () => openOpfsSqliteStorage({ directory: params.get('persist') })
-          : async () => new MemoryStorage(),
+          : async () => new CountedStorage(),
       }),
   codemodeWorker: new URL('./codemode-worker.js', import.meta.url),
   ...(params.get('catalog')
