@@ -10,6 +10,7 @@ import {
   quoted,
   rooted,
   stored,
+  textIf,
 } from './script.ts';
 import { type Tree, tree, treeIf, treeOf } from './trees.ts';
 
@@ -65,6 +66,9 @@ export async function newSaved(
   return dir;
 }
 
+const MODES =
+  'modes() { local at; stat --printf \'%a:%g ./%n\\0\' -- "$@" 2>/dev/null || for at in "$@"; do if [ -e "$at" ]; then stat --printf \'%a:%g ./%n\\0\' -- "$at" || exit 1; fi; done; }';
+
 export async function modesOf(
   shell: Shell,
   root: string,
@@ -72,13 +76,10 @@ export async function modesOf(
   context: Context
 ): Promise<Map<string, string>> {
   const modes = new Map<string, string>();
-  const start = `cd -- ${quote(root)}`;
-  const asked = batched(
-    quoted(paths.map((path) => `./${path}`)),
-    (some) => `stat --printf '%a:%g ./%n\\0' -- ${some} 2>/dev/null || :`
-  );
+  const start = `cd -- ${quote(root)} || exit\n${MODES}`;
+  const asked = batched(quoted(paths.map((path) => `./${path}`)), (some) => `modes ${some}`);
   for (const script of packed(asked, '\n')) {
-    const { out } = await run(shell, `${start}\n${script}`, context, COPY_SECONDS);
+    const out = await rooted(shell, `${start}\n${script}`, 'the modes', context);
     for (const line of out.split('\0')) {
       const [, mode, path] = /^(\d+:\d+) \.\/\.\/([\s\S]+)$/.exec(line) ?? [];
       if (mode && path) modes.set(path, mode);
@@ -155,7 +156,7 @@ export async function savedIn(shell: Shell, dir: string, context: Context): Prom
 }
 
 export async function madeIn(shell: Shell, dir: string, context: Context): Promise<Set<string>> {
-  const { out } = await run(shell, `cat -- ${quote(`${dir}/made`)} 2>/dev/null`, context);
+  const out = (await textIf(shell, `${dir}/made`, context)) ?? '';
   return new Set(out.split('\0').filter(Boolean));
 }
 
@@ -164,8 +165,8 @@ export async function restIn(
   dir: string,
   context: Context
 ): Promise<ReadonlyMap<string, string> | undefined> {
-  const { code, out } = await run(shell, `cat -- ${quote(`${dir}/rest`)} 2>/dev/null`, context);
-  return code === 0 ? treeOf(out).files : undefined;
+  const out = await textIf(shell, `${dir}/rest`, context);
+  return out === undefined ? undefined : treeOf(out).files;
 }
 
 export async function noteOther(
@@ -188,7 +189,7 @@ export async function savedModes(
   dir: string,
   context: Context
 ): Promise<Map<string, string>> {
-  const { out } = await run(shell, `cat -- ${quote(`${dir}/modes`)} 2>/dev/null`, context);
+  const out = (await textIf(shell, `${dir}/modes`, context)) ?? '';
   return new Map([...treeOf(out).files].filter(([, mode]) => /^\d+:\d+$/.test(mode)));
 }
 
@@ -219,8 +220,9 @@ export async function pruneSaved(shell: Shell, context: Context): Promise<void> 
     'shopt -s dotglob nullglob',
     `cd -- ${quote(COPIES)} 2>/dev/null || exit 0`,
     'now=$(date +%s)',
+    '[ ! -e hidden ] || ls -- hidden > /dev/null || exit 1',
     ...HELD,
-    'for at in */saved; do mapfile -d "" -t of < "$at"; held+="${of[0]} "; done',
+    `for at in */saved; do mapfile -d "" -t of < "$at"; if ${isWhole(1)}; then held+="\${of[0]} "; else unsure+=" \${at%%/*} "; fi; done`,
     'for dir in *-lent-*; do holds "${dir/-lent-/-saved-}" || rm -rf -- "$dir"; done',
     'last= count=0 size=0',
     `all=(*${SAVED}*)`,

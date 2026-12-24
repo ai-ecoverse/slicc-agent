@@ -55,10 +55,12 @@ export const resultAt = (copy: Pick<Copy, 'dir'>) => `${parentOf(copy.dir)}.resu
 export const waitedFor = (lock: string) => [
   `lock=${quote(lock)}`,
   'for ((tries = 0; ; tries++)); do',
-  '  other=$(cat -- "$lock" 2>/dev/null) || break',
-  '  [ -n "$other" ] && [ "$other" != $$ ] && [ -r "/proc/$other/cmdline" ] || break',
-  '  [[ "$(tr "\\0" " " < "/proc/$other/cmdline" 2>/dev/null)" == *"$lock"* ]] || break',
   '  [ "$tries" -lt 900 ] || { echo "an earlier dream is still at it" >&2; exit 1; }',
+  '  [ -e "$lock" ] || break',
+  '  if other=$(cat -- "$lock" 2>/dev/null); then',
+  '    [ -n "$other" ] && [ "$other" != $$ ] && [ -r "/proc/$other/cmdline" ] || break',
+  '    ! line=$(tr "\\0" " " < "/proc/$other/cmdline" 2>/dev/null) || [[ "$line" == *"$lock"* ]] || break',
+  '  fi',
   '  sleep 0.1',
   'done',
 ];

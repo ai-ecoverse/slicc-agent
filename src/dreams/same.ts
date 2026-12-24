@@ -1,9 +1,9 @@
 import type { Context } from '@earendil-works/chord/context';
-import { quote } from '../kernel/env.ts';
 import { isThere } from './copy.ts';
 import { asOwner, OTHER, type Place } from './hidden.ts';
-import { run, type Shell } from './kernel.ts';
+import type { Shell } from './kernel.ts';
 import { restIn } from './saved.ts';
+import { ifThere } from './script.ts';
 import { names, tree } from './trees.ts';
 
 export const CLOSED = "the folder isn't open";
@@ -15,7 +15,7 @@ export class OtherFolder extends Error {
 }
 
 async function isDir(shell: Shell, path: string, context: Context): Promise<boolean> {
-  return (await run(shell, `[ -d ${quote(path)} ]`, context)).code === 0;
+  return (await ifThere(shell, '-d', path, ':', context)) !== undefined;
 }
 
 export async function otherFolder(
@@ -49,6 +49,7 @@ export async function proven(
 ): Promise<boolean> {
   if (await isDir(shell, `${place.live}/${place.name}`, context)) return true;
   if (!place.source) return false;
+  if (!(await isThere(shell, place, context))) throw new Error(CLOSED);
   const rest = await restIn(shell, place.saved, context);
   if (!rest && unsure) return false;
   if (!rest || !(await knows(shell, place.live, rest, context)))

@@ -1,13 +1,11 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import type { Shell } from './kernel.ts';
-import { batched, packed, quoted, rooted } from './script.ts';
+import { batched, GONE, packed, quoted, rooted, settledRead } from './script.ts';
 
 export type Tree = { files: Map<string, string>; dirs: Set<string>; others: Set<string> };
 
 export type Seen = Tree & { answers: Set<string> };
-
-const LOOKS = 3;
 
 const WALK = ['set -e', 'declare -A here', 'shopt -u dotglob', 'shopt -s globstar nullglob'];
 
@@ -32,7 +30,7 @@ function listScript(root: string, each: string, end: string): string {
 }
 
 export const treeScript = (root: string) =>
-  listScript(root, 'files+=("./$path")', 'hashed "${files[@]}"');
+  listScript(root, 'files+=("./$path")', 'hashed "${files[@]}"\nls -AR -- . > /dev/null');
 
 const namesScript = (root: string) => listScript(root, 'printf \'file ./%s\\0\' "$path"', ':');
 
@@ -45,16 +43,6 @@ export function treeOf(text: string): Tree {
     else if (kind) tree.files.set(path, kind);
   }
   return tree;
-}
-
-async function settledRead<T>(read: () => Promise<T>): Promise<T> {
-  for (let tries = 1; ; tries++) {
-    try {
-      return await read();
-    } catch (error) {
-      if (tries === LOOKS) throw error;
-    }
-  }
 }
 
 export const tree = (shell: Shell, root: string, context: Context): Promise<Tree> =>
@@ -72,7 +60,8 @@ export async function treeIf(
   root: string,
   context: Context
 ): Promise<Tree | undefined> {
-  const script = `if [ ! -d ${quote(root)} ]; then printf 'none ./.\\0'; exit 0; fi\n${treeScript(root)}`;
+  const none = `if [ ! -d ${quote(root)} ]; then gone ${quote(root)}; printf 'none ./.\\0'; exit 0; fi`;
+  const script = `${GONE}\n${none}\n${treeScript(root)}`;
   const read = () => rooted(shell, script, `${root} can't be read`, context);
   const found = treeOf(await settledRead(read));
   return found.files.get('.') === 'none' ? undefined : found;

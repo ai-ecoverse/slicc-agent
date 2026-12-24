@@ -31,6 +31,10 @@ const undoing = () => {
     );
   window.linkedAgain = (path) =>
     when([every(200)], async () => path in (await window.inFolder()), 'the linked computer');
+  window.hiddenIn = async () =>
+    (await window.sh(`ls -A ${window.kb}`)).stdout
+      .split('\n')
+      .filter((name) => name.startsWith('.slicc'));
   window.titles = async (pattern) => {
     const asked = JSON.stringify(await window.requests()).replaceAll('\\', '');
     const licks = asked.matchAll(/<lick id="([^"]+)"[^>]*title="([^"]*)"/g);
@@ -57,8 +61,10 @@ const stopped = (
   { old, rest = {}, dreamt = {}, state = 'undo', since = '$(date +%s)', ...more },
   at
 ) => {
-  const source = more.host === false ? 'fsa:before' : 'device/kb';
-  const key = keyOf(KB);
+  const kb = more.kb ?? KB;
+  const mounted = more.host === false ? 'fsa:before' : 'device/kb';
+  const source = kb === KB ? mounted : "''";
+  const key = keyOf(kb);
   const texts = [...Object.values(dreamt), ...Object.values(old)];
   const script = [
     'set -e',
@@ -75,9 +81,9 @@ const stopped = (
     ...Object.entries(rest).map(
       ([path, text]) => `printf '%s\\0' ${quoted(`${sha(text)} ./${path}`)} >> "$saved/rest"`
     ),
-    `: > "$saved/list"; printf '%s\\n' ${KB} > "$saved/folder"; : > "$saved/complete"`,
-    `printf '%s\\0' ${state} cone ${source} ${KB} "$saved" end > "hidden/$name"`,
-    `sudo -u cone -- mkdir ${KB}/"$name"`,
+    `: > "$saved/list"; printf '%s\\n' ${kb} > "$saved/folder"; : > "$saved/complete"`,
+    `printf '%s\\0' ${state} cone ${source} ${kb} "$saved" end > "hidden/$name"`,
+    `sudo -u cone -- mkdir ${kb}/"$name"`,
   ].join('\n');
   return { ...given(more, at), now: { ...rest, ...more.now }, stopped: script };
 };
@@ -414,6 +420,58 @@ test("dreams: what a finished dream left in a folder that wasn't there at a star
   assert.deepEqual(seen.folder, { 'b.md': 'b' });
 });
 
+test("dreams: a hidden folder in the cone's home that SLICC can't look for at one start isn't taken for gone, and goes at the next one", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the folder it could not look for',
+    async (given) => {
+      let refused = 0;
+      let refusing = false;
+      window.guard = (port) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data, ports }) => {
+          const looks = data?.op === 'spawn' && /\[ -d '[^']*-undo-/.test(data.argv.at(-1));
+          if (refusing && looks) {
+            refused += 1;
+            port1.postMessage({ id: data.id, error: 'EAGAIN: try again', code: 'EAGAIN' });
+          } else port.postMessage(data, ports);
+        };
+        port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+        return port2;
+      };
+      await window.stopped(given);
+      refusing = true;
+      await window.owner.restart();
+      await when([every(100)], () => refused > 0, 'the look');
+      await window.agent.ready();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      refusing = false;
+      const between = await window.hiddenIn();
+      await window.owner.restart();
+      await when(
+        [every(200)],
+        async () => (await window.hiddenIn()).length === 0,
+        'the folder tidy'
+      );
+      const folder = await window.inFolder();
+      await window.owner.release();
+      return { between: between.length, folder };
+    },
+    stopped(
+      {
+        kb: '/home/cone/kb',
+        state: 'settled',
+        old: {},
+        now: { 'b.md': 'b' },
+        dreamt: { 'b.md': 'b' },
+      },
+      'look'
+    )
+  );
+  assert.deepEqual(seen, { between: 1, folder: { 'b.md': 'b' } });
+});
+
 const HOME = '/home/cone/kb';
 
 test('dreams: a record of old notes that was cut off lets no dream start there, is named, and keeps its saved folder however old that is, while dreams elsewhere run', async (t) => {
@@ -537,6 +595,71 @@ for (const [what, at, note] of [
     assert.match(seen.row[1], note);
     assert.deepEqual(seen.folder, { 'a.md': 'a', 'b.md': 'b', 'c.md': 'c' });
   });
+
+test("dreams: when SLICC's disk gets full after the last change, a dream is done and says nothing about old files", async (t) => {
+  const page = await opened(t);
+  await disk(page);
+  const seen = await staged(
+    page,
+    'the disk that is full at the end',
+    async (given) => {
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      window.holding = { at: '^(unlink|rmdir) wiki/\\.slicc-dream', how: 'late' };
+      await window.sh('memory dream', 'cone');
+      await when([every(50)], () => window.heldAt(), 'the tidying');
+      await window.space(0);
+      window.letGo();
+      await when(
+        [every(200)],
+        async () =>
+          (await window.sh(`[ -e /var/lib/slicc/agent/dreams/${given.key} ]`)).status !== 0,
+        'the end of the write-back'
+      );
+      await window.space();
+      await window.ended();
+      const out = { row: await window.row(), folder: await window.inFolder() };
+      await window.owner.release();
+      return out;
+    },
+    {
+      ...given({ dream: 'echo x > a.md', files: { 'a.md': 'a', 'b.md': 'b' } }, 'end'),
+      extra: [],
+      key: keyOf(KB),
+    }
+  );
+  assert.deepEqual(seen.row, ['done', 'Filed.']);
+  assert.deepEqual([seen.folder['a.md'], seen.folder['b.md']], ['x', 'b']);
+});
+
+test("dreams: when the linked computer's disk is full, the dream fails and says so instead of blaming the names, and every note is as before", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the full computer',
+    async (given) => {
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      window.refuses = /^open wiki\/\.slicc-dream\S*\/new\//;
+      window.refusal = { code: 'ENOSPC', message: 'no space left on device' };
+      await window.sh('memory dream', 'cone');
+      await window.ended();
+      const out = { row: await window.row(), folder: await window.inFolder() };
+      await window.owner.release();
+      return out;
+    },
+    {
+      ...given({ dream: 'echo x > a.md; echo x > c.md', files: { 'a.md': 'a', 'b.md': 'b' } }),
+      extra: [],
+    }
+  );
+  assert.equal(seen.row[0], 'failed');
+  assert.match(seen.row[1], /[Nn]o space left/);
+  assert.doesNotMatch(seen.row[1], /can't hold a file of that name/);
+  assert.deepEqual(seen.folder, { 'a.md': 'a', 'b.md': 'b' });
+});
 
 test('dreams: the command memory dreams prints gets a note back although its folder is gone, asks once, leaves the note alone when that is refused, and the cone can change it', async (t) => {
   const page = await opened(t);

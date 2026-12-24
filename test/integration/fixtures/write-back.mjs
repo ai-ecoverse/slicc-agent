@@ -27,7 +27,8 @@ export const gate = () => {
     window.changes.push(what);
     if (data.name === 'open' && data.body.create && data.body.path.includes('/.slicc-dream'))
       window.created.push([data.body.path, data.body.owner.mode]);
-    if (window.refuses?.test(what)) return { code: 'EINVAL', message: 'the name is not allowed' };
+    if (window.refuses?.test(what))
+      return window.refusal ?? { code: 'EINVAL', message: 'the name is not allowed' };
     if (!window.holding || !new RegExp(window.holding.at).test(what)) return undefined;
     const { how } = window.holding;
     window.holding = undefined;

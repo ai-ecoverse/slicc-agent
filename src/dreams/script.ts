@@ -68,3 +68,39 @@ export async function rooted(shell: Shell, script: string, failed: string, conte
   if (done.code !== 0) throw new CommandFailed(failed, done.err);
   return done.out;
 }
+
+const LOOKS = 3;
+
+export async function settledRead<T>(read: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await read();
+    } catch (error) {
+      if (tries === LOOKS) throw error;
+    }
+  }
+}
+
+const ABSENT = 3;
+
+export const GONE =
+  'gone() { local at=$1 name list; while [ -n "$at" ]; do name=${at##*/} at=${at%/*}; if list=$(ls -A -- "$at/" 2>/dev/null); then [[ $\'\\n\'"$list"$\'\\n\' != *$\'\\n\'"$name"$\'\\n\'* ]] && return; break; fi; [ ! -e "$at" ] || break; done; echo "$1: no answer" >&2; exit 1; }';
+
+export const ifThere = (
+  shell: Shell,
+  kind: '-d' | '-e',
+  path: string,
+  then: string,
+  context: Context
+): Promise<string | undefined> =>
+  settledRead(async () => {
+    const at = quote(path);
+    const script = `${GONE}\nif [ ${kind} ${at} ]; then ${then}; else gone ${at}; exit ${ABSENT}; fi`;
+    const { code, out, err } = await run(shell, script, context);
+    if (code === ABSENT) return undefined;
+    if (code !== 0) throw new CommandFailed("SLICC couldn't look what is there", err);
+    return out;
+  });
+
+export const textIf = (shell: Shell, path: string, context: Context) =>
+  ifThere(shell, '-e', path, `cat -- ${quote(path)}`, context);

@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
-import { putBack, returned, settleHidden, tidied } from './back.ts';
+import { NotTidied, putBack, returned, settleHidden, tidied } from './back.ts';
 import { type Copy, isOpen, lockOf, removeCopy, sealScript } from './copy.ts';
 import {
   asOwner,
@@ -91,7 +91,7 @@ function modeOf(path: string, { base, made }: Trees, modes: ReadonlyMap<string, 
 }
 
 const TRY =
-  'try() { local at dir; set -C; for at in "$@"; do dir="$hidden/new/$at"; dir=${dir%/*}; [ -d "$dir" ] || mkdir -p -- "$dir" 2>/dev/null || continue; { true > "$hidden/new/$at"; } 2>/dev/null || :; done; set +C; }';
+  'full() { case "$1" in *"o space left"*|*[Qq]uota*) echo "$1" >&2; exit 1 ;; esac; }; try() { local at dir; set -C; for at in "$@"; do dir="$hidden/new/$at"; dir=${dir%/*}; [ -d "$dir" ] || mkdir -p -- "$dir" 2>/dev/null || { full "$(mkdir -p -- "$dir" 2>&1)"; continue; }; { true > "$hidden/new/$at"; } 2>/dev/null || full "$({ true > "$hidden/new/$at"; } 2>&1)"; done; set +C; }';
 
 async function keepsOf(
   shell: Shell,
@@ -220,7 +220,7 @@ function endOf(text: string): Landed | undefined {
 
 async function notesOf(shell: Shell, copy: Copy, context: Context): Promise<Notes> {
   const script = [
-    `cd -- ${quote(atOf(copy))} 2>/dev/null || exit 0`,
+    `[ -d ${quote(atOf(copy))} ] || exit 0; cd -- ${quote(atOf(copy))} || exit`,
     'if [ -e saved ]; then mapfile -d "" -t of < saved; saved=${of[0]}; else saved=; fi',
     'echo "$saved"',
     'for note in begun before "$saved/complete"; do if [ -e "$note" ]; then echo yes; else echo; fi; done',
@@ -229,7 +229,7 @@ async function notesOf(shell: Shell, copy: Copy, context: Context): Promise<Note
     `if [ -e begun ] && ${isWhole(RECORD)} && [ "\${of[0]}" != undo ]; then echo yes; else echo; fi`,
     'if [ -e done ]; then cat -- done; fi',
   ].join('\n');
-  const { out } = await run(shell, script, context);
+  const out = await rooted(shell, script, "the dream's notes", context);
   const [saved = '', begun, before, complete, undone, done = ''] = out.split('\n');
   return {
     saved,
@@ -477,10 +477,10 @@ async function cleared(
     for (const { settled, ...place } of await hiddenPlaces(shell, copy, saved, context))
       if (settled) await tidied(shell, place, context).catch(() => undefined);
       else beside.push(...(await settleHidden(shell, place, context)));
-    if (done) await tidied(shell, undoing(copy, saved), context);
+    if (done) await tidied(shell, undoing(copy, saved), context).catch(() => undefined);
     return { beside, pending: '' };
   } catch (error) {
-    const owed = !done || !(error instanceof OtherFolder);
+    const owed = !done || !(error instanceof OtherFolder || error instanceof NotTidied);
     return { beside, pending: owed ? (error as Error).message : '' };
   }
 }

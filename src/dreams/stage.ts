@@ -25,6 +25,7 @@ import {
 import { AGAIN, landedNote, notBack } from './note.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { firstTold, NotSaved, pruneSaved } from './saved.ts';
+import { textIf } from './script.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
 import type { Outcome } from './state.ts';
 import { sweepKey } from './sweep.ts';
@@ -146,7 +147,7 @@ export async function stageBundle(
       if (other && (await firstTold(kernel.root, saved, context))) waiting.push(saved);
     return { ...staged, waiting };
   } catch (error) {
-    await undone(kernel, job, site);
+    await undone(kernel, job, site).catch(() => undefined);
     throw error;
   }
 }
@@ -209,9 +210,9 @@ async function resultOf(
   id: string,
   context: Context
 ): Promise<Settled | undefined> {
-  const read = await run(shell, `cat -- ${quote(resultAt(copy))} 2>/dev/null`, context);
+  const text = await textIf(shell, resultAt(copy), context);
   try {
-    const known = JSON.parse(read.out) as { id: string; settled: Settled };
+    const known = JSON.parse(text ?? '') as { id: string; settled: Settled };
     return known.id === id ? known.settled : undefined;
   } catch {
     return undefined;
@@ -247,8 +248,14 @@ export async function landCopy(
   const copy = input?.copy;
   if (!copy) return { outcome, kept: false };
   if (!kernel) return { outcome: unwritten(copy, outcome), kept: true };
-  const known = await resultOf(kernel.root, copy, input.id, BACKGROUND_CONTEXT);
-  const settled = known ?? (await landed(kernel.root, copy, outcome));
+  let known: Settled | undefined;
+  let settled: Settled;
+  try {
+    known = await resultOf(kernel.root, copy, input.id, BACKGROUND_CONTEXT);
+    settled = known ?? (await landed(kernel.root, copy, outcome));
+  } catch (error) {
+    settled = unlanded(copy, error as Error);
+  }
   if (!known) await keepResult(kernel.root, copy, input.id, settled, BACKGROUND_CONTEXT);
   await removeCopy(kernel.root, copy, BACKGROUND_CONTEXT);
   await pruneSaved(kernel.root, BACKGROUND_CONTEXT);
@@ -265,6 +272,13 @@ const noted = (state: Outcome['state'], ...notes: (string | null)[]): Outcome =>
   state,
   note: notes.filter(Boolean).join(' ') || null,
 });
+
+function unlanded(copy: Copy, error: Error): Settled {
+  const note = `the dream's changes weren't written to ${copy.live}: ${error.message}. ${AGAIN}`;
+  return error instanceof NotSaved
+    ? { outcome: noted('skipped', note), kept: true, problem: 'saving' }
+    : { outcome: noted('failed', note), kept: true, problem: 'writing' };
+}
 
 async function landed(shell: Shell, copy: Copy, outcome: Outcome): Promise<Settled> {
   try {
@@ -283,9 +297,6 @@ async function landed(shell: Shell, copy: Copy, outcome: Outcome): Promise<Settl
       ...(left.length ? { left } : {}),
     };
   } catch (error) {
-    const note = `the dream's changes weren't written to ${copy.live}: ${(error as Error).message}. ${AGAIN}`;
-    return error instanceof NotSaved
-      ? { outcome: noted('skipped', note), kept: true, problem: 'saving' }
-      : { outcome: noted('failed', note), kept: true, problem: 'writing' };
+    return unlanded(copy, error as Error);
   }
 }

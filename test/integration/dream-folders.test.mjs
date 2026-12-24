@@ -657,7 +657,6 @@ for (const [where, kb, host] of [
       }
     );
     const calls = Number(seen.pop());
-    console.log('CALLS', calls, seen);
     assert.deepEqual(seen, ['40', '20', '22', 'two']);
     assert.ok(calls < 20, `${calls} commands`);
   });
