@@ -65,6 +65,7 @@ export type GuestFoldersState = { folders: GuestFolder[] };
 
 export type GuestFolderRecord = {
   into: string | null;
+  source?: string | null;
   settled: string[];
   noticed?: number;
   emptied?: number;
@@ -75,7 +76,7 @@ export type CopyRecord = {
   seat: string;
   path: string;
   name: string;
-  mounted: boolean;
+  source: string | null;
   at: number;
   done: number;
   total: number;
@@ -104,8 +105,11 @@ export const GuestFoldersDoc = defineDoc<{
   initial: () => ({ since: null, folders: {} }),
 });
 
+export type GuestSharing = { shares: boolean };
+
 export interface GuestFolders {
   readonly state: State<GuestFoldersState>;
+  readonly sharing: State<GuestSharing>;
   open(context: Context): Promise<void>;
   place(id: string, into: string, context: Context): Promise<void>;
   look(id: string, path: string, context: Context): Promise<Looked>;

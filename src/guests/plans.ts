@@ -12,7 +12,7 @@ export type Plan = { files: Approved[]; links: Link[]; gone?: string[]; beside?:
 export const nextOf = (id: string): string => `${id}.next`;
 
 export interface Rooted {
-  fs: Pick<KernelFs, 'readText' | 'writeFile' | 'rename' | 'mkdir' | 'readdir'>;
+  fs: Pick<KernelFs, 'readText' | 'writeFile' | 'rename' | 'mkdir' | 'readdir' | 'lstat'>;
   run(script: string, context: Context): Promise<unknown>;
 }
 

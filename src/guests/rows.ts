@@ -41,6 +41,9 @@ export const goneVersion = (path: string) => short([path, 'deleted']);
 export const acceptedAs = (path: string, theirs: Was) =>
   short(['accepted', path, theirs?.sha ?? null]);
 
+export const takenAs = (path: string, theirs: Was) =>
+  short(['taken', path, theirs?.sha ?? null, theirs?.executable ?? null]);
+
 export type Copied = NonNullable<Was> & { size: number; seen?: string | null; gone?: true };
 
 export type Base = {
@@ -155,7 +158,7 @@ export async function rowsOf(
     const status = was ? 'modified' : 'added';
     const row: Row = { raw: path, path, status, size, version, look };
     if (stopped) return { ...row, blocked: file.blocked };
-    if (unseenIn(path, to?.mounted ?? false)) return { ...row, blocked: 'name' };
+    if (unseenIn(path, Boolean(to?.source))) return { ...row, blocked: 'name' };
     return to ? against(to, row, file) : row;
   };
   const missing = async (path: string, was: Copied) => {

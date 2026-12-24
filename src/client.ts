@@ -16,7 +16,7 @@ import type { Runnable } from './approvals/runnable.ts';
 import type { ChangesView } from './changes/git.ts';
 import type { FrozenCone } from './freezer/index.ts';
 import type { ImportProgress } from './freezer/v6.ts';
-import type { GuestFoldersState } from './guests/folder-types.ts';
+import type { GuestFoldersState, GuestSharing } from './guests/folder-types.ts';
 import type { GuestSeat } from './guests/seats.ts';
 import type { MemoryEntry, MemoryScope } from './memory/format.ts';
 import { controlAnswer, pageAnswer, remoteAnswer, settingsAnswer } from './readonly.ts';
@@ -282,12 +282,13 @@ export async function handshake(
 }
 
 const foldersOf = (client: Client, handle: Remote): OfferedGuestFolders => ({
-  ...bound<Omit<OfferedGuestFolders, 'guestFolders'>>(
+  ...bound<Omit<OfferedGuestFolders, 'guestFolders' | 'sharing'>>(
     handle,
     GUEST_FOLDER_METHODS.filter((name) => offers(handle, name)),
     controlAnswer
   ),
   guestFolders: client.follow<GuestFoldersState>(handle.guestFolders),
+  sharing: followed<GuestSharing>(client, handle, 'sharing'),
 });
 
 export async function connectAgent(

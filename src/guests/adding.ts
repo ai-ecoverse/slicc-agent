@@ -2,12 +2,18 @@ import type { Context } from '@earendil-works/chord/context';
 import { within } from '../dreams/paths.ts';
 import { basename } from '../kernel/paths.ts';
 import { chunked, type Entry, sizeOf } from './checking.ts';
-import { isLinked } from './files.ts';
 import { type CopyRecord, Refusal } from './folder-types.ts';
+import { stillLinked } from './links.ts';
 import { folded } from './names.ts';
 import type { Opened, Opening } from './opening.ts';
 import { type Approved, nextOf, type Plans } from './plans.ts';
-import { type Previewed, type PreviewsOptions, spaceFor, unlocked } from './previews.ts';
+import {
+  LOOK_AGAIN,
+  type Previewed,
+  type PreviewsOptions,
+  spaceFor,
+  unlocked,
+} from './previews.ts';
 import type { Base } from './rows.ts';
 import type { SeatRecord } from './seats.ts';
 
@@ -107,7 +113,9 @@ export function adder(options: AddingOptions) {
     const seat = await seated(id);
     if (!seat) throw new Refusal(ENDED);
     if (seat.agentId !== seen.agentId) throw new Refusal(OTHER);
-    const { path, links } = seen;
+    const { path, links, source } = seen;
+    const { mounts } = await accounts.around(context);
+    stillLinked(path, { source, then: LOOK_AGAIN }, mounts);
     const own = (await copies(context)).filter((copy) => copy.seat === id);
     const has = own.filter(({ failed, taken }) => failed === undefined && taken === undefined);
     if (has.some((copy) => within(copy.path, path) || within(path, copy.path)))
@@ -115,7 +123,6 @@ export function adder(options: AddingOptions) {
     if (!files.length && !links.length) throw new Refusal(NOTHING);
     await spaceFor(sizeOf(files), free);
     const to = await opened(accounts, seat, { needed: sizeOf(files), then: SMALLER }, context);
-    const { mounts } = await accounts.around(context);
     const copy: CopyRecord = {
       id: crypto.randomUUID(),
       seat: id,
@@ -125,7 +132,7 @@ export function adder(options: AddingOptions) {
         basename(path),
         own.filter(({ stored }) => !stored).map(({ name }) => name)
       ),
-      mounted: isLinked(path, mounts),
+      source,
       at: Date.now(),
       done: 0,
       total: files.length + links.length,

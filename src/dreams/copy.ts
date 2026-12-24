@@ -5,6 +5,7 @@ import { COPIES } from './saved.ts';
 import { parentOf, rooted } from './script.ts';
 
 export const MOUNTED = new Set(['fsa', 'hostfs']);
+const WITHOUT_FILES = new Set(['nomedium', 'pending', 'failed']);
 
 export type From = { live: string; source: string; owner: string };
 
@@ -14,17 +15,24 @@ export type Copy = Omit<From, 'owner'> & { owner?: string } & Places;
 
 export type Mount = { type: string; source: string; empty: boolean };
 
-export function mountOf(path: string, mounts: string): Mount | null {
-  let found: { point: string; mount: Mount } | undefined;
-  for (const line of mounts.split('\n')) {
+export function mountsIn(mounts: string): (Mount & { point: string })[] {
+  return mounts.split('\n').flatMap((line) => {
     const [source = '', raw = '', type, options = ''] = line.split(' ');
-    if (!type) continue;
+    if (!type) return [];
     const point = raw.replace(/\\([0-7]{3})/g, (_match, code: string) =>
       String.fromCharCode(Number.parseInt(code, 8))
     );
+    return [
+      { point, type, source, empty: options.split(',').some((one) => WITHOUT_FILES.has(one)) },
+    ];
+  });
+}
+
+export function mountOf(path: string, mounts: string): Mount | null {
+  let found: { point: string; mount: Mount } | undefined;
+  for (const { point, ...mount } of mountsIn(mounts)) {
     const inside = path === point || path.startsWith(point === '/' ? '/' : `${point}/`);
-    if (inside && point.length >= (found?.point.length ?? 0))
-      found = { point, mount: { type, source, empty: options.split(',').includes('nomedium') } };
+    if (inside && point.length >= (found?.point.length ?? 0)) found = { point, mount };
   }
   return found && MOUNTED.has(found.mount.type) ? found.mount : null;
 }

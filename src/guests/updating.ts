@@ -1,13 +1,23 @@
 import type { Context } from '@earendil-works/chord/context';
-import { type Carried, carried, finish, folders, isFull, type Pair, started } from './carrying.ts';
+import {
+  type Carried,
+  carried,
+  finish,
+  folders,
+  isFull,
+  type Pair,
+  started,
+  surely,
+} from './carrying.ts';
 import { chunked } from './checking.ts';
-import { each, landing, type Read, readGuests } from './compare.ts';
+import { each, isAway, landing, type Read, readGuests } from './compare.ts';
 import { equal, Refusal, UNREAD } from './folder-types.ts';
 import type { Approved, Plan } from './plans.ts';
 
 const NAMES = 20;
+const REMOVED_AT_ONCE = 100;
 
-type There = Read | 'other' | null;
+export type There = Read | 'other' | null;
 
 export interface Updating {
   pair: Pair;
@@ -16,13 +26,28 @@ export interface Updating {
   progress(done: number): Promise<void>;
 }
 
-const plain = ({ path, sha, size, executable, secret }: Approved): Approved => ({
+export const plain = ({ path, sha, size, executable, secret }: Approved): Approved => ({
   path,
   sha,
   size,
   executable,
   ...(secret ? { secret } : {}),
 });
+
+export function guestsAt({ to: { fs, uid }, root }: Pick<Pair, 'to' | 'root'>) {
+  const spot = landing(fs, root);
+  return async (path: string): Promise<There> => {
+    const at = await spot(path);
+    if (at === 'free') return null;
+    const file = at === 'file' ? await readGuests({ fs, home: root, uid }, path) : null;
+    if (!file || !('blocked' in file)) return file ?? 'other';
+    if (file.blocked === 'unreadable') throw new Refusal(UNREAD);
+    return 'other';
+  };
+}
+
+export const besideNames = (path: string): string[] =>
+  Array.from({ length: NAMES }, (_none, at) => `${path}.owner${at ? `-${at + 1}` : ''}`);
 
 export async function updated(
   before: Plan,
@@ -31,24 +56,14 @@ export async function updated(
   context: Context
 ): Promise<{ plan: Plan; missed: string[]; left: readonly Approved[] }> {
   const { root } = pair;
-  const { fs, uid } = pair.to;
+  const { fs } = pair.to;
   const base = new Map(before.files.map((file) => [file.path, file]));
   const beside = new Map((before.beside ?? []).map(({ path, sha }) => [path, sha]));
   const missed: string[] = [];
   let done = 0;
   const besides = () => [...beside].map(([path, sha]) => ({ path, sha }));
 
-  const looker = () => {
-    const spot = landing(fs, root);
-    return async (path: string): Promise<There> => {
-      const at = await spot(path);
-      if (at === 'free') return null;
-      const file = at === 'file' ? await readGuests({ fs, home: root, uid }, path) : null;
-      if (!file || !('blocked' in file)) return file ?? 'other';
-      if (file.blocked === 'unreadable') throw new Refusal(UNREAD);
-      return 'other';
-    };
-  };
+  const looker = () => guestsAt(pair);
   const untouched = (path: string, there: There): boolean => {
     const was = base.get(path);
     if (there === null) return !was;
@@ -56,8 +71,7 @@ export async function updated(
   };
   const nameBeside = async ({ path, sha }: Approved): Promise<string | undefined> => {
     const look = looker();
-    for (let n = 1; n <= NAMES; n++) {
-      const name = `${path}.owner${n === 1 ? '' : `-${n}`}`;
+    for (const name of besideNames(path)) {
       const there = await look(name);
       if (there === null) return name;
       if (there !== 'other' && (there.sha === sha || there.sha === beside.get(name))) return name;
@@ -141,7 +155,28 @@ export async function updated(
     base.delete(path);
   };
 
-  for (const path of next.gone ?? []) await remove(path);
+  const removeAll = async (paths: readonly string[]) => {
+    const { client, into } = pair.from;
+    const spot = landing(client.fs, into);
+    const away: { path: string; free: boolean }[] = [];
+    const looking = each(paths, async (path) => {
+      const at = await spot(path);
+      if (at !== 'file') away.push({ path, free: at === 'free' });
+    });
+    await surely(looking, pair.sure);
+    if (away.length) await pair.sure();
+    for (const { path, free } of away) {
+      if (free && !(await surely(isAway(client.fs, `${into}/${path}`), pair.sure))) continue;
+      await pair.still();
+      await remove(path);
+    }
+  };
+
+  const { gone = [] } = next;
+  for (let at = 0; at < gone.length; at += REMOVED_AT_ONCE) {
+    context.abortSignal?.throwIfAborted();
+    await removeAll(gone.slice(at, at + REMOVED_AT_ONCE));
+  }
   for (const files of chunked(next.files)) {
     context.abortSignal?.throwIfAborted();
     if (!(await room(files))) break;

@@ -116,6 +116,7 @@ export interface KernelClient {
       tags?: readonly string[];
     }[]
   >;
+  mounts?(): Promise<readonly { type: string; source: string; target: string; state?: string }[]>;
   loopbackFetch?(
     request: Request,
     options: { port: number; signal?: AbortSignal }

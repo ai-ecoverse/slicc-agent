@@ -22,7 +22,7 @@ export type Blocked =
   | 'owner-changed'
   | 'not-copied';
 
-export type Source = { fs: KernelFs; home: string; uid: number };
+export type Source = { fs: KernelFs; home: string; uid: number; stored?: true };
 
 export type FileSeen = {
   sha: string;
@@ -47,6 +47,21 @@ export const absent = <T>(error: unknown, instead: T): T => {
   if (codeOf(error) === 'ENOENT') return instead;
   throw error;
 };
+
+const AWAY = new Set<unknown>(['ENOENT', 'ENOTDIR']);
+
+export const isGone = (error: unknown): boolean => AWAY.has(codeOf(error));
+
+export const awayAs = <T>(error: unknown, instead: T): T => {
+  if (isGone(error)) return instead;
+  throw error;
+};
+
+export const isAway = (fs: Pick<KernelFs, 'lstat'>, path: string): Promise<boolean> =>
+  fs.lstat(path).then(
+    () => false,
+    (error: unknown) => awayAs(error, true)
+  );
 
 export async function each<T>(list: readonly T[], work: (item: T) => Promise<void>) {
   let next = 0;
@@ -83,20 +98,25 @@ async function seen(bytes: Uint8Array, stat: KernelStat): Promise<Read> {
   };
 }
 
-const kindOf = (stat: KernelStat, uid?: number): Blocked | undefined => {
+const kindOf = (
+  stat: KernelStat,
+  { uid, stored }: Pick<Source, 'uid' | 'stored'>
+): Blocked | undefined => {
   if (stat.isSymbolicLink) return 'link';
-  if (!stat.isFile || (uid !== undefined && stat.uid !== uid)) return 'special';
+  const owned = stat.uid === uid || (stored && stat.uid === 0);
+  if (!stat.isFile || !owned) return 'special';
   return stat.size > MAX_FILE ? 'large' : undefined;
 };
 
 export async function readGuests(
-  { fs, home, uid }: Source,
+  source: Source,
   path: string
 ): Promise<Read | { blocked: Blocked } | null> {
+  const { fs, home } = source;
   const at = `${home}/${path}`;
   try {
     const stat = await fs.lstat(at);
-    const blocked = (await fs.realpath(at)) === at ? kindOf(stat, uid) : 'link';
+    const blocked = (await fs.realpath(at)) === at ? kindOf(stat, source) : 'link';
     if (blocked) return { blocked };
     const bytes = await fs.readFile(at);
     return bytes.length > MAX_FILE ? { blocked: 'large' } : await seen(bytes, stat);
@@ -148,9 +168,10 @@ export function remembering() {
 export type Walk = { listed(name: string): boolean; most: number };
 
 export async function walked(
-  { fs, home, uid }: Source,
+  source: Source,
   { listed, most }: Walk
 ): Promise<{ found: Found[]; cut: boolean }> {
+  const { fs, home } = source;
   const found: Found[] = [];
   let met = 0;
   let level = [''];
@@ -163,7 +184,7 @@ export async function walked(
     const { size } = stat;
     if (folded(name) === '.git') found.push({ path, size: 0, blocked: 'git' });
     else if (stat.isDirectory) return path;
-    else found.push({ path, size, stat, blocked: kindOf(stat, uid) });
+    else found.push({ path, size, stat, blocked: kindOf(stat, source) });
     return undefined;
   };
   while (level.length && met < most) {

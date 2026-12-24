@@ -232,6 +232,26 @@ function onceStarted(start: Starting, seats: (context: Context) => Promise<SeatR
   };
 }
 
+const field = (text: string): string =>
+  (text || 'none').replace(
+    /[\s\\]/g,
+    (one) => `\\${one.charCodeAt(0).toString(8).padStart(3, '0')}`
+  );
+
+async function mountTable(
+  client: Pick<KernelClient, 'mounts'>,
+  root: Parameters<typeof rooted>[0],
+  context: Context
+): Promise<string> {
+  const mounts = await client.mounts?.().catch(() => undefined);
+  if (!mounts) return rooted(root, 'cat /proc/mounts', context);
+  return mounts
+    .map(({ source, target, type, state = 'ok' }) =>
+      [field(source), field(target), type, state].join(' ')
+    )
+    .join('\n');
+}
+
 export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const { pool, root, client } = options;
   const now = options.now ?? Date.now;
@@ -242,7 +262,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const rests = new Map<string, Promise<unknown>>();
   const { paused, pause, why: whyNot } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
-  const mounts = (context: Context) => rooted(root, 'cat /proc/mounts', context);
+  const mounts = (context: Context) => mountTable(client, root, context);
   const { describe, described } = describing();
   const prepare = preparing(root, users, { has, pause, now });
   const prepared = async (seat: Seat): Promise<Account> => {

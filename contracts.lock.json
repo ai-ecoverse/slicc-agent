@@ -476,6 +476,40 @@
           "update"
         ]
       }
+    },
+    "6": {
+      "fingerprint": "6e952a74645e776b",
+      "methods": [
+        "accept",
+        "add",
+        "discard",
+        "look",
+        "offered",
+        "open",
+        "place",
+        "preview",
+        "previewUpdate",
+        "takeBack",
+        "update"
+      ],
+      "state": ["guestFolders", "sharing"],
+      "ticks": {
+        "folders": [
+          "accept",
+          "add",
+          "discard",
+          "guestFolders",
+          "look",
+          "offered",
+          "open",
+          "place",
+          "preview",
+          "previewUpdate",
+          "sharing",
+          "takeBack",
+          "update"
+        ]
+      }
     }
   },
   "slicc.agent.inventory": {

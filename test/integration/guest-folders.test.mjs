@@ -31,12 +31,15 @@ async function boot(
         return (ran.stdout + ran.stderr).trimEnd();
       };
       await kernel.users.add({ name: 'cone', groups: ['sudo'], homeMode: 0o710, umask: 0o077 });
-      await r.as('root', 'mkdir -p /mnt/linked; chown root:cone /mnt; chmod 750 /mnt');
+      await r.as(
+        'root',
+        'mkdir -p /mnt/device/linked; chown root:cone /mnt; chown cone /mnt/device/linked; chmod 750 /mnt'
+      );
       const { uid, gid } = (await kernel.users.list()).find(({ name }) => name === 'cone');
       await kernel.mount({
         type: 'hostfs',
         source: 'device/linked',
-        target: '/mnt/linked',
+        target: '/mnt/device/linked',
         options: { uid: String(uid), gid: String(gid) },
       });
       await r.as('cone', owner);
@@ -371,11 +374,11 @@ test('files go only into a folder inside a home folder of the owner or in /mnt, 
     out.fresh = (await groups('~/from-guests'))['note.txt'];
     const note = async () => [{ path: 'note.txt', handle: r.row('note.txt').handle }];
     out.made = await port.accept(id, await note());
-    out.linked = (await groups('/mnt/linked'))['note.txt'];
+    out.linked = (await groups('/mnt/device/linked'))['note.txt'];
     out.far = await port.accept(id, await note());
     out.files = await as(
       'cone',
-      'stat -c "%n %a" ~/from-guests; cat ~/from-guests/note.txt /mnt/linked/note.txt; ls -A /mnt/linked'
+      'stat -c "%n %a" ~/from-guests; cat ~/from-guests/note.txt /mnt/device/linked/note.txt; ls -A /mnt/device/linked'
     );
     await r.stop();
     return out;
@@ -436,15 +439,15 @@ for (const names of ['case', 'case and form'])
       async ({ composed, decomposed }) => {
         const { port, as, until } = r;
         const all =
-          'cd /mnt/linked && for f in * */*; do [ -f "$f" ] && echo "$f: $(cat "$f")"; done';
+          'cd /mnt/device/linked && for f in * */*; do [ -f "$f" ] && echo "$f: $(cat "$f")"; done';
         await as(
           'cone',
-          `cd /mnt/linked && mkdir sub ${decomposed}-DIR; for f in Case.md sub/own.txt ${decomposed}.md ${decomposed}-DIR/own.txt; do echo own > "$f"; done`
+          `cd /mnt/device/linked && mkdir sub ${decomposed}-DIR; for f in Case.md sub/own.txt ${decomposed}.md ${decomposed}-DIR/own.txt; do echo own > "$f"; done`
         );
         await r.listed('case.md');
         const { id } = r.folder();
         const out = { before: await as('cone', all) };
-        await port.place(id, '/mnt/linked');
+        await port.place(id, '/mnt/device/linked');
         const paths = ['a.md', 'A.md', 'two/x.txt', 'Two/y.txt'];
         await until(() => paths.every((path) => r.row(path)?.handle), 'their handles');
         out.blocked = r
@@ -462,7 +465,7 @@ for (const names of ['case', 'case and form'])
           (path) => r.row(path)?.blocked ?? null
         );
         out.after = await as('cone', all);
-        out.hidden = await as('cone', 'ls -A /mnt/linked | wc -l');
+        out.hidden = await as('cone', 'ls -A /mnt/device/linked | wc -l');
         await r.stop();
         return out;
       },

@@ -3,18 +3,21 @@ import { scrubValues } from '../secrets/scrub.ts';
 import type { VaultState } from '../secrets/vault.ts';
 import { vaultHold } from '../secrets/view.ts';
 import type { State } from '../state.ts';
+import { surely } from './carrying.ts';
 import { type Checked, checked, type Entry, type Link, sizeOf } from './checking.ts';
 import { within } from './clean-up.ts';
 import { type Around, absent, each, landing } from './compare.ts';
-import { equal, type FolderPreview, GONE, Refusal, said } from './folder-types.ts';
+import { equal, type FolderPreview, Refusal, said } from './folder-types.ts';
 import type { OwnerSide, Target } from './into.ts';
+import { linkedIn, type Origin, originAt } from './links.ts';
 import { listed } from './listing.ts';
-import type { Base } from './rows.ts';
+import { type Base, takenAs } from './rows.ts';
 import { isCredentials } from './suspects.ts';
 
 export type Previewed = {
   agentId: string;
   path: string;
+  source: string | null;
   files: Entry[];
   links: Link[];
   secrets: ReadonlyMap<string, Entry>;
@@ -23,13 +26,18 @@ export type Previewed = {
 };
 
 export interface PreviewsOptions {
-  owner: Pick<OwnerSide, 'place' | 'homeOf'>;
+  owner: Pick<OwnerSide, 'place' | 'picked' | 'homeOf'>;
   around(context: Context): Promise<Around>;
   floor?: State<VaultState> | undefined;
   free?: (() => Promise<number | undefined>) | undefined;
 }
 
-export type Before = { copy: string; base: Base };
+export type Before = {
+  copy: string;
+  base: Base;
+  taken: ReadonlySet<string>;
+  origin(): Promise<Origin>;
+};
 
 const KEPT = 100;
 const KEPT_FILES = 200_000;
@@ -44,6 +52,7 @@ const LOCKED =
 const WAITING = "The vault isn't ready yet, and SLICC needs it to check these files. Try again.";
 const NO_FOLDER = 'There is no such folder.';
 const CREDENTIALS = "This folder holds credentials, so it can't be copied for a guest.";
+export const LOOK_AGAIN = 'Look at the folder again.';
 const REPLACED = 'Another folder was picked since.';
 const TOO_SLOW = 'Checking this folder takes more than 5 minutes. Pick a smaller one.';
 
@@ -109,11 +118,16 @@ function lately() {
 type Newer = { path: string; status: 'added' | 'modified' | 'deleted' }[];
 
 async function newerThan(
-  base: Base,
+  { base, taken }: Pick<Before, 'base' | 'taken'>,
   seen: Checked,
   { client, into }: Target
 ): Promise<{ fresh: Checked; gone: string[]; newer: Newer }> {
-  const same = (entry: Entry) => equal(base.files.get(entry.path) ?? null, entry);
+  const has = new Set<string>();
+  await each([...seen.files, ...seen.secrets], async (entry) => {
+    const known = equal(base.files.get(entry.path) ?? null, entry);
+    if (known || taken.has(await takenAs(entry.path, entry))) has.add(entry.path);
+  });
+  const same = ({ path }: Entry) => has.has(path);
   const fresh: Checked = {
     ...seen,
     files: seen.files.filter((entry) => !same(entry)),
@@ -124,7 +138,8 @@ async function newerThan(
   const spot = landing(client.fs, into);
   const gone: string[] = [];
   await each([...base.files], async ([path, copied]) => {
-    if (!known.has(path) && !copied.gone && (await spot(path)) !== 'file') gone.push(path);
+    if (known.has(path) || copied.gone || taken.has(await takenAs(path, null))) return;
+    if ((await spot(path)) !== 'file') gone.push(path);
   });
   const newer: Newer = [
     ...[...fresh.files, ...fresh.links].map(({ path }) => ({
@@ -140,8 +155,16 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
   const kept = lately();
   const going = new Map<string, (reason: Error) => void>();
   const open = unlocked(floor);
-  const placed = async (agentId: string, path: string, near: Around): Promise<Target> => {
-    const to = await owner.place(path, { agentId }, near);
+  const placed = async (
+    agentId: string,
+    path: string,
+    near: Around,
+    origin?: Origin
+  ): Promise<Target> => {
+    const seat = { agentId };
+    const to = await (origin
+      ? owner.picked(path, seat, near, origin)
+      : owner.place(path, seat, near));
     if (isCredentials(to.into)) throw new Refusal(CREDENTIALS);
     const stat = await to.client.fs.lstat(to.into).catch((error: unknown) => absent(error, null));
     if (!stat?.isDirectory) throw new Refusal(NO_FOLDER);
@@ -154,12 +177,20 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
     context: Context
   ): Promise<FolderPreview> => {
     open();
-    const to = await placed(agentId, path, await around(context));
-    const { client, into, home } = to;
-    if (before && into !== path) throw new Refusal(GONE);
-    const listing = await listed(client, into, home, context);
-    const all = await checked(client.fs, into, listing, { open }, context);
-    const update = before && (await newerThan(before.base, all, to));
+    const known = await before?.origin();
+    const to = await placed(agentId, path, await around(context), known);
+    const { client, into, home, source } = to;
+    const still = async () => {
+      const origin = known ?? originAt(source, LOOK_AGAIN);
+      await owner.picked(into, { agentId }, await around(context), origin);
+    };
+    const scan = async () => {
+      const listing = await listed(client, into, home, context);
+      const all = await checked(client.fs, into, listing, { open }, context);
+      return { all, update: before && (await newerThan(before, all, to)) };
+    };
+    const { all, update } = await surely(scan(), still);
+    await still();
     const seen = update?.fresh ?? all;
     const bytes = sizeOf(seen.files);
     await spaceFor(bytes, free);
@@ -186,7 +217,7 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
     const handle = crypto.randomUUID();
     const secrets = new Map([...handles].map(([entry, one]) => [one, entry]));
     const about = before && update ? { copy: before.copy, gone: update.gone } : {};
-    kept.keep(handle, { agentId, path: into, files, links, secrets, ...about });
+    kept.keep(handle, { agentId, path: into, source, files, links, secrets, ...about });
     return { ...result, handle };
   };
   return {
@@ -217,17 +248,20 @@ export function previews({ owner, around, floor, free }: PreviewsOptions) {
         const { client, home } = await owner.homeOf({ agentId });
         const near = await around(using);
         const found: string[] = [];
-        for (const dir of [home, '/mnt']) {
+        const dirs = [home, '/mnt'];
+        const paths = new Set(linkedIn(dirs, near.mounts).sort());
+        for (const dir of dirs) {
           const names = await client.fs.readdir(dir).catch(() => []);
-          for (const name of names.filter((one) => !one.startsWith('.')).sort()) {
-            using.abortSignal?.throwIfAborted();
-            if (found.length >= OFFERED) break;
-            const path = `${dir}/${name}`;
-            const stat = await client.fs.lstat(path).catch(() => null);
-            const to = stat?.isDirectory && (await placed(agentId, path, near).catch(() => null));
-            if (to && to.into === path) found.push(path);
-          }
+          for (const name of names.sort()) if (!name.startsWith('.')) paths.add(`${dir}/${name}`);
         }
+        for (const path of paths) {
+          using.abortSignal?.throwIfAborted();
+          if (found.length >= OFFERED) break;
+          const stat = await client.fs.lstat(path).catch(() => null);
+          const to = stat?.isDirectory && (await placed(agentId, path, near).catch(() => null));
+          if (to && to.into === path) found.push(path);
+        }
+        found.sort();
         const shown = await scrubValues(found);
         return found.filter((path, at) => shown[at] === path);
       }),

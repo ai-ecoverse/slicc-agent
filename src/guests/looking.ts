@@ -1,9 +1,9 @@
 import type { Context } from '@earendil-works/chord/context';
 import { scrubHold, scrubValues } from '../secrets/scrub.ts';
 import { within } from './clean-up.ts';
-import { type Around, landing, MAX_TEXT, type Read, readGuests, readOwners } from './compare.ts';
+import { landing, MAX_TEXT, type Read, readGuests, readOwners } from './compare.ts';
 import { CHANGED, equal, GONE, type Looked, Refusal, type Seen, wasOf } from './folder-types.ts';
-import type { OwnerSide, Target } from './into.ts';
+import type { Landing, Near, OwnerSide, Target } from './into.ts';
 import { unseenIn } from './names.ts';
 import {
   acceptedAs,
@@ -12,6 +12,7 @@ import {
   groupOf,
   type Row,
   settledIn,
+  takenAs,
   versionOf,
 } from './rows.ts';
 import { isFolder, type Spot, type Spots } from './spots.ts';
@@ -80,19 +81,32 @@ export function looking({ spots, owner, locked, busy, issue }: LookingOptions) {
     }).catch(() => null);
   };
 
-  const look = async (spot: Spot, id: string, row: Row, context: Context): Promise<Looked> => {
+  const reached = (spot: Spot, context: Context): Promise<Target | null> =>
+    picked(spot, context).catch((error: unknown) => {
+      if (spot.copy && error instanceof Refusal) return null;
+      throw error;
+    });
+
+  const look = async (
+    spot: Spot,
+    id: string,
+    row: Row,
+    context: Context,
+    without = false
+  ): Promise<Looked> => {
     const path = row.raw;
     const file = await reading(spot, path, context);
     if ((row.status === 'deleted') !== (file === null)) throw new Refusal(CHANGED);
-    const to = await picked(spot, context);
+    const to = without ? null : await reached(spot, context);
     const end = to && `${to.into}/${path}`;
     const at = to && (await landing(to.client.fs, to.into)(path));
     const theirs = to && end && at === 'file' ? await readOwners(to.client.fs, end) : null;
+    if (to?.source && !(await reached(spot, context))) return look(spot, id, row, context, true);
     const settled = new Set(spot.copy?.settled);
     const base = await known(spot.copy);
     const conflict = await conflictOf(path, { theirs, guests: file }, { base, settled });
     const nameable = file
-      ? !unseenIn(path, to?.mounted ?? false)
+      ? !unseenIn(path, Boolean(to?.source))
       : theirs !== null && base?.whole === true;
     const free = at !== null && at !== 'clash' && !conflict && nameable;
     const sides = { path, file, theirs, to, free };
@@ -110,19 +124,21 @@ export function looking({ spots, owner, locked, busy, issue }: LookingOptions) {
   };
   const take = async (
     spot: Spot,
-    { seen, into }: { seen: Seen; into: string | null },
-    around: Around,
+    given: Omit<Landing, 'seat'>,
+    near: Near,
     context: Context
   ): Promise<string[]> => {
+    const { seen, into } = given;
     const file = await reading(spot, seen.path, context);
     const same = seen.gone
       ? !file && (await isGone(spot, seen.path))
       : file !== null && equal(file, seen);
     if (!same) throw new Refusal(CHANGED);
-    const landing = { into, seen, seat: spot.seat };
-    await (file ? owner.put(file.bytes, landing, around, context) : owner.remove(landing, around));
+    const landing = { ...given, seat: spot.seat };
+    await (file ? owner.put(file.bytes, landing, near, context) : owner.remove(landing, near));
     const settled = await settledIn(seen.version, into as string);
-    return spot.copy ? [settled, await acceptedAs(seen.path, file)] : [settled];
+    if (!spot.copy) return [settled];
+    return [settled, await acceptedAs(seen.path, file), await takenAs(seen.path, file)];
   };
   return { look, take };
 }
