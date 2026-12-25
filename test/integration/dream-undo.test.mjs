@@ -516,6 +516,62 @@ test("dreams: when the command that removes a dream's copy fails once, the next 
   assert.deepEqual(seen, { row: ['done', 'Filed.'], refused: 1 });
 });
 
+test("dreams: when a cone is put away while its dream is at work, and the commands that remove the dream's copy fail, the next look removes it without a new start", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the cone that is put away',
+    async (given) => {
+      let ending = false;
+      let refused = 0;
+      window.guard = (port) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data, ports }) => {
+          const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+          if (ending && refused < 2 && /rm -f -- '[^']*\/ready'/.test(script)) {
+            refused += 1;
+            port1.postMessage({ id: data.id, error: 'EAGAIN: try again', code: 'EAGAIN' });
+          } else port.postMessage(data, ports);
+        };
+        port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+        return port2;
+      };
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      await window.closeGate('looked');
+      await window.sh('memory dream', 'cone');
+      const copy = `/var/lib/slicc/agent/dreams/${given.key}`;
+      await window.atWork(`cat ${copy}/bundle/a.md`, 'x\n', 'the dream');
+      ending = true;
+      await window.connection.control.freeze('cone', BACKGROUND_CONTEXT);
+      await when(
+        [every(200)],
+        async () => (await window.sh(`[ -e ${copy} ]`)).status !== 0,
+        'the copy to go'
+      );
+      const [state] = (await window.dreams()).split('\t');
+      const folder = await window.inFolder();
+      await window.openGate('looked');
+      await window.owner.release();
+      return { refused, state, folder };
+    },
+    {
+      ...given(
+        {
+          kb: '/home/cone/kb',
+          dream: 'echo x > a.md; cat /tmp/looked',
+          files: { 'a.md': 'a' },
+        },
+        'away'
+      ),
+      extra: [],
+      key: keyOf('/home/cone/kb'),
+    }
+  );
+  assert.deepEqual(seen, { refused: 2, state: 'aborted', folder: { 'a.md': 'a' } });
+});
+
 test("dreams: when the end of a finished dream can't be recorded at first, its changes stay and it isn't undone later", async (t) => {
   const page = await opened(t);
   const seen = await staged(

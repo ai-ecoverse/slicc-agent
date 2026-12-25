@@ -335,8 +335,9 @@ export function dreamRunner(deps: RunnerDeps) {
         await next(tx, doc);
         return { status: 'terminal', outcome: { status: 'aborted' } };
       }, context);
-      if (checkpoint.phase !== 'prepare')
-        await tidyCopy((await deps.attached()).kernel, checkpoint.input);
+      if (checkpoint.phase === 'prepare' || !checkpoint.input?.copy) return;
+      await tidyCopy((await deps.attached()).kernel, checkpoint.input);
+      void deps.sweep(BACKGROUND_CONTEXT).catch(() => undefined);
     },
   });
   return { runner, next };
