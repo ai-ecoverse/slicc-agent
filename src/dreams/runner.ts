@@ -150,13 +150,12 @@ async function prepareKb(
     const command = 'error' in staged && staged.error instanceof CommandFailed && staged.error.what;
     const lick = problemLick(job, command || staged.problem, Boolean(command));
     await tellOnce(deps, runtime, { job, kind: staged.kind, lick }, context);
-    const files =
-      'error' in staged && staged.error instanceof TooLarge ? staged.error.files : undefined;
-    const known = files !== undefined && large !== undefined;
-    const outcome: Outcome = { state: known ? 'skipped' : 'failed', note: staged.problem };
-    return ending(runtime, outcome, context, {
+    const tooLarge =
+      'error' in staged && staged.error instanceof TooLarge ? staged.error : undefined;
+    const state = tooLarge && !tooLarge.copied ? 'skipped' : 'failed';
+    return ending(runtime, { state, note: staged.problem }, context, {
       told: staged.kind,
-      ...(files === undefined || known ? {} : { large: files }),
+      ...(tooLarge?.copied ? { large: tooLarge.files } : {}),
     });
   }
   for (const saved of staged.waiting) await tell(deps, job, waitLick(job, saved), context);

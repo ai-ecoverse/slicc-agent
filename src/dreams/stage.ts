@@ -157,7 +157,7 @@ export async function stageBundle(
     }
     if (staging.large !== undefined) {
       const files = await filesIn(kernel.root, from.live, context);
-      if (files > staging.large * FEWER) throw new TooLarge(from.live, files);
+      if (files > staging.large * FEWER) throw new TooLarge(from.live, files, false);
     }
     const copy = await makeCopy(kernel.root, bundle, from, context);
     const staged = await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);

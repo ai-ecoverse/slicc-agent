@@ -29,10 +29,11 @@ import { createMcpServer } from '../fixtures/mcp-server.mjs';
 import { seeded } from '../fixtures/seeds.mjs';
 
 const params = new URL(self.location.href).searchParams;
+let copyLimit = Number(params.get('copy-limit') ?? 900_000);
 if (params.has('copy-limit')) {
   const real = globalThis.setTimeout;
   globalThis.setTimeout = (work, ms, ...more) =>
-    real(work, ms === 900_000 ? Number(params.get('copy-limit')) : ms, ...more);
+    real(work, ms === 900_000 ? copyLimit : ms, ...more);
 }
 registerBunOAuthFlows();
 const logged = [];
@@ -236,6 +237,7 @@ function codexTurn(request) {
   };
 }
 self.addEventListener('message', ({ data }) => {
+  if (data?.copyLimit) copyLimit = data.copyLimit;
   if (data?.device) device.mode = data.device;
   if (data?.revoke) device.revoked.add(data.revoke);
   if (data?.killGrant) self.fakeVault?.killGrant(data.killGrant);

@@ -165,12 +165,14 @@ const COUNT =
 export class TooLarge extends Error {
   readonly code = 'too large';
   readonly files: number;
+  readonly copied: boolean;
 
-  constructor(live: string, files: number) {
+  constructor(live: string, files: number, copied: boolean) {
     super(
       `copying ${live} takes longer than ${COPY_SECONDS / 60} minutes, so SLICC gave up. It has ${files} files. If the link isn't just slow today, list a smaller folder in dream.bundles. SLICC tries this one again when it has clearly fewer files, after ${LARGE_DAYS} days, or when you run memory dream`
     );
     this.files = files;
+    this.copied = copied;
   }
 }
 
@@ -190,7 +192,7 @@ export async function makeCopy(
     await rooted(shell, copyScript(bundle, copy), `${from.live} couldn't be copied`, context);
   } catch (error) {
     if (!(error instanceof TimedOut)) throw error;
-    throw new TooLarge(from.live, await filesIn(shell, from.live, context));
+    throw new TooLarge(from.live, await filesIn(shell, from.live, context), true);
   }
   return copy;
 }
