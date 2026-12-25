@@ -801,42 +801,73 @@ for (const [what, at, note] of [
     assert.deepEqual(seen.folder, { 'a.md': 'a', 'b.md': 'b', 'c.md': 'c' });
   });
 
-test("dreams: when SLICC's disk gets full after the last change, a dream is done and says nothing about old files", async (t) => {
-  const page = await opened(t);
-  await disk(page);
-  const seen = await staged(
-    page,
-    'the disk that is full at the end',
-    async (given) => {
-      window.kb = given.kb;
-      await window.bootFolder(given);
-      await window.fill(given.files);
-      window.holding = { at: '^(unlink|rmdir) wiki/\\.slicc-dream', how: 'late' };
-      await window.sh('memory dream', 'cone');
-      await when([every(50)], () => window.heldAt(), 'the tidying');
-      await window.space(0);
-      window.letGo();
-      await when(
-        [every(200)],
-        async () =>
-          (await window.sh(`[ -e /var/lib/slicc/agent/dreams/${given.key} ]`)).status !== 0,
-        'the end of the write-back'
-      );
-      await window.space();
-      await window.ended();
-      const out = { row: await window.row(), folder: await window.inFolder() };
-      await window.owner.release();
-      return out;
-    },
-    {
-      ...given({ dream: 'echo x > a.md', files: { 'a.md': 'a', 'b.md': 'b' } }, 'end'),
-      extra: [],
-      key: keyOf(KB),
-    }
-  );
-  assert.deepEqual(seen.row, ['done', 'Filed.']);
-  assert.deepEqual([seen.folder['a.md'], seen.folder['b.md']], ['x', 'b']);
-});
+for (const [what, undo] of [
+  ["the dream's hidden folder", false],
+  ['the record of the old notes', true],
+])
+  test(`dreams: when a dream has written everything and only tidying up ${what} fails, it is done and says nothing about old files, and the next start tidies up`, async (t) => {
+    const page = await opened(t);
+    const seen = await staged(
+      page,
+      'the tidying that fails',
+      async (given) => {
+        let refusing = false;
+        let closed = false;
+        let refused = 0;
+        window.guard = (port) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data, ports }) => {
+            const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+            const settles = script.includes("'settled'");
+            if (script.includes('/done.part')) refusing = true;
+            else if (refusing && settles && !closed) closed = true;
+            else if (refusing && settles && script.includes('-undo-') === given.undo) {
+              refused += 1;
+              port1.postMessage({ id: data.id, error: 'EAGAIN: try again', code: 'EAGAIN' });
+              return;
+            }
+            port.postMessage(data, ports);
+          };
+          port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+          return port2;
+        };
+        window.kb = given.kb;
+        await window.bootFolder(given);
+        await window.fill(given.files);
+        await window.sh('memory dream', 'cone');
+        await window.ended();
+        const row = await window.row();
+        const between = (await window.hiddenIn()).length;
+        refusing = false;
+        await window.owner.restart();
+        await when(
+          [every(200)],
+          async () => (await window.hiddenIn()).length === 0,
+          'the folder tidy'
+        );
+        const out = {
+          row,
+          left: between > 0,
+          refused: refused > 0,
+          folder: await window.inFolder(),
+          saved: await window.savedLine(),
+        };
+        await window.owner.release();
+        return out;
+      },
+      {
+        ...given(
+          { kb: '/home/cone/kb', dream: 'echo x > a.md', files: { 'a.md': 'a' } },
+          'tidying'
+        ),
+        undo,
+      }
+    );
+    assert.deepEqual(seen.row, ['done', 'Filed.']);
+    assert.deepEqual([seen.left, seen.refused], [true, true]);
+    assert.deepEqual(seen.folder, { 'a.md': 'x' });
+    assert.doesNotMatch(seen.saved, /not every old file/);
+  });
 
 test("dreams: when the linked computer's disk is full, the dream fails and says so instead of blaming the names, and every note is as before", async (t) => {
   const page = await opened(t);
