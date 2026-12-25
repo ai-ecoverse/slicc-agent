@@ -11,6 +11,7 @@ import {
   LEGACY,
   ROOT_HOME,
   ROOT_USER,
+  SESSIONS,
   SHARED_DIR,
   sessionsScript,
   usersLayout,
@@ -18,6 +19,7 @@ import {
 import type { LickTarget } from '../licks/lick.ts';
 import type { LickDir } from '../licks/sources.ts';
 import type { Spool, Spools } from '../scoops/index.ts';
+import { CONTROL_DIR } from '../scoops/requests.ts';
 import { findScoop } from '../scoops/service.ts';
 import type { SkillPeople } from '../skills/index.ts';
 import type { SprinklePlace, SprinklesAttach } from '../sprinkles/index.ts';
@@ -175,6 +177,20 @@ export async function prepareSpools(
   );
 }
 
+const SPOOL_NAME = /^(?:cone-\d+|scoop-.+)$/s;
+
+export function clearScript(users: readonly string[]): string {
+  return users
+    .map((user) => quote(`${CONTROL_DIR}/${user}`))
+    .map((at) => `if [ -L ${at} ] || [ -d ${at} ]; then rm -rf -- ${at}; fi`)
+    .join('\n');
+}
+
+export function emptySessionsScript(user: string): string {
+  const { tmp } = SESSIONS;
+  return `if [ ! -L ${tmp} ] && [ "$(stat -c %U -- ${tmp})" = ${ROOT_USER} ]; then rmdir -- ${quote(`${tmp}/${user}`)}; fi`;
+}
+
 export function agentUsers(
   pool: UserClients,
   client: KernelClient,
@@ -182,8 +198,33 @@ export function agentUsers(
   agents: () => Agents | undefined
 ): AgentUsers {
   const mode = modeOf(client);
-  const accounts = createAccounts(pool, agents, mode, pool.groups);
   const state = () => agents()?.state() ?? { cones: {}, active: 'cone', next: 2, scoops: {} };
+  let line: Promise<unknown> = Promise.resolve();
+  const inLine = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = line.then(run);
+    line = next.catch(() => undefined);
+    return next;
+  };
+  const without = async (names: readonly string[]) => {
+    const listed = await pool.users.list();
+    const kept = new Set([ROOT_USER, ...listed.map(({ name }) => name)]);
+    for (const { spec } of wanted(state())) kept.add(spec.name);
+    return names.filter((name) => !kept.has(name));
+  };
+  const retired = (user: string) =>
+    inLine(async () => {
+      if (!(await without([user])).length) return;
+      const script = `${clearScript([user])}\n${emptySessionsScript(user)}`;
+      await root.exec(script, undefined, BACKGROUND_CONTEXT);
+    }).catch(() => undefined);
+  const clearLeftovers = () =>
+    inLine(async () => {
+      const found = await root.listDir(CONTROL_DIR, BACKGROUND_CONTEXT);
+      const names = found.ok ? found.value.map(({ name }) => name) : [];
+      const gone = await without(names.filter((name) => SPOOL_NAME.test(name)));
+      if (gone.length) await root.exec(clearScript(gone), undefined, BACKGROUND_CONTEXT);
+    }).catch(() => undefined);
+  const accounts = createAccounts(pool, agents, mode, pool.groups, undefined, retired);
   const envOf = async (agentId: string, home: string) =>
     new SliccKernelEnv(await accounts.client(agentId), { cwd: home });
   const placing = {
@@ -299,7 +340,7 @@ export function agentUsers(
     },
     spools: {
       users: () => [ROOT_USER, ...wanted(state()).map((entry) => entry.spec.name)],
-      prepare: (spools, context) => prepareSpools(root, spools, context),
+      prepare: (spools, context) => inLine(() => prepareSpools(root, spools, context)),
       async open(user) {
         const agentId = agentOfUser(state(), user);
         if (!agentId) throw new Error(`there is no agent for ${user}`);
@@ -324,6 +365,7 @@ export function agentUsers(
         BACKGROUND_CONTEXT
       );
       await accounts.boot();
+      void clearLeftovers();
       known = homes().join('\n');
       off = opened.onChange(() => {
         void accounts.reconcile();
