@@ -74,6 +74,11 @@ while true; do
       *) break ;;
     esac
   fi
+  if [ -e "$dir/out/$id.unsaid" ]; then
+    rm -f "$dir/out/$id.unsaid" "$dir/out/$id.ack"
+    echo "$as: SLICC couldn't write its answer; its storage may be full. It may have done what you asked for." >&2
+    exit 1
+  fi
   sleep 0.1
   count=$((count + 1))
   if [ $seen = 0 ] && [ -f "$dir/out/$id.ack" ]; then seen=1; fi

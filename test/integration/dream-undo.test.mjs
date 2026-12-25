@@ -949,6 +949,34 @@ test("dreams: when the linked computer's disk is full, the dream fails and says 
   assert.deepEqual(seen.folder, { 'a.md': 'a', 'b.md': 'b' });
 });
 
+test("dreams: when SLICC's storage has no room for the answer, memory dreams says so instead of waiting forever, and answers once there is space", async (t) => {
+  const page = await opened(t);
+  await disk(page);
+  const seen = await staged(
+    page,
+    'the answer that has no room',
+    async (given) => {
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.space(given.left);
+      const full = await window.sh('timeout 20 memory dreams', 'cone');
+      const left = (await window.sh('ls -A /var/lib/slicc/agent/requests/cone/*/')).stdout;
+      await window.space();
+      const after = await window.sh('timeout 20 memory dreams', 'cone');
+      await window.owner.release();
+      return { full, left, after: [after.status, after.stdout] };
+    },
+    { ...given({ kb: '/home/cone/kb' }, 'answer'), extra: [], left: 800 }
+  );
+  assert.equal(seen.full.status, 1);
+  assert.match(
+    seen.full.stderr,
+    /^memory: SLICC couldn't write its answer; its storage may be full\. /
+  );
+  assert.doesNotMatch(seen.left, /\d{6}/);
+  assert.deepEqual(seen.after, [0, 'no dreams yet\n']);
+});
+
 test('dreams: the command memory dreams prints gets a note back although its folder is gone, asks once, leaves the note alone when that is refused, and the cone can change it', async (t) => {
   const page = await opened(t);
   const seen = await staged(
