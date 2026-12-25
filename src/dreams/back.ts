@@ -224,6 +224,8 @@ export async function settleHidden(
   const from = `${place.live}/${place.name}/old`;
   const old = (await treeIf(shell, from, context))?.files ?? new Map<string, string>();
   const saved = (await savedIn(shell, place.saved, context)).files;
+  if ([...old.values(), ...saved.values()].includes('unread'))
+    throw new NotTidied(`${from} can't be read`);
   const files = new Map([...old].filter(([path, hash]) => saved.get(path) !== hash));
   const source: Source = { files, from, made: new Set(), undo: false };
   const beside = files.size ? await restored(shell, place, source, context) : [];
