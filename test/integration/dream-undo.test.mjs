@@ -599,6 +599,53 @@ for (const [at, skip, where] of [
     assert.deepEqual([seen.row, seen.folder], [['done', 'Filed.'], { 'a.md': 'x' }]);
   });
 
+test("dreams: when SLICC can't read its hidden folder after a finished dream, a removed note stays removed and a renamed one isn't there twice, and the next look tidies up", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the folder that is not read',
+    async (given) => {
+      let unread = 0;
+      window.guard = (port) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data, ports }) => {
+          const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+          const looks = /\/\.slicc-dream[^']*\/old'/.test(script) && script.includes('hashed()');
+          if (looks && !unread) {
+            unread += 1;
+            const argv = [...data.argv.slice(0, -1), `sha256sum() { return 1; }\n${script}`];
+            port.postMessage({ ...data, argv }, ports);
+          } else port.postMessage(data, ports);
+        };
+        port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+        return port2;
+      };
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      await window.sh('memory dream', 'cone');
+      await window.ended();
+      const row = await window.row();
+      await when([every(200)], async () => (await window.hiddenIn()).length === 0, 'the tidying');
+      const folder = await window.inFolder();
+      await window.owner.release();
+      return { unread, row, folder };
+    },
+    given(
+      {
+        dream: 'rm gone.md; mv old.md new.md',
+        files: { 'a.md': 'a', 'gone.md': 'gone', 'old.md': 'text' },
+      },
+      'unread'
+    )
+  );
+  assert.deepEqual(seen, {
+    unread: 1,
+    row: ['done', 'Filed.'],
+    folder: { 'a.md': 'a', 'new.md': 'text' },
+  });
+});
+
 test("dreams: a look for left-over copies that began before a dream doesn't remove that dream's copy", async (t) => {
   const page = await opened(t);
   const seen = await staged(
