@@ -20,7 +20,7 @@ export const NO_NETWORK = 'connect-network-false';
 const OFFLINE = "Programs a guest starts can't go online in SLICC.";
 
 export const toolsText = (home: string, noServers: boolean, copies: string): string =>
-  `Tools in this run work as a user of the guest's own, in ${home}. The owner's runs can't open that folder, but the owner can look at its files and take them over: name them in your answer, with a short summary. ${copies ? `${copies.trim()} ` : ''}\`read\` asks the owner each time it opens one of the owner's files. There is no sudo, browser, memory or scoop. ${OFFLINE.slice(0, -1)}${noServers ? ' or use local servers' : ''}, so nothing can be installed from npm or PyPI.`;
+  `Tools in this run work as a user of the guest's own, in ${home}. The owner's runs can't open that folder, but the owner can look at its files and take them over: name them in your answer, with a short summary. ${copies ? `${copies.trim()} ` : ''}\`read\` asks the owner each time it opens one of the owner's files. There is no sudo, browser, memory or scoop. ${OFFLINE.slice(0, -1)}${noServers ? ' or use local servers' : ''}, so nothing can be installed from npm or PyPI. Every program started here ends when this request ends, so nothing keeps running for later.`;
 
 const counted = (count: number) => `${count.toLocaleString('en-US')} file${count === 1 ? '' : 's'}`;
 
