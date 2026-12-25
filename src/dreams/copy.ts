@@ -43,10 +43,15 @@ export async function mounted(shell: Shell, root: string, context: Context): Pro
   return mountOf(root, read.out);
 }
 
-export function copyOf(bundle: Bundle, from: From): From & Places {
-  const at = `${COPIES}/${bundle.key}`;
-  return { ...from, dir: `${at}/bundle`, base: `${at}/base`, ready: `${at}/ready` };
+export function placesOf(key: string): Places {
+  const at = `${COPIES}/${key}`;
+  return { dir: `${at}/bundle`, base: `${at}/base`, ready: `${at}/ready` };
 }
+
+export const copyOf = (bundle: Bundle, from: From): From & Places => ({
+  ...from,
+  ...placesOf(bundle.key),
+});
 
 export const lockOf = (copy: Pick<Copy, 'dir'>) => `${parentOf(copy.dir)}.pid`;
 
@@ -55,17 +60,19 @@ export const resultAt = (copy: Pick<Copy, 'dir'>) => `${parentOf(copy.dir)}.resu
 export const waitedFor = (lock: string) => [
   `lock=${quote(lock)}`,
   'for ((tries = 0; ; tries++)); do',
-  '  other=$(cat -- "$lock" 2>/dev/null) || break',
-  '  [ -n "$other" ] && [ "$other" != $$ ] && [ -r "/proc/$other/cmdline" ] || break',
-  '  [[ "$(tr "\\0" " " < "/proc/$other/cmdline" 2>/dev/null)" == *"$lock"* ]] || break',
   '  [ "$tries" -lt 900 ] || { echo "an earlier dream is still at it" >&2; exit 1; }',
+  '  [ -e "$lock" ] || break',
+  '  if other=$(cat -- "$lock" 2>/dev/null); then',
+  '    [ -n "$other" ] && [ "$other" != $$ ] && [ -r "/proc/$other/cmdline" ] || break',
+  '    ! line=$(tr "\\0" " " < "/proc/$other/cmdline" 2>/dev/null) || [[ "$line" == *"$lock"* ]] || break',
+  '  fi',
   '  sleep 0.1',
   'done',
 ];
 
-const waited = (copy: Copy) => waitedFor(lockOf(copy));
+const waited = (copy: Pick<Copy, 'dir'>) => waitedFor(lockOf(copy));
 
-const dropped = (copy: Copy) =>
+const dropped = (copy: Pick<Copy, 'dir' | 'ready'>) =>
   `rm -f -- ${quote(copy.ready)} && rm -rf -- ${quote(parentOf(copy.dir))}`;
 
 const AT_ONCE = 500;
@@ -162,7 +169,11 @@ export async function makeCopy(
   return copy;
 }
 
-export async function removeCopy(shell: Shell, copy: Copy, context: Context): Promise<void> {
+export async function removeCopy(
+  shell: Shell,
+  copy: Pick<Copy, 'dir' | 'ready'>,
+  context: Context
+): Promise<void> {
   const script = [...waited(copy), `${dropped(copy)}; rm -f -- ${quote(lockOf(copy))}`];
   await run(shell, script.join('\n'), context);
 }

@@ -1,13 +1,11 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import type { Shell } from './kernel.ts';
-import { batched, packed, quoted, rooted } from './script.ts';
+import { batched, GONE, LOOKS, packed, quoted, rooted, settledRead } from './script.ts';
 
 export type Tree = { files: Map<string, string>; dirs: Set<string>; others: Set<string> };
 
 export type Seen = Tree & { answers: Set<string> };
-
-const LOOKS = 3;
 
 const WALK = ['set -e', 'declare -A here', 'shopt -u dotglob', 'shopt -s globstar nullglob'];
 
@@ -32,7 +30,7 @@ function listScript(root: string, each: string, end: string): string {
 }
 
 export const treeScript = (root: string) =>
-  listScript(root, 'files+=("./$path")', 'hashed "${files[@]}"');
+  listScript(root, 'files+=("./$path")', 'hashed "${files[@]}"\nls -AR -- . > /dev/null');
 
 const namesScript = (root: string) => listScript(root, 'printf \'file ./%s\\0\' "$path"', ':');
 
@@ -47,20 +45,27 @@ export function treeOf(text: string): Tree {
   return tree;
 }
 
-async function settledRead<T>(read: () => Promise<T>): Promise<T> {
-  for (let tries = 1; ; tries++) {
-    try {
-      return await read();
-    } catch (error) {
-      if (tries === LOOKS) throw error;
-    }
-  }
-}
-
 export const tree = (shell: Shell, root: string, context: Context): Promise<Tree> =>
   settledRead(async () =>
     treeOf(await rooted(shell, treeScript(root), `${root} can't be read`, context))
   );
+
+const unread = ({ files }: Tree) => [...files.values()].includes('unread');
+
+async function untilRead<T extends Tree>(look: () => Promise<T>): Promise<T> {
+  let found = await look();
+  for (let tries = 1; tries < LOOKS && unread(found); tries++) found = await look();
+  return found;
+}
+
+export const readTree = (shell: Shell, root: string, context: Context): Promise<Tree> =>
+  untilRead(() => tree(shell, root, context));
+
+export async function wholeTree(shell: Shell, root: string, context: Context): Promise<Tree> {
+  const found = await readTree(shell, root, context);
+  if (unread(found)) throw new Error(`${root} can't be read`);
+  return found;
+}
 
 export const names = (shell: Shell, root: string, context: Context): Promise<Tree> =>
   settledRead(async () =>
@@ -72,7 +77,8 @@ export async function treeIf(
   root: string,
   context: Context
 ): Promise<Tree | undefined> {
-  const script = `if [ ! -d ${quote(root)} ]; then printf 'none ./.\\0'; exit 0; fi\n${treeScript(root)}`;
+  const none = `if [ ! -d ${quote(root)} ]; then gone ${quote(root)}; printf 'none ./.\\0'; exit 0; fi`;
+  const script = `${GONE}\n${none}\n${treeScript(root)}`;
   const read = () => rooted(shell, script, `${root} can't be read`, context);
   const found = treeOf(await settledRead(read));
   return found.files.get('.') === 'none' ? undefined : found;
@@ -105,18 +111,25 @@ export const look = (
   asking: boolean,
   context: Context
 ): Promise<Seen> =>
-  settledRead(async () => {
-    const seen: Seen = { files: new Map(), dirs: new Set(), others: new Set(), answers: new Set() };
-    const start = [ASK, `root=${quote(root)}`, LISTED].join('\n');
-    const end = ['hashed "${asked[@]}"', ...(asking ? ['answered'] : [])].join('\n');
-    const asks = packed(
-      batched(quoted(paths), (some) => `ask ${some}`),
-      '\n'
-    );
-    for (const script of asks.length ? asks : [':'])
-      taken(
-        seen,
-        await rooted(shell, [start, script, end].join('\n'), `${root} can't be read`, context)
+  untilRead(() =>
+    settledRead(async () => {
+      const seen: Seen = {
+        files: new Map(),
+        dirs: new Set(),
+        others: new Set(),
+        answers: new Set(),
+      };
+      const start = [ASK, `root=${quote(root)}`, LISTED].join('\n');
+      const end = ['hashed "${asked[@]}"', ...(asking ? ['answered'] : [])].join('\n');
+      const asks = packed(
+        batched(quoted(paths), (some) => `ask ${some}`),
+        '\n'
       );
-    return seen;
-  });
+      for (const script of asks.length ? asks : [':'])
+        taken(
+          seen,
+          await rooted(shell, [start, script, end].join('\n'), `${root} can't be read`, context)
+        );
+      return seen;
+    })
+  );

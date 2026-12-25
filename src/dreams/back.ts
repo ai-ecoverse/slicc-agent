@@ -11,6 +11,8 @@ import { look, type Seen, type Tree, tree, treeIf } from './trees.ts';
 
 const ROUNDS = 8;
 
+export class NotTidied extends Error {}
+
 type Files = ReadonlyMap<string, string>;
 
 type Source = { files: Files; from: string; made: ReadonlySet<string>; undo: boolean };
@@ -225,7 +227,9 @@ export async function settleHidden(
   const files = new Map([...old].filter(([path, hash]) => saved.get(path) !== hash));
   const source: Source = { files, from, made: new Set(), undo: false };
   const beside = files.size ? await restored(shell, place, source, context) : [];
-  await removed(shell, place, context);
+  await removed(shell, place, context).catch((error: Error) => {
+    throw new NotTidied(error.message);
+  });
   return beside;
 }
 

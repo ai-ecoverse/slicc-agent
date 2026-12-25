@@ -72,8 +72,7 @@ export async function record(
 }
 
 const REMOVE =
-  'for tries in 1 2 3; do ! rm -rf -- "$hidden" 2>/dev/null || break; sleep 0.2; done; ! taken "$hidden"';
-
+  'for tries in 1 2 3 4; do [ $tries != 4 ] || exit 1; ! rm -rf -- "$hidden" 2>/dev/null || break; sleep 0.2; done; ! taken "$hidden"';
 export async function closed(shell: Shell, place: Place, context: Context): Promise<void> {
   await run(shell, `rm -f -- ${quote(`${PENDING}/${place.name}`)}`, context);
 }
@@ -144,7 +143,7 @@ export async function hiddenOf(
     'shopt -s dotglob nullglob',
     `for at in ${quote(PENDING)}/${quote(`${HIDDEN}${key}-`)}*; do mapfile -d "" -t of < "$at"; ! ${isWhole(RECORD)} || [ "\${of[4]}" != ${quote(saved)} ] || echo "\${of[0]} \${at##*/}"; done`,
   ].join('\n');
-  const { out } = await run(shell, script, context);
+  const out = await rooted(shell, script, 'the records', context);
   return out
     .split('\n')
     .filter(Boolean)

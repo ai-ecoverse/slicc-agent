@@ -1,12 +1,12 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
 import { putBack, settleHidden, tidied } from './back.ts';
-import { isThere, waitedFor } from './copy.ts';
+import { isThere, placesOf, removeCopy, waitedFor } from './copy.ts';
 import { isUndo, PART, PENDING, type Place } from './hidden.ts';
 import { run, type Shell } from './kernel.ts';
 import { CLOSED, OtherFolder } from './same.ts';
 import { COPIES, HIDDEN, noteOther, RECORD } from './saved.ts';
-import { COPY_SECONDS, isWhole } from './script.ts';
+import { COPY_SECONDS, ifThere, isWhole } from './script.ts';
 
 export type Pending = {
   key: string;
@@ -26,13 +26,15 @@ const listing = (key: string, each: string) =>
   [
     'shopt -s dotglob nullglob',
     `for at in ${quote(PENDING)}/${quote(HIDDEN + key)}*; do name=\${at##*/} key=\${name#${HIDDEN}} key=\${key%%-*}`,
-    `  [ -e ${quote(COPIES)}/"$key" ] || { ${each}; }`,
+    `  ${each}`,
     'done',
   ].join('\n');
 
 const UNLOCKED = `for lock in ${quote(COPIES)}/*.back.pid; do key=\${lock##*/} all=(${quote(PENDING)}/${HIDDEN}"\${key%.back.pid}"-*); [ \${#all[@]} -gt 0 ] || rm -f -- "$lock"; done`;
 
-const PARTS = `for at in ${quote(PART + HIDDEN)}*; do key=\${at#${PART}${HIDDEN}} key=\${key%%-*}; [ -e ${quote(COPIES)}/"$key" ] || echo "$key"; done`;
+const PARTS = `for at in ${quote(PART + HIDDEN)}*; do key=\${at#${PART}${HIDDEN}} key=\${key%%-*}; echo "$key"; done`;
+
+const LEFT = `for at in ${quote(COPIES)}/*/; do at=\${at%/} at=\${at##*/}; [[ ! "$at" =~ ^[0-9a-f]{10}$ ]] || echo "$at"; done`;
 
 async function answer(shell: Shell, script: string, context: Context): Promise<string> {
   const { code, out, err } = await run(shell, script, context, COPY_SECONDS);
@@ -47,7 +49,7 @@ async function keptOf(shell: Shell, key: string, context: Context): Promise<Kept
     ...waitedFor(lock),
     `rm -f -- ${quote(lock)}; fi`,
     'shopt -s dotglob nullglob',
-    `[ -e ${quote(`${COPIES}/${key}`)} ] || rm -f -- ${quote(`${PART}${HIDDEN}${key}-`)}*`,
+    `rm -f -- ${quote(`${PART}${HIDDEN}${key}-`)}*`,
     listing(
       `${key}-`,
       `mapfile -d "" -t of < "$at"; ${isWhole(RECORD)} || of=(cut "" "" "" ""); printf '%s\\0' "$name" "\${of[@]:0:${RECORD}}"`
@@ -105,12 +107,22 @@ async function swept(shell: Shell, key: string, context: Context): Promise<Pendi
   return left;
 }
 
+const heldBy = (key: string): Pending => ({
+  key,
+  live: '',
+  saved: '',
+  why: 'a dream is running',
+  away: true,
+  other: false,
+  settled: true,
+});
+
 const lines = new WeakMap<Shell, Map<string, Promise<unknown>>>();
 
-export function sweepKey(shell: Shell, key: string, context: Context): Promise<Pending[]> {
+export function inTurn<T>(shell: Shell, key: string, work: () => Promise<T>): Promise<T> {
   const queues = lines.get(shell) ?? new Map<string, Promise<unknown>>();
   lines.set(shell, queues);
-  const next = (queues.get(key) ?? Promise.resolve()).then(() => swept(shell, key, context));
+  const next = (queues.get(key) ?? Promise.resolve()).then(work);
   queues.set(
     key,
     next.catch(() => undefined)
@@ -118,14 +130,37 @@ export function sweepKey(shell: Shell, key: string, context: Context): Promise<P
   return next;
 }
 
-export async function sweepHidden(shell: Shell, context: Context): Promise<Pending[]> {
-  const script = [listing('', 'echo "$key"'), PARTS, UNLOCKED].join('\n');
-  const keys = new Set((await answer(shell, script, context)).split('\n'));
+export const sweepKey = (shell: Shell, key: string, context: Context): Promise<Pending[]> =>
+  inTurn(shell, key, () => swept(shell, key, context));
+
+type Running = () => Promise<string | undefined>;
+
+async function lookedAt(
+  shell: Shell,
+  key: string,
+  running: Running,
+  context: Context
+): Promise<Pending[]> {
+  const copy = await ifThere(shell, '-e', `${COPIES}/${key}`, ':', context);
+  if (copy === undefined) return swept(shell, key, context);
+  if ((await running()) === key) return [heldBy(key)];
+  const left = await swept(shell, key, context);
+  if ((await running()) !== key) await removeCopy(shell, placesOf(key), context);
+  return left;
+}
+
+export async function sweepHidden(
+  shell: Shell,
+  context: Context,
+  running: Running = async () => undefined
+): Promise<Pending[]> {
+  const script = [listing('', 'echo "$key"'), PARTS, LEFT, UNLOCKED].join('\n');
+  const keys = new Set((await answer(shell, script, context)).split('\n').filter(Boolean));
   const unsure = (key: string) => (error: Error) => [
     { key, live: '', saved: '', why: error.message, away: false, other: false },
   ];
-  const all = [...keys]
-    .filter(Boolean)
-    .map((key) => sweepKey(shell, key, context).catch(unsure(key)));
+  const all = [...keys].map((key) =>
+    inTurn(shell, key, () => lookedAt(shell, key, running, context)).catch(unsure(key))
+  );
   return (await Promise.all(all)).flat();
 }
