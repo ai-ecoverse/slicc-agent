@@ -454,8 +454,8 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       );
       if ('why' in found) return refusing(own, found.why);
       try {
+        await awaitWithContext(runs.claim(found.seat.id, id), context);
         const { account, client: theirs } = await work(found.seat, context);
-        runs.used(found.seat.id, id);
         const { home } = account;
         const route = { client: theirs, home, cwd: home, tmp: `${home}/tmp` };
         return await guests({ ...route, instructions: own.cwd })(target, context);

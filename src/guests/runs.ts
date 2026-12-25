@@ -6,43 +6,58 @@ import {
   LiveDoc,
   type LiveState,
 } from '@earendil-works/pi-durable';
-import { runTaints } from './guard.ts';
 
-type Reader = Pick<Harness, 'snapshot' | 'submission' | 'watchDoc'>;
-type Live = Readonly<LiveState> | undefined;
-type Handle = DocumentWatch<LiveState>;
-type Watching = { seats: Set<string>; key: string | null | undefined; handle: Promise<Handle> };
+type Reader = Pick<Harness, 'snapshot' | 'watchDoc'>;
+type Watching = {
+  seats: Set<string>;
+  run: string | null;
+  handle: Promise<DocumentWatch<LiveState>>;
+};
 
 export type GuestRuns = {
-  used(seat: string, conversation: ConversationId): void;
+  claim(seat: string, conversation: ConversationId): Promise<void>;
   forget(seat: string): void;
+};
+
+const runOf = (live: Readonly<LiveState> | undefined): string | null => {
+  const first = live?.run?.inputs[0];
+  return first === undefined ? null : String(first);
 };
 
 export function guestRuns(
   harness: Promise<Reader>,
-  rest: (seat: { id: string }) => Promise<unknown>
+  sweep: (seat: { id: string }) => Promise<unknown>
 ): GuestRuns {
-  const over = (id: string) => void rest({ id }).catch(() => undefined);
   const watched = new Map<ConversationId, Watching>();
+  const pending = new Map<string, Promise<unknown>>();
   const held = (seat: string) => [...watched.values()].some(({ seats }) => seats.has(seat));
+  const over = (seat: string) => {
+    if (held(seat)) return;
+    const going = sweep({ id: seat }).catch(() => undefined);
+    pending.set(seat, going);
+    void going.then(() => {
+      if (pending.get(seat) === going) pending.delete(seat);
+    });
+  };
+  const release = (watching: Watching) => {
+    const seats = [...watching.seats];
+    watching.seats.clear();
+    watching.run = null;
+    for (const seat of seats) over(seat);
+  };
   const unwatch = (conversation: ConversationId, watching: Watching) => {
     if (watching.seats.size || watched.get(conversation) !== watching) return;
     watched.delete(conversation);
     void watching.handle.then((handle) => handle.stop()).catch(() => undefined);
   };
-  const check = async (conversation: ConversationId, watching: Watching, live: Live) => {
-    const key = live?.run ? live.run.inputs.join(',') : null;
-    if (key === watching.key) return;
-    watching.key = key;
-    const taints =
-      key === null ? [] : await runTaints(await harness, conversation, BACKGROUND_CONTEXT);
-    if (watching.key !== key || watched.get(conversation) !== watching) return;
-    const working = new Set(taints.map(({ seat }) => seat));
-    for (const seat of [...watching.seats]) {
-      if (working.has(seat)) continue;
-      watching.seats.delete(seat);
-      if (!held(seat)) over(seat);
-    }
+  const read = async (conversation: ConversationId) =>
+    runOf(await (await harness).snapshot(LiveDoc, conversation, BACKGROUND_CONTEXT));
+  const verify = async (conversation: ConversationId, watching: Watching) => {
+    const before = watching.run;
+    if (before === null) return;
+    const now = await read(conversation);
+    if (now === before || watching.run !== before || watched.get(conversation) !== watching) return;
+    release(watching);
     unwatch(conversation, watching);
   };
   const watching = (conversation: ConversationId): Watching => {
@@ -50,36 +65,39 @@ export function guestRuns(
     if (known) return known;
     const made: Watching = {
       seats: new Set(),
-      key: undefined,
+      run: null,
       handle: harness.then(async (reader) => {
         const handle = await reader.watchDoc(LiveDoc, conversation, BACKGROUND_CONTEXT);
         if (!handle) throw new Error('the conversation is gone');
         handle.start(async (call) => {
-          if (call.kind === 'value')
-            await check(conversation, made, call.value).catch(() => undefined);
+          if (call.kind === 'value' && runOf(call.value) !== made.run)
+            await verify(conversation, made).catch(() => undefined);
         });
         return handle;
       }),
     };
     watched.set(conversation, made);
-    made.handle.catch(() => {
-      if (watched.get(conversation) !== made) return;
-      watched.delete(conversation);
-      for (const seat of made.seats) if (!held(seat)) over(seat);
-    });
+    made.handle.then(
+      () => verify(conversation, made).catch(() => undefined),
+      () => {
+        if (watched.get(conversation) !== made) return;
+        watched.delete(conversation);
+        release(made);
+      }
+    );
     return made;
   };
   return {
-    used(seat, conversation) {
-      const known = watching(conversation);
-      if (known.seats.has(seat)) return;
-      known.seats.add(seat);
-      void known.handle
-        .then((handle) => {
-          known.key = undefined;
-          return check(conversation, known, handle.value);
-        })
-        .catch(() => undefined);
+    async claim(seat, conversation) {
+      const run = await read(conversation);
+      const known = run === null ? watched.get(conversation) : watching(conversation);
+      if (known && known.run !== run) release(known);
+      if (known && run !== null) {
+        known.run = run;
+        known.seats.add(seat);
+      }
+      if (known) unwatch(conversation, known);
+      await pending.get(seat);
     },
     forget(seat) {
       for (const [conversation, known] of [...watched]) {

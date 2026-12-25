@@ -852,16 +852,23 @@ for (const [how, more, end] of [
           return answers;
         };
         const out = { results: results(cone), before: await both(), left: await running(user) };
+        const closing = () =>
+          until(
+            async () => !Object.keys(await tried(work, paths[work])).length,
+            'its connection to close'
+          );
         r.broken = end === 'broken';
         if (end === 'revoke' || end === 'broken') await r.revoke('Anna');
         if (end === 'discard') {
           const { id } = await local.control.freeze(cone, BACKGROUND_CONTEXT);
           await until(async () => !(await running(user)).length, 'its programs to stop');
+          await closing();
           out.frozen = [local.guests.value.length, ...(await both())];
           await local.control.discard(id, BACKGROUND_CONTEXT);
         }
         await until(() => !local.guests.value.length, 'the end of the seat');
         await until(async () => !(await running(user)).length, 'its programs to end');
+        await closing();
         await root(`rm -f /home/${user}/a.txt.*`);
         out.after = await both();
         out.running = await running(user);
