@@ -236,7 +236,6 @@ async function finish(
   await restoreBundle(kernel, input, owner);
   const { outcome, kept, problem, left } = await landCopy(kernel, input, task.checkpoint.outcome);
   if (problem) await tellOnce(deps, runtime, { job, kind: problem, lick: landLick(job) }, context);
-  if (input?.copy) void deps.sweep(BACKGROUND_CONTEXT).catch(() => undefined);
   const dreamt = job.kind === 'memory' && outcome.state === 'done';
   const place = placeOf(host.home, job.cone) as Place;
   const after = dreamt ? await textHash(await memoryText(host, place, context)) : '';
@@ -267,6 +266,7 @@ async function finish(
     return { status: 'terminal', outcome: { status: 'completed', result: outcome } };
   }, context);
   await tidyCopy(kernel, input);
+  if (input?.copy) void deps.sweep(BACKGROUND_CONTEXT).catch(() => undefined);
 }
 
 export function dreamRunner(deps: RunnerDeps) {

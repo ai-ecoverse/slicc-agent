@@ -498,17 +498,22 @@ test("dreams: when the command that removes a dream's copy fails once, the next 
       await window.fill(given.files);
       await window.sh('memory dream', 'cone');
       await window.ended();
-      const left = (await window.sh('ls /var/lib/slicc/agent/dreams')).stdout.trim().split('\n');
-      const out = { row: await window.row(), left: left.filter((name) => name === given.key) };
+      await when(
+        [every(200)],
+        async () =>
+          (await window.sh(`[ -e /var/lib/slicc/agent/dreams/${given.key} ]`)).status !== 0,
+        'the copy to go'
+      );
+      const row = await window.row();
       await window.owner.release();
-      return { ...out, refused };
+      return { row, refused };
     },
     {
       ...given({ kb: '/home/cone/kb', dream: 'echo x > a.md', files: { 'a.md': 'a' } }, 'remove'),
       key: keyOf('/home/cone/kb'),
     }
   );
-  assert.deepEqual(seen, { row: ['done', 'Filed.'], left: [], refused: 1 });
+  assert.deepEqual(seen, { row: ['done', 'Filed.'], refused: 1 });
 });
 
 test("dreams: when the end of a finished dream can't be recorded at first, its changes stay and it isn't undone later", async (t) => {
