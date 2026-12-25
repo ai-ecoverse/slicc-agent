@@ -755,6 +755,118 @@ test("dreams: when SLICC can't read its hidden folder after a finished dream, a 
   });
 });
 
+test("dreams: what a finished dream left in the cone's home because SLICC couldn't look for it goes at the look 5 minutes later, without a start, a quiet cone or another dream", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the look in the home 5 minutes later',
+    async (given) => {
+      let ended = false;
+      let refusing = true;
+      window.guard = (port) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data, ports }) => {
+          const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+          ended ||= script.includes('/done.part');
+          if (ended && refusing && /if \[ -d '[^']*\/\.slicc-dream/.test(script))
+            port1.postMessage({ id: data.id, error: 'EAGAIN: try again', code: 'EAGAIN' });
+          else port.postMessage(data, ports);
+        };
+        port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+        return port2;
+      };
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      await window.sh('memory dream', 'cone');
+      await window.ended();
+      const row = await window.row();
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      refusing = false;
+      const between = (await window.hiddenIn()).length > 0;
+      await when(
+        [every(500)],
+        async () => {
+          window.worker.postMessage({ over: 300_000 });
+          return (await window.hiddenIn()).length === 0;
+        },
+        'the look 5 minutes later'
+      );
+      const folder = await window.inFolder();
+      const saved = await window.savedLine();
+      await window.owner.release();
+      return { row, between, folder, tidy: !saved.includes('tidy up') };
+    },
+    {
+      ...given(
+        { kb: '/home/cone/kb', dream: 'rm gone.md', files: { 'a.md': 'a', 'gone.md': 'gone' } },
+        'five-minutes'
+      ),
+      extra: [
+        ['persist', '/.slicc/test-dream-five-minutes'],
+        ['waits', '1'],
+      ],
+    }
+  );
+  assert.deepEqual(seen, {
+    row: ['done', 'Filed.'],
+    between: true,
+    folder: { 'a.md': 'a' },
+    tidy: true,
+  });
+});
+
+test('dreams: when a note in the hidden folder can never be read again, memory dreams and the next dream name both folders and what helps, and once the hidden one is moved away dreams start there again', async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the folder that is never read',
+    async (given) => {
+      window.guard = (port) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data, ports }) => {
+          const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+          const looks = /\/\.slicc-dream[^']*\/old'/.test(script) && script.includes('hashed()');
+          if (!looks) return port.postMessage(data, ports);
+          const argv = [...data.argv.slice(0, -1), `sha256sum() { return 1; }\n${script}`];
+          port.postMessage({ ...data, argv }, ports);
+        };
+        port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+        return port2;
+      };
+      const dreamt = async () => {
+        await window.sh('memory dream', 'cone');
+        await window.ended();
+        return window.row();
+      };
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      const first = await dreamt();
+      const [name] = await window.hiddenIn();
+      const saved = await window.savedLine();
+      const second = await dreamt();
+      const moved = await window.sh(`mv ${given.kb}/${name} /mnt/kb/moved`, 'cone');
+      const third = await dreamt();
+      const after = await window.savedLine();
+      const folder = await window.inFolder();
+      await window.owner.release();
+      return { name, first, saved, second, moved: moved.code, third, after, folder };
+    },
+    given({ dream: 'rm -f gone.md', files: { 'a.md': 'a', 'gone.md': 'gone' } }, 'never-read')
+  );
+  const helps = (dir) =>
+    `move ${KB}/${seen.name} out of the knowledge base, or remove it if its files are exactly the same in ${dir}/files: a note somebody changed`;
+  assert.deepEqual(seen.first, ['done', 'Filed.']);
+  assert.ok(seen.saved.includes(helps(seen.saved.split('\t')[3])));
+  assert.equal(seen.second[0], 'failed');
+  assert.ok(seen.second[1].includes(helps('SAVED')));
+  assert.doesNotMatch(`${seen.saved} ${seen.second[1]}`, /not every old file/i);
+  assert.deepEqual(seen.third, ['done', 'Filed.']);
+  assert.doesNotMatch(seen.after, /tidy up/);
+  assert.deepEqual(seen.folder, { 'a.md': 'a' });
+});
+
 test("dreams: a look for left-over copies that began before a dream doesn't remove that dream's copy", async (t) => {
   const page = await opened(t);
   const seen = await staged(

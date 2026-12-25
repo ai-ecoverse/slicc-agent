@@ -32,7 +32,7 @@ import {
   TEMP,
   Unavailable,
 } from './kernel.ts';
-import { AGAIN, landedNote, notBack } from './note.ts';
+import { AGAIN, landedNote, notBack, untidy } from './note.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { firstTold, NotSaved, pruneSaved } from './saved.ts';
 import { textIf } from './script.ts';
@@ -150,10 +150,12 @@ export async function stageBundle(
     const left = all.filter(({ settled }) => !settled);
     const pending = left.find(({ other }) => !other);
     if (pending) {
-      const where = pending.saved ? ` They are in ${pending.saved}/files.` : '';
-      throw Object.assign(new Error(`${notBack(from.live, pending.why)}${where}`), {
-        code: 'not back',
-      });
+      const { why, hidden, saved, undo } = pending;
+      const where = saved ? ` They are in ${saved}/files.` : '';
+      const said = undo
+        ? `${notBack(from.live, why)}${where}`
+        : untidy(from.live, why, hidden, saved);
+      throw Object.assign(new Error(said), { code: 'not back' });
     }
     if (staging.large !== undefined) {
       const files = await filesIn(kernel.root, from.live, context);

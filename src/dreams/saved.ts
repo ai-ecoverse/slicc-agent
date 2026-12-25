@@ -24,13 +24,13 @@ export const SAVED_MB = 100;
 export const SAVED = '-saved-';
 
 export const UNDONE =
-  'not every old file is back in the knowledge base yet, so no dream starts there: SLICC tries again when it starts and when the cone has been quiet; the folder must be open and writable and have space';
+  'not every old file is back in the knowledge base yet, so no dream starts there: SLICC tries again every 5 minutes and when it starts; the folder must be open and writable and have space';
 
 export const otherText = (dir: string) =>
   `not every old file is back, because another folder is there now: SLICC writes none of them into that one, and puts them back when the right one is there again; to give them up instead, remove this saved folder: sudo rm -r ${dir}`;
 
-export const UNTIDY =
-  'SLICC still has to tidy up after this dream, so no dream starts there yet, and a note somebody changed during it may still be in the hidden folder: SLICC tries again when it starts and when the cone has been quiet; the folder must be open and writable and have space';
+export const untidyText = (hidden: string, saved: string) =>
+  `and starts no dream there before. It tries every 5 minutes and when it starts; the folder must be open and writable and have space. If it stays like this, move ${hidden} out of the knowledge base, or remove it if its files are exactly the same in ${saved}/files: a note somebody changed during that dream may be in it.`;
 
 export class NotSaved extends Error {}
 
@@ -208,13 +208,13 @@ export async function noteBeside(
 }
 
 const HELD = [
-  'held= named= unsure= owed=',
+  'held= named= unsure= owed=; declare -A tidy',
   `for at in hidden/${HIDDEN}*; do`,
   '  mapfile -d "" -t of < "$at"',
   `  if ! ${isWhole(RECORD)}; then key=\${at#hidden/${HIDDEN}} unsure+=" \${key%%-*} "; continue; fi`,
   '  named+="${of[4]} "',
   '  [ "${of[0]}" = settled ] || held+="${of[4]} "',
-  '  [ "${of[0]}" != undo ] || owed+="${of[4]} "',
+  '  if [ "${of[0]}" = undo ]; then owed+="${of[4]} "; else tidy["${of[4]##*/}"]="${of[3]}/${at##*/}"; fi',
   'done',
   `holds() { [[ "$held" == *"/$1 "* || "$unsure" == *" \${1%%-*} "* ]]; }`,
 ];
@@ -253,7 +253,7 @@ async function rowsOf(shell: Shell, context: Context): Promise<Row[]> {
     ...HELD,
     `for dir in *${SAVED}*; do`,
     '  [ -e "$dir/complete" ] || continue',
-    '  if holds "$dir"; then undone=tidying; [[ "$owed" != *"/$dir "* && "$unsure" != *" ${dir%%-*} "* ]] || undone=yes; [ ! -e "$dir/other" ] || undone=other; else undone=; fi',
+    '  if holds "$dir"; then undone="tidying ${tidy[$dir]}"; [[ "$owed" != *"/$dir "* && "$unsure" != *" ${dir%%-*} "* ]] || undone=yes; [ ! -e "$dir/other" ] || undone=other; else undone=; fi',
     `  printf '%s\\0' "\${dir##*${SAVED}}" "$(< "$dir/folder")" "$dir" "$undone"`,
     '  if [ -e "$dir/beside" ]; then cat -- "$dir/beside"; fi',
     "  printf '\\0'",
@@ -277,6 +277,13 @@ const GET_BACK =
 
 const plainRow = (text: string) => text.replace(/\s/g, ' ');
 
+const undoneText = (undone: string, dir: string) => {
+  if (undone === 'other') return otherText(dir);
+  return undone === 'yes'
+    ? UNDONE
+    : `SLICC still has to tidy up after this dream ${untidyText(undone.slice('tidying '.length), dir)}`;
+};
+
 export async function savedRows(shell: Shell | undefined, context: Context): Promise<string> {
   const rows = shell ? await rowsOf(shell, context).catch(() => []) : [];
   if (!rows.length) return '';
@@ -286,9 +293,7 @@ export async function savedRows(shell: Shell | undefined, context: Context): Pro
       `kb ${folder}`,
       new Date(Number(at) * 1000).toISOString(),
       dir,
-      ...(undone
-        ? [undone === 'other' ? otherText(dir) : undone === 'tidying' ? UNTIDY : UNDONE]
-        : []),
+      ...(undone ? [undoneText(undone, dir)] : []),
       ...(beside.length ? [`put back beside newer files: ${beside.join(', ')}`] : []),
     ]
       .map(plainRow)

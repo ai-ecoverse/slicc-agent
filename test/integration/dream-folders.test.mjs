@@ -733,7 +733,7 @@ const slowly = () => {
   window.copies = async () => Number((await window.sh('wc -l < /tmp/cps')).stdout);
   window.outOfTime = async (n) => {
     await when([every(200)], async () => (await window.copies()) === n, `copy ${n}`);
-    window.worker.postMessage({ quarterOver: true });
+    window.worker.postMessage({ over: 900_000 });
   };
   window.ended = async (what, matches) => {
     const row = async () => (await window.dreams()).split('\n').find((line) => matches.test(line));
@@ -763,7 +763,7 @@ const tooLarge = {
     ...QUIET,
     dream: { idleMinutes: 0.03, memory: false, bundles: ['/mnt/kb/wiki'] },
   })}' > /etc/slicc/agent/settings.json`,
-  extra: [['quarters', '1']],
+  extra: [['waits', '1']],
 };
 
 test('dreams: a folder that takes too long to copy is named with its number of files and what helps, later dreams there are skipped without copying, and one by hand tries again', async (t) => {
