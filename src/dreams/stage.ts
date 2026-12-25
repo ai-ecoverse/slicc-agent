@@ -6,7 +6,17 @@ import type { Line } from '../memory/extract.ts';
 import { MemoryOriginDoc } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import type { Place } from '../memory/store.ts';
-import { type Copy, copyOf, type From, makeCopy, mounted, removeCopy, resultAt } from './copy.ts';
+import {
+  type Copy,
+  copyOf,
+  type From,
+  filesIn,
+  makeCopy,
+  mounted,
+  removeCopy,
+  resultAt,
+  TooLarge,
+} from './copy.ts';
 import { PENDING } from './hidden.ts';
 import {
   type Bundle,
@@ -38,6 +48,8 @@ export async function written(result: Promise<Wrote>): Promise<void> {
   if (!done.ok) throw new Error(done.error.message);
 }
 
+const FEWER = 0.9;
+
 export type Staged = { input: DreamInput; owner: string; waiting: string[] } | Problem;
 
 export type Staging = {
@@ -47,6 +59,7 @@ export type Staging = {
   memory: string;
   from: number;
   lines: readonly Line[];
+  large?: number;
 };
 
 export async function linesSince(
@@ -141,6 +154,10 @@ export async function stageBundle(
       throw Object.assign(new Error(`${notBack(from.live, pending.why)}${where}`), {
         code: 'not back',
       });
+    }
+    if (staging.large !== undefined) {
+      const files = await filesIn(kernel.root, from.live, context);
+      if (files > staging.large * FEWER) throw new TooLarge(from.live, files);
     }
     const copy = await makeCopy(kernel.root, bundle, from, context);
     const staged = await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);

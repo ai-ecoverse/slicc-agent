@@ -18,7 +18,7 @@ export type Bundle = { root: string; key: string; user: string; home: string; ag
 
 export type Shell = Pick<ExecutionEnv, 'exec' | 'readBinaryFile'>;
 
-export type Ran = { code: number; out: string; err: string };
+export type Ran = { code: number; out: string; err: string; late: boolean };
 
 export interface DreamKernel {
   readonly mode: UsersMode;
@@ -62,6 +62,7 @@ export async function run(
     code: result.ok ? result.value.exitCode : 1,
     out,
     err: result.ok ? err : result.error.message,
+    late: !result.ok && result.error.code === 'timeout',
   };
 }
 
@@ -157,6 +158,8 @@ export class CommandFailed extends Error {
 
 export const UNAVAILABLE =
   "SLICC can't cut a dream's programs off from the network now: reload SLICC, and if that doesn't help, this browser can't do it";
+
+export class TimedOut extends CommandFailed {}
 
 export class Unavailable extends Error {
   constructor() {

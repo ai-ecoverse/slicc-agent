@@ -711,3 +711,64 @@ test('dreams: a dream files notes whose paths are about as long as a path can be
   const seen = await longPaths(page, 1, '^done\tcone\tkb /home/cone/kb\t\\S+\tFiled\\.$');
   assert.deepEqual(seen, { saved: '1\n', folder: 'kept.md\nnew.md\n' });
 });
+
+const SLOW_CP = [
+  '#!/bin/bash',
+  'PATH=/usr/bin; echo x >> /tmp/cps',
+  '[ ! -e /tmp/slow ] || sleep 60',
+  'exec cp "$@"',
+].join('\n');
+
+test('dreams: a folder that takes too long to copy is named with its number of files and what helps, later dreams there are skipped without copying, and one by hand tries again', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the large folder',
+    async (given) => {
+      await window.bootFolder(given);
+      await window.sh(
+        `mkdir -p /usr/local/bin; : > /tmp/cps; : > /tmp/slow; chmod 666 /tmp/cps; printf '%s' '${given.cp}' > /usr/local/bin/cp; chmod 755 /usr/local/bin/cp`
+      );
+      await window.sh(
+        `mkdir -p ${given.kb}/sub/deep && cd ${given.kb} && touch {1..5}.md sub/{1..4}.md sub/deep/{1..3}.md .hidden`,
+        'cone'
+      );
+      const row = async () => (await window.dreams()).split('\n')[0].split('\t');
+      const dreamt = async (state) => {
+        await when([every(200)], async () => (await row())[0] === state, `a dream ${state}`);
+        const calls = Number((await window.sh('wc -l < /tmp/cps')).stdout);
+        return { note: (await row())[4], calls };
+      };
+      await window.connection.prompt('Go on.');
+      const first = await dreamt('failed');
+      await window.connection.prompt('Go on again.');
+      const second = await dreamt('skipped');
+      const licks = window.licks();
+      await window.sh('rm /tmp/slow');
+      await window.sh('memory dream', 'cone');
+      const byHand = await dreamt('done');
+      await window.owner.release();
+      return { first, second, licks, byHand };
+    },
+    {
+      kb: '/mnt/kb/wiki',
+      host: true,
+      cp: SLOW_CP,
+      steps: Array(8).fill({ answer: 'Noted.' }),
+      prepare: `mkdir -p /etc/slicc/agent /mnt/kb && printf '%s' '${JSON.stringify({
+        ...QUIET,
+        dream: { idleMinutes: 0.03, memory: false, bundles: ['/mnt/kb/wiki'] },
+      })}' > /etc/slicc/agent/settings.json`,
+      extra: [['copy-limit', '2500']],
+    }
+  );
+  const said =
+    /^copying \/mnt\/kb\/wiki takes longer than 15 minutes, so SLICC gave up\. It has 12 files\. .*list a smaller folder in dream\.bundles\. /;
+  assert.match(seen.first.note, said);
+  assert.match(seen.second.note, said);
+  assert.equal(seen.second.calls, seen.first.calls);
+  assert.ok(seen.byHand.calls > seen.second.calls);
+  assert.deepEqual(seen.licks, ["A knowledge-base dream can't run: /mnt/kb/wiki"]);
+});

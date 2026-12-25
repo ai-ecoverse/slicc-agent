@@ -10,6 +10,7 @@ import type { EnvTargetLike } from '../kernel/env.ts';
 import type { LickEvent } from '../licks/licks.ts';
 import { type DreamKernel, UNAVAILABLE } from './kernel.ts';
 import type { DreamKind, Job } from './prompts.ts';
+import { LARGE_DAYS } from './settings.ts';
 import type { Kept } from './write.ts';
 
 export type Outcome = {
@@ -27,6 +28,8 @@ export type Last = {
 
 export type Cursor = { conversation: number; tail: number; memory: string };
 
+export type Large = { files: number; at: number };
+
 export type DreamsState = {
   seq: number;
   queue: Job[];
@@ -35,6 +38,7 @@ export type DreamsState = {
   memory: Record<string, string>;
   told: Record<string, string>;
   left?: Record<string, Kept[]>;
+  large?: Record<string, Large>;
   last: Record<string, Last>;
 };
 
@@ -98,6 +102,21 @@ export function waits(doc: Readonly<DreamsState> | undefined, cone: string): boo
   return Object.entries(doc?.last ?? {}).some(
     ([target, last]) => last.again !== undefined && target.startsWith(`${cone}\n`)
   );
+}
+
+export function largeOf(
+  doc: Readonly<DreamsState> | undefined,
+  job: Job,
+  now: number
+): number | undefined {
+  const known = doc?.large?.[targetOf(job)];
+  const recent = known && now - known.at < LARGE_DAYS * 86_400_000;
+  return recent && job.by !== 'hand' ? known.files : undefined;
+}
+
+export function noteLarge(doc: DreamsState, job: Job, large: Large | undefined): void {
+  const { [targetOf(job)]: _, ...others } = doc.large ?? {};
+  doc.large = large ? { ...others, [targetOf(job)]: large } : others;
 }
 
 export const LEFT_KEPT = 20;

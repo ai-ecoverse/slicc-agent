@@ -29,6 +29,11 @@ import { createMcpServer } from '../fixtures/mcp-server.mjs';
 import { seeded } from '../fixtures/seeds.mjs';
 
 const params = new URL(self.location.href).searchParams;
+if (params.has('copy-limit')) {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (work, ms, ...more) =>
+    real(work, ms === 900_000 ? Number(params.get('copy-limit')) : ms, ...more);
+}
 registerBunOAuthFlows();
 const logged = [];
 const shown = (value) => {

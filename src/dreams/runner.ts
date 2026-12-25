@@ -15,6 +15,7 @@ import type { LickEvent } from '../licks/licks.ts';
 import { textHash } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import { type Place, placeOf } from '../memory/store.ts';
+import { TooLarge } from './copy.ts';
 import { CommandFailed, kindOf, UNAVAILABLE, Unavailable } from './kernel.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { landCopy, linesSince, restoreBundle, stageBundle, tidyCopy } from './stage.ts';
@@ -24,8 +25,10 @@ import {
   DreamsDoc,
   type DreamsState,
   landLick,
+  largeOf,
   marked,
   marksAt,
+  noteLarge,
   noteLeft,
   noteTold,
   type Outcome,
@@ -49,6 +52,7 @@ export type RunState =
       memory?: string;
       again?: true;
       told?: string;
+      large?: number;
     };
 
 type Runtime = TaskRuntime<Job, RunState, Outcome, object>;
@@ -71,8 +75,12 @@ type Next = (tx: Tx, doc: DreamsState) => Promise<void>;
 const ahead = (runtime: Runtime, checkpoint: RunState, context: Context) =>
   runtime.commit(() => ({ status: 'running' as const, checkpoint }), context);
 
-const ending = (runtime: Runtime, outcome: Outcome, context: Context, told?: string) =>
-  ahead(runtime, { phase: 'finish', outcome, ...(told ? { told } : {}) }, context);
+const ending = (
+  runtime: Runtime,
+  outcome: Outcome,
+  context: Context,
+  more: { told?: string; large?: number } = {}
+) => ahead(runtime, { phase: 'finish', outcome, ...more }, context);
 
 async function memoryText(host: Host, place: Place, context: Context): Promise<string> {
   return (await host.files.read(place.file, context))?.text ?? '';
@@ -127,12 +135,13 @@ async function prepareKb(
   const left = doc?.left?.[targetOf(job)];
   const from = cursor?.conversation === job.conversation ? cursor.tail : 0;
   const lines = await linesSince(staging.host, job, from, context);
+  const large = largeOf(doc, job, runtime.now());
   const same = cursor ? cursor.memory === hash : !memory.trim();
   if (job.by === 'idle' && !lines.length && same)
     return ending(runtime, { state: 'skipped', note: 'nothing new since its last dream' }, context);
   const staged = await stageBundle(
     attached.kernel as NonNullable<DreamAttach['kernel']>,
-    { ...staging, from, lines },
+    { ...staging, from, lines, ...(large === undefined ? {} : { large }) },
     context
   ).catch((error: Error) => ({ problem: error.message, kind: kindOf(error), error }));
   if ('error' in staged && staged.error instanceof Unavailable)
@@ -141,7 +150,14 @@ async function prepareKb(
     const command = 'error' in staged && staged.error instanceof CommandFailed && staged.error.what;
     const lick = problemLick(job, command || staged.problem, Boolean(command));
     await tellOnce(deps, runtime, { job, kind: staged.kind, lick }, context);
-    return ending(runtime, { state: 'failed', note: staged.problem }, context, staged.kind);
+    const files =
+      'error' in staged && staged.error instanceof TooLarge ? staged.error.files : undefined;
+    const known = files !== undefined && large !== undefined;
+    const outcome: Outcome = { state: known ? 'skipped' : 'failed', note: staged.problem };
+    return ending(runtime, outcome, context, {
+      told: staged.kind,
+      ...(files === undefined || known ? {} : { large: files }),
+    });
   }
   for (const saved of staged.waiting) await tell(deps, job, waitLick(job, saved), context);
   return ahead(
@@ -231,7 +247,7 @@ async function finish(
 ) {
   const host = await deps.ready;
   const job = task.input;
-  const { input, owner, memory, again, told } = task.checkpoint;
+  const { input, owner, memory, again, told, large } = task.checkpoint;
   const kernel = (await deps.attached()).kernel;
   await restoreBundle(kernel, input, owner);
   const { outcome, kept, problem, left } = await landCopy(kernel, input, task.checkpoint.outcome);
@@ -255,6 +271,8 @@ async function finish(
     if (kind) noteTold(doc, job, kind);
     else if (outcome.state === 'done') delete doc.told[targetOf(job)];
     if (outcome.state === 'done') noteLeft(doc, job, left);
+    if (large !== undefined) noteLarge(doc, job, { files: large, at: runtime.now() });
+    else if (outcome.state === 'done') noteLarge(doc, job, undefined);
     if (dreamt) doc.memory[job.cone] = after;
     if (job.kind === 'kb' && outcome.state === 'done' && !kept)
       doc.cursors[targetOf(job)] = {
