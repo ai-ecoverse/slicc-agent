@@ -254,6 +254,82 @@ test('session and request folders belong to their user alone: the terminal’s, 
   assert.deepEqual(page.errors, []);
 });
 
+test('the request folder of a user goes with the user, or at the next start if it was left behind; transcripts and the folders of everyone still there stay', {
+  timeout: 240000,
+}, async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(`() => { window.SPOOLS = ${JSON.stringify(SPOOLS)}; }`);
+  await page.goto('/');
+  const waits = (name) => ({
+    tool: {
+      name: 'bash',
+      args: {
+        command: `until [ -w ${SPOOLS}/scoop-${name}/in ]; do sleep 0.1; done; touch ~/here; until [ -e ~/go ]; do sleep 0.1; done`,
+      },
+    },
+  });
+  const done = { answer: 'Done.' };
+  const steps = [waits('ivy'), done, waits('fern'), ...Array.from({ length: 6 }, () => done)];
+  await staged(page, 'the agent', (steps) => window.boot(steps), steps);
+  const seen = await staged(page, 'the folders', async () => {
+    const sessions = '/tmp/agent-sessions';
+    const run = async (command, user) => {
+      const { stdout, stderr } = await window.sh(command, user);
+      return (stdout + stderr).trimEnd();
+    };
+    const holds = async (command, what) =>
+      when([every(100)], async () => (await window.sh(command)).status === 0, what);
+    const out = { ended: [] };
+    for (const [name, transcript] of [
+      ['ivy', ''],
+      ['fern', `; echo kept > ${sessions}/scoop-fern/old.md`],
+    ]) {
+      const ran = run(`agent --name ${name} --prompt "Look"; echo $?`, 'cone');
+      await holds(`test -e /home/scoop-${name}/here`, `${name} at work`);
+      await run(`mkdir ${sessions}/scoop-${name}${transcript}; touch /home/scoop-${name}/go`);
+      out.ended.push(await ran);
+      await holds(`test ! -e ${SPOOLS}/scoop-${name}`, `the end of ${name}’s folder`);
+    }
+    await holds(`test ! -e ${sessions}/scoop-ivy`, 'the end of ivy’s empty sessions folder');
+    out.transcript = await run(`cat ${sessions}/scoop-fern/old.md`);
+    await run('agent --async --name elm --prompt "Look"', 'cone');
+    await holds(`test -d ${SPOOLS}/scoop-elm/out`, 'elm’s folder');
+    await when([every(100)], () => !window.agent.busy('scoop:elm'), 'the end of elm’s turn');
+    out.left = await run(`
+      cd ${SPOOLS} && touch scoop-elm/mark root/mark cone/mark scoop-file &&
+      mkdir -p /kept/in scoop-old/in cone-9 notes && echo kept > /kept/file &&
+      echo old > scoop-old/in/request && chown -R scoop-elm:scoop-elm scoop-old &&
+      ln -s /kept scoop-link && ln -s /nowhere cone-8`);
+    await window.owner.restart();
+    await window.connect();
+    await holds(
+      `cd ${SPOOLS} && for at in scoop-old cone-9 scoop-link cone-8; do [ ! -e $at ] && [ ! -L $at ] || exit 1; done`,
+      'the end of the folders left behind'
+    );
+    out.stay = await run(`cd ${SPOOLS} && ls -d * */mark`);
+    out.kept = await run('ls /kept; cat /kept/file');
+    out.elm = await run('agent list > /dev/null; echo $?', 'scoop-elm');
+    return out;
+  });
+  assert.deepEqual(seen.ended, ['Done.\n0', 'Done.\n0']);
+  assert.equal(seen.transcript, 'kept');
+  assert.equal(seen.left, '');
+  assert.deepEqual(seen.stay.split('\n'), [
+    'cone',
+    'cone/mark',
+    'notes',
+    'root',
+    'root/mark',
+    'scoop-elm',
+    'scoop-elm/mark',
+    'scoop-file',
+  ]);
+  assert.equal(seen.kept, 'file\nin\nkept');
+  assert.equal(seen.elm, '0');
+  assert.deepEqual(page.errors, []);
+});
+
 test('a skill that can’t be read is reported if its home is there, and not if it belonged to a scoop that ended while SLICC was reading', {
   timeout: 240000,
 }, async (t) => {

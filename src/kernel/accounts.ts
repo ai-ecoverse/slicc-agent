@@ -73,7 +73,8 @@ export function createAccounts(
   agents: () => Agents | undefined,
   mode: UsersMode = 'off',
   groups?: KernelGroups,
-  warn: (message: string) => void = (message) => console.warn(message)
+  warn: (message: string) => void = (message) => console.warn(message),
+  retired: (user: string) => Promise<void> = async () => undefined
 ): Accounts {
   const added = new Map<string, { name: string; group: string | null; ready: Promise<void> }>();
   let chain: Promise<void> = Promise.resolve();
@@ -107,10 +108,14 @@ export function createAccounts(
     });
     return ready;
   };
+  const remove = async (name: string) => {
+    await pool.users.remove(name).catch(() => false);
+    await retired(name);
+  };
   const retire = async (agentId: string, name: string) => {
     added.delete(agentId);
     await pool.drop(agentId);
-    await pool.users.remove(name).catch(() => false);
+    await remove(name);
   };
   const reconcile = async (stale: readonly string[] = []) => {
     const want = wanted(state());
@@ -124,7 +129,7 @@ export function createAccounts(
       ([a], [b]) => Number(a.startsWith(CONE_PREFIX)) - Number(b.startsWith(CONE_PREFIX))
     );
     for (const [agentId, entry] of scoopsFirst) await retire(agentId, entry.name);
-    for (const name of stale) await pool.users.remove(name).catch(() => false);
+    for (const name of stale) await remove(name);
   };
   const queue = (run: () => Promise<void>) => {
     chain = chain.then(run, run);
