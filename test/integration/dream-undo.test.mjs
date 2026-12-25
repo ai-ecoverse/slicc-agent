@@ -594,6 +594,65 @@ for (const [at, skip, where] of [
     assert.deepEqual([seen.row, seen.folder], [['done', 'Filed.'], { 'a.md': 'x' }]);
   });
 
+test("dreams: a look for left-over copies that began before a dream doesn't remove that dream's copy", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the look that is late',
+    async (given) => {
+      let held;
+      let released = false;
+      const looked = [];
+      window.guard = (port) => {
+        const { port1, port2 } = new MessageChannel();
+        const asked = new Set();
+        port1.onmessage = ({ data, ports }) => {
+          const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+          if (released && script.includes(given.key)) asked.add(data.id);
+          if (!held && script.includes('=~ ^[0-9a-f]')) held = () => port.postMessage(data, ports);
+          else port.postMessage(data, ports);
+        };
+        port.onmessage = ({ data, ports }) => {
+          if (asked.delete(data?.id)) looked.push(data.id);
+          port1.postMessage(data, ports);
+        };
+        return port2;
+      };
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      await when([every(50)], () => held !== undefined, 'the look at the start');
+      await window.closeGate('looked');
+      await window.sh('memory dream', 'cone');
+      const copy = `/var/lib/slicc/agent/dreams/${given.key}`;
+      await window.atWork(`cat ${copy}/bundle/a.md`, 'new\n', 'the dream');
+      released = true;
+      held();
+      await when([every(50)], () => looked.length > 0, 'the late look');
+      await window.dreams();
+      const kept = (await window.sh(`[ -e ${copy}/ready ]`)).status === 0;
+      await window.openGate('looked');
+      await window.ended();
+      const out = { kept, row: await window.row(), folder: await window.inFolder() };
+      await window.owner.release();
+      return out;
+    },
+    {
+      ...given(
+        {
+          kb: '/home/cone/kb',
+          dream: 'echo new > a.md; cat /tmp/looked',
+          files: { 'a.md': 'a' },
+        },
+        'late'
+      ),
+      extra: [],
+      key: keyOf('/home/cone/kb'),
+    }
+  );
+  assert.deepEqual(seen, { kept: true, row: ['done', 'Filed.'], folder: { 'a.md': 'new' } });
+});
+
 test("dreams: a dream's copy that is left over although no dream runs is removed at the next start, and keeps no old note from going back", async (t) => {
   const page = await opened(t);
   const seen = await staged(

@@ -28,7 +28,7 @@ import { firstTold, NotSaved, pruneSaved } from './saved.ts';
 import { textIf } from './script.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
 import type { Outcome } from './state.ts';
-import { sweepKey } from './sweep.ts';
+import { inTurn, sweepKey } from './sweep.ts';
 import { dropCopy, type Kept, writeBack } from './write.ts';
 
 type Wrote = { ok: true } | { ok: false; error: { message: string } };
@@ -130,7 +130,9 @@ export async function stageBundle(
   const { bundle, from } = site;
   try {
     const env = await kernel.user(bundle, job.cone);
-    await dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT);
+    await inTurn(kernel.root, bundle.key, () =>
+      dropCopy(kernel.root, copyOf(bundle, from), BACKGROUND_CONTEXT)
+    );
     const all = await sweepKey(kernel.root, bundle.key, BACKGROUND_CONTEXT);
     const left = all.filter(({ settled }) => !settled);
     const pending = left.find(({ other }) => !other);

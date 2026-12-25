@@ -148,7 +148,7 @@ export function setupDreams(
     cancel();
     waiting = true;
     const left = kernel?.users
-      ? await sweepHidden(kernel.root, context, await runningKey(context))
+      ? await sweepHidden(kernel.root, context, () => runningKey(context))
       : [];
     waiting = left.length > 0;
     if (left.some(({ away }) => away))
