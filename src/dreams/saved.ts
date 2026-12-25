@@ -29,6 +29,9 @@ export const UNDONE =
 export const otherText = (dir: string) =>
   `not every old file is back, because another folder is there now: SLICC writes none of them into that one, and puts them back when the right one is there again; to give them up instead, remove this saved folder: sudo rm -r ${dir}`;
 
+export const UNTIDY =
+  'SLICC still has to tidy up after this dream, so no dream starts there yet, and a note somebody changed during it may still be in the hidden folder: SLICC tries again when it starts and when the cone has been quiet; the folder must be open and writable and have space';
+
 export class NotSaved extends Error {}
 
 export function byParent(paths: readonly string[]): [string, string[]][] {
@@ -205,12 +208,13 @@ export async function noteBeside(
 }
 
 const HELD = [
-  'held= named= unsure=',
+  'held= named= unsure= owed=',
   `for at in hidden/${HIDDEN}*; do`,
   '  mapfile -d "" -t of < "$at"',
   `  if ! ${isWhole(RECORD)}; then key=\${at#hidden/${HIDDEN}} unsure+=" \${key%%-*} "; continue; fi`,
   '  named+="${of[4]} "',
   '  [ "${of[0]}" = settled ] || held+="${of[4]} "',
+  '  [ "${of[0]}" != undo ] || owed+="${of[4]} "',
   'done',
   `holds() { [[ "$held" == *"/$1 "* || "$unsure" == *" \${1%%-*} "* ]]; }`,
 ];
@@ -249,7 +253,7 @@ async function rowsOf(shell: Shell, context: Context): Promise<Row[]> {
     ...HELD,
     `for dir in *${SAVED}*; do`,
     '  [ -e "$dir/complete" ] || continue',
-    '  if holds "$dir"; then undone=yes; [ ! -e "$dir/other" ] || undone=other; else undone=; fi',
+    '  if holds "$dir"; then undone=tidying; [[ "$owed" != *"/$dir "* && "$unsure" != *" ${dir%%-*} "* ]] || undone=yes; [ ! -e "$dir/other" ] || undone=other; else undone=; fi',
     `  printf '%s\\0' "\${dir##*${SAVED}}" "$(< "$dir/folder")" "$dir" "$undone"`,
     '  if [ -e "$dir/beside" ]; then cat -- "$dir/beside"; fi',
     "  printf '\\0'",
@@ -282,7 +286,9 @@ export async function savedRows(shell: Shell | undefined, context: Context): Pro
       `kb ${folder}`,
       new Date(Number(at) * 1000).toISOString(),
       dir,
-      ...(undone ? [undone === 'other' ? otherText(dir) : UNDONE] : []),
+      ...(undone
+        ? [undone === 'other' ? otherText(dir) : undone === 'tidying' ? UNTIDY : UNDONE]
+        : []),
       ...(beside.length ? [`put back beside newer files: ${beside.join(', ')}`] : []),
     ]
       .map(plainRow)

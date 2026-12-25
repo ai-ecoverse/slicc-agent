@@ -655,6 +655,59 @@ for (const [at, skip, where] of [
     assert.deepEqual([seen.row, seen.folder], [['done', 'Filed.'], { 'a.md': 'x' }]);
   });
 
+test("dreams: when SLICC can't even look for its hidden folder for a while after a finished dream, the dream is done and says nothing about old files, and a later look tidies up", async (t) => {
+  const page = await opened(t);
+  const seen = await staged(
+    page,
+    'the folder that is not found',
+    async (given) => {
+      let ended = false;
+      let refusing = true;
+      let refused = 0;
+      window.guard = (port) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data, ports }) => {
+          const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+          ended ||= script.includes('/done.part');
+          if (ended && refusing && /if \[ -d '[^']*\/\.slicc-dream/.test(script)) {
+            refused += 1;
+            port1.postMessage({ id: data.id, error: 'EAGAIN: try again', code: 'EAGAIN' });
+          } else port.postMessage(data, ports);
+        };
+        port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+        return port2;
+      };
+      window.kb = given.kb;
+      await window.bootFolder(given);
+      await window.fill(given.files);
+      await window.sh('memory dream', 'cone');
+      await window.ended();
+      const row = await window.row();
+      const between = Object.keys(await window.inFolder()).filter((path) => !path.startsWith('.'));
+      const saved = await window.savedLine();
+      refusing = false;
+      await window.owner.restart();
+      await when([every(200)], async () => (await window.hiddenIn()).length === 0, 'the tidying');
+      const folder = await window.inFolder();
+      await window.owner.release();
+      return { refused, row, between, folder, saved };
+    },
+    given(
+      {
+        dream: 'rm gone.md; mv old.md new.md',
+        files: { 'a.md': 'a', 'gone.md': 'gone', 'old.md': 'text' },
+      },
+      'not-found'
+    )
+  );
+  assert.ok(seen.refused >= 3);
+  assert.deepEqual(seen.row, ['done', 'Filed.']);
+  assert.doesNotMatch(seen.saved, /not every old file/);
+  assert.match(seen.saved, /\tSLICC still has to tidy up after this dream/);
+  assert.deepEqual(seen.between.sort(), ['a.md', 'new.md']);
+  assert.deepEqual(seen.folder, { 'a.md': 'a', 'new.md': 'text' });
+});
+
 test("dreams: when SLICC can't read its hidden folder after a finished dream, a removed note stays removed and a renamed one isn't there twice, and the next look tidies up", async (t) => {
   const page = await opened(t);
   const seen = await staged(

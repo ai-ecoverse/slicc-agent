@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
-import { NotTidied, putBack, returned, settleHidden, tidied } from './back.ts';
+import { NotBack, putBack, returned, settleHidden, tidied } from './back.ts';
 import { type Copy, isOpen, lockOf, removeCopy, sealScript } from './copy.ts';
 import {
   asOwner,
@@ -19,7 +19,7 @@ import { run, type Shell } from './kernel.ts';
 import { keepingLines } from './lines.ts';
 import { landedNote } from './note.ts';
 import { changedBy, loose, type Plan, planOf, type Step, unseenIn, type Why } from './plan.ts';
-import { CLOSED, knows, OtherFolder, otherFolder, proofMade, proven } from './same.ts';
+import { CLOSED, knows, otherFolder, proofMade, proven } from './same.ts';
 import { byParent, HIDDEN, modesOf, nameOf, newSaved, RECORD, save, savedIn } from './saved.ts';
 import {
   batched,
@@ -490,8 +490,8 @@ async function cleared(
     if (done) await tidied(shell, undoing(copy, saved), context).catch(() => undefined);
     return { beside, pending: '' };
   } catch (error) {
-    const owed = !done || !(error instanceof OtherFolder || error instanceof NotTidied);
-    return { beside, pending: owed ? (error as Error).message : '' };
+    const missing = !done || error instanceof NotBack;
+    return { beside, pending: missing ? (error as Error).message : '' };
   }
 }
 
