@@ -44,6 +44,7 @@ import {
 import { GATE_REASONS, runTaints, workOf } from './guard.ts';
 import { countingPrograms, TOO_MANY } from './limits.ts';
 import { type Opening, openingOf } from './opening.ts';
+import { guestRuns } from './runs.ts';
 import { GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
 
 export type Route = (
@@ -87,7 +88,7 @@ export interface GuestAccountsOptions {
   pool: UserClients | undefined;
   client: KernelClient;
   root: SliccKernelEnv;
-  harness: Promise<Pick<Harness, 'snapshot' | 'submission'>>;
+  harness: Promise<Pick<Harness, 'snapshot' | 'submission' | 'watchDoc'>>;
   scrub: Scrub;
   now?: () => number;
   countMs?: number | undefined;
@@ -142,28 +143,45 @@ function pausing() {
   };
 }
 
+async function rested(rests: Map<string, Promise<unknown>>, key: string) {
+  let known: Promise<unknown> | undefined;
+  while (known !== rests.get(key)) {
+    known = rests.get(key);
+    await known;
+  }
+}
+
+type Stop = (account: Account) => Promise<unknown>;
+
 function settingAside(
   rests: Map<string, Promise<unknown>>,
-  stop: (account: Account) => Promise<unknown>
-): Pick<GuestAccounts, 'aside' | 'busy'> {
+  closed: Stop,
+  sweep: Stop
+): Pick<GuestAccounts, 'aside' | 'busy'> & { swept(seat: Pick<Seat, 'id'>): Promise<void> } {
   const waiting = new Map<string, number>();
   const count = (id: string, by: number) => waiting.set(id, (waiting.get(id) ?? 0) + by);
+  const stop = async (account: Account) => {
+    await closed(account);
+    await sweep(account);
+  };
+  const after = async <T>(seat: Pick<Seat, 'id'>, first: Stop, work: () => Promise<T>, by = 1) => {
+    count(seat.id, by);
+    const account = await accountOf(seat.id);
+    const before = Promise.resolve(rests.get(account.key));
+    const going = before
+      .then(() => first(account))
+      .then(work)
+      .finally(() => count(seat.id, -by));
+    rests.set(
+      account.key,
+      going.catch(() => undefined)
+    );
+    return going;
+  };
   return {
     busy: ({ id }) => (waiting.get(id) ?? 0) > 0,
-    async aside(seat, work) {
-      count(seat.id, 1);
-      const account = await accountOf(seat.id);
-      const before = Promise.resolve(rests.get(account.key));
-      const going = before
-        .then(() => stop(account))
-        .then(work)
-        .finally(() => count(seat.id, -1));
-      rests.set(
-        account.key,
-        going.catch(() => undefined)
-      );
-      return going;
-    },
+    aside: (seat, work) => after(seat, stop, work),
+    swept: (seat) => after(seat, sweep, async () => undefined, 0),
   };
 }
 
@@ -357,11 +375,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const { described, ...telling } = describing(homeOf);
   const connect = async (seat: Seat, open: Opened): Promise<Connected> => {
     const account = await prepared(seat);
-    let known: Promise<unknown> | undefined;
-    while (known !== rests.get(account.key)) {
-      known = rests.get(account.key);
-      await known;
-    }
+    await rested(rests, account.key);
     const [agentId, user, limits] = open(account);
     const made = await users.client(agentId, user, limits);
     pause(seat.id);
@@ -386,8 +400,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     userOf: async (seat) => (await named(await accountOf(seat)))[0],
     tooMany: (seat) => halt(seat, TOO_MANY),
   });
-  const apart = settingAside(rests, async (account) => {
-    await closed(account);
+  const { swept, ...apart } = settingAside(rests, closed, async (account) => {
     const own = await named(account);
     if (own.length) await stopPrograms(client, ownedBy(own), BACKGROUND_CONTEXT);
   });
@@ -398,6 +411,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   };
   const seatsIn = async (context: Context) =>
     (await (await options.harness).snapshot(GuestsDoc, context))?.seats ?? {};
+  const runs = guestRuns(options.harness, swept);
   const { quieted, ...opening } = openingOf({
     active,
     root: client,
@@ -440,6 +454,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       );
       if ('why' in found) return refusing(own, found.why);
       try {
+        await awaitWithContext(runs.claim(found.seat.id, id), context);
         const { account, client: theirs } = await work(found.seat, context);
         const { home } = account;
         const route = { client: theirs, home, cwd: home, tmp: `${home}/tmp` };
@@ -491,6 +506,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       if (!active) return;
       const account = await accountOf(seat.id);
       gone.add(account.key);
+      runs.forget(seat.id);
       await ready.get(account.key)?.catch(() => undefined);
       await closed(account);
       programs.leave(seat.id);

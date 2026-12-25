@@ -386,6 +386,7 @@ test("a guest's programs have no sudo, crontab, SLICC commands or internet, also
       ),
       bash('node -e "fetch(\'https://example.com/a\').then((r) => r.text()).then(console.log)"'),
       tool('memory_write', { scope: 'own', section: 'a', title: 'b', body: 'c' }),
+      bash('while [ ! -e ~/late.done ]; do sleep 0.2; done'),
       answer('Guest done.'),
     ],
   });
@@ -479,10 +480,12 @@ test('a seat also ends when it expires, when its cone is deleted, and at the nex
   await boot(page, {
     seats: [],
     tools: 'off',
-    steps: [1, 2, 3].flatMap((n) => [
-      bash(`sleep ${n}00 > /dev/null 2>&1 & disown; echo started`),
-      answer(`Guest ${n}.`),
-    ]),
+    steps: [
+      bash('sleep 100 > /dev/null 2>&1 & disown; echo started'),
+      { hold: true },
+      bash('echo started'),
+      answer('Guest 2.'),
+    ],
   });
   const seen = await staged(page, 'four ends', async () => {
     const { local, seat, ask, said, userOf, until, running, root, start, stop } = r;
@@ -497,14 +500,13 @@ test('a seat also ends when it expires, when its cone is deleted, and at the nex
     const [short, closed, deleted] = await Promise.all(['Short', 'Closed', 'Deleted'].map(userOf));
     await seat('Short', { expiresAt: Date.now() + 12_000 });
     await ask('Short', 'One.');
-    await said('Guest 1.');
+    await until(async () => (await running(short)).includes('sleep 100'), 'the program');
     out.short = await running(short);
     await none(short);
     stage('SLICC closes after the end was written down');
     await seat('Closed');
     await ask('Closed', 'Two.');
     await said('Guest 2.');
-    out.closed = await running(closed);
     await stop();
     const file = `/var/lib/slicc/agent/guests/${closed.slice(6)}.json`;
     await root(`echo '{"v":1,"cone":"cone","expiresAt":0}' > ${file}`);
@@ -512,6 +514,8 @@ test('a seat also ends when it expires, when its cone is deleted, and at the nex
       user: closed,
       tag: 'left',
     });
+    await until(async () => (await running(closed)).includes('sleep 500'), 'the program');
+    out.closed = await running(closed);
     await root(`echo '* * * * * true' | crontab -u ${closed} -`);
     r.guests = {};
     await start();
@@ -533,7 +537,7 @@ test('a seat also ends when it expires, when its cone is deleted, and at the nex
     return out;
   });
   assert.deepEqual(seen.short, ['sleep 100']);
-  assert.deepEqual(seen.closed, ['sleep 200']);
+  assert.deepEqual(seen.closed, ['sleep 500']);
   assert.deepEqual(seen.seats, []);
   assert.equal(seen.after, '{"v":1,"cone":"cone-2","expiresAt":0}');
 });
@@ -721,7 +725,7 @@ for (const old of ['kernel', 'bios', 'page'])
     assert.equal(seen.approvals, 0);
   });
 
-test("two guests can't touch each other's files or programs, and a guest's message waits for a run of its own", async (t) => {
+test("two guests can't touch each other's files or the owner's programs, a guest's programs end with their request, and a guest's message waits for a run of its own", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
     seats: [],
@@ -731,7 +735,12 @@ test("two guests can't touch each other's files or programs, and a guest's messa
       { ...answer('First.'), gate: 'first' },
       bash('id -un'),
       answer('Mine.'),
-      bash('id -un; ls /home/guest-*; for pid in {900..1400}; do kill $pid; done 2> /dev/null'),
+      {
+        ...bash(
+          'id -un; ls /home/guest-*; for pid in {900..1400}; do kill $pid; done 2> /dev/null'
+        ),
+        gate: 'second',
+      },
       answer('Second.'),
     ],
   });
@@ -752,9 +761,11 @@ test("two guests can't touch each other's files or programs, and a guest's messa
     await until(() => r.local.views.value.cone.docs['pi.inbox']?.items?.length === 1, 'the queue');
     r.worker.postMessage({ gate: 'first' });
     await said('First.');
-    await until(async () => (await running(anna)).includes('sleep 700'), 'what Anna left');
+    await until(async () => !(await running(anna)).length, "Anna's programs to end");
+    const pid = Number(await r.as('cone', 'sleep 701 > /dev/null 2>&1 & echo $!; disown'));
+    r.worker.postMessage({ gate: 'second' });
     await said('Second.');
-    const out = { anna, ben, waits, results: results(), left: await running(anna) };
+    const out = { anna, ben, waits, pid, results: results(), left: await running('cone') };
     out.order = r.local.views.value.cone.entries
       .filter(({ kind }) => ['pi.user', 'slicc.guest-input'].includes(kind))
       .map(({ kind, data }) => data?.name ?? kind);
@@ -768,7 +779,8 @@ test("two guests can't touch each other's files or programs, and a guest's messa
   assert.equal(mine, 'cone\n');
   assert.ok(second.startsWith(`${seen.ben}\n`), second);
   assert.match(second, new RegExp(`cannot open directory '/home/${seen.anna}'`));
-  assert.deepEqual(seen.left, ['sleep 700']);
+  assert.ok(seen.pid >= 900 && seen.pid <= 1400, String(seen.pid));
+  assert.ok(seen.left.includes('sleep 701'), JSON.stringify(seen.left));
 });
 
 test('an owner without guests notices nothing: no user, file or connection is made', async (t) => {
@@ -807,7 +819,7 @@ for (const [how, more, end] of [
       steps: [
         bash('echo mine > a.txt; sleep 800 > /dev/null 2>&1 & disown; echo started'),
         tool('read', { path: `/home/${cone}/a.txt` }),
-        answer('Guest done.'),
+        { hold: true },
       ],
     });
     const seen = await staged(
@@ -840,16 +852,23 @@ for (const [how, more, end] of [
           return answers;
         };
         const out = { results: results(cone), before: await both(), left: await running(user) };
+        const closing = () =>
+          until(
+            async () => !Object.keys(await tried(work, paths[work])).length,
+            'its connection to close'
+          );
         r.broken = end === 'broken';
         if (end === 'revoke' || end === 'broken') await r.revoke('Anna');
         if (end === 'discard') {
           const { id } = await local.control.freeze(cone, BACKGROUND_CONTEXT);
           await until(async () => !(await running(user)).length, 'its programs to stop');
+          await closing();
           out.frozen = [local.guests.value.length, ...(await both())];
           await local.control.discard(id, BACKGROUND_CONTEXT);
         }
         await until(() => !local.guests.value.length, 'the end of the seat');
         await until(async () => !(await running(user)).length, 'its programs to end');
+        await closing();
         await root(`rm -f /home/${user}/a.txt.*`);
         out.after = await both();
         out.running = await running(user);
@@ -975,21 +994,20 @@ test('a guest works on after their cone was frozen and thawed', async (t) => {
   await boot(page, {
     extra: [['recall', '']],
     steps: [
-      bash('echo kept > a.txt; sleep 900 > /dev/null 2>&1 & disown; echo started'),
+      bash('echo kept > a.txt; echo started'),
       answer('First.'),
       bash('id -un; cat a.txt'),
       answer('Second.'),
     ],
   });
   const seen = await staged(page, 'a thawed cone', async () => {
-    const { ask, allow, said, until, results, running, userOf, local } = r;
+    const { ask, allow, said, until, results, userOf, local } = r;
     const user = await userOf('Anna');
     await ask('Anna', 'One.');
     await allow();
     await said('First.');
-    const out = { user, before: await running(user) };
+    const out = { user };
     const { id } = await local.control.freeze('cone', BACKGROUND_CONTEXT);
-    await until(async () => !(await running(user)).length, 'its programs to stop');
     out.seats = local.guests.value.map(({ label }) => label);
     await local.control.thaw(id, BACKGROUND_CONTEXT);
     await until(() => local.views.value?.cone, 'the thawed cone');
@@ -1000,9 +1018,54 @@ test('a guest works on after their cone was frozen and thawed', async (t) => {
     await r.stop();
     return out;
   });
-  assert.deepEqual(seen.before, ['sleep 900']);
   assert.deepEqual(seen.seats, ['Anna']);
   assert.equal(seen.results.at(-1), `${seen.user}\nkept\n`);
+});
+
+test("a guest's programs end with their request, also in the background, with nohup or setsid, or started by a job, while the owner's keep running and the guest's next request works", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    packages: NODE,
+    steps: [
+      bash(
+        [
+          'sleep 801 > /dev/null 2>&1 & disown',
+          'nohup sleep 802 > /dev/null 2>&1 &',
+          `node -e "require('child_process').spawn('sleep', ['803'], { detached: true, stdio: 'ignore' }).unref()"`,
+          '(sleep 804 > /dev/null 2>&1 & disown) &',
+          'echo started',
+        ].join('\n')
+      ),
+      bash('id -un'),
+      answer('First.'),
+      bash('id -un; echo next'),
+      answer('Second.'),
+    ],
+  });
+  const seen = await staged(page, "the end of a guest's request", async () => {
+    const { ask, allow, said, until, results, running, userOf, as } = r;
+    const user = await userOf('Anna');
+    const theirs = async () => (await running(user)).filter((line) => /sleep 80\d$/.test(line));
+    await as('cone', 'sleep 905 > /dev/null 2>&1 & disown');
+    await ask('Anna', 'One.');
+    await allow();
+    await until(async () => (await theirs()).length === 4, 'the four programs');
+    await until(r.pending, 'the next review');
+    const out = { user, waiting: (await theirs()).sort() };
+    await allow();
+    await said('First.');
+    await until(async () => !(await running(user)).length, 'its programs to end');
+    out.owner = await running('cone');
+    await ask('Anna', 'Two.');
+    await allow();
+    await said('Second.');
+    out.results = results();
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.waiting, ['sleep 801', 'sleep 802', 'sleep 803', 'sleep 804']);
+  assert.ok(seen.owner.includes('sleep 905'), JSON.stringify(seen.owner));
+  assert.equal(seen.results.at(-1), `${seen.user}\nnext\n`);
 });
 
 test("a guest's run that a restart interrupts goes on over a new connection once SLICC has ended the guest's old programs, and its tools are refused while that fails", async (t) => {

@@ -142,6 +142,56 @@ test("a background job with a guest's mark that calls agent after the run ended 
   assert.equal(seen.ran, false);
 });
 
+test("a run with a guest's mark that follows another at once waits until that run's programs have ended, and its own run until it ends", async (t) => {
+  const page = await chrome.page(t);
+  const waiting = (n) =>
+    `bash sleep 81${n} > /dev/null 2>&1 & disown; while [ ! -e /tmp/go${n} ]; do sleep 0.2; done`;
+  const left = `agent --async --name helper --prompt '${waiting(1)}'; agent send helper --follow-up '${waiting(2)}'`;
+  await boot(page, { steps: [bash('sleep 3'), answer('Left.')] });
+  const seen = await staged(
+    page,
+    "two runs with a guest's mark, one after the other",
+    async (left) => {
+      const { until, open, guest, send, said, decide, sh, kernel } = globalThis.r;
+      await open();
+      const anna = await guest();
+      await send(anna, 'Leave a job behind.');
+      await decide('once');
+      await globalThis.r.left(left);
+      await until(() => said().includes('Left.'), 'the guest run to end');
+      const { attachKernel } = await import(
+        '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js'
+      );
+      const running = async () => {
+        const { uid } = (await kernel.users.list()).find(({ name }) => name.startsWith('guest-'));
+        const client = await attachKernel(await kernel.connect());
+        const table = await client.ps();
+        await client.close();
+        return table
+          .filter((row) => row.uid === uid && row.state !== 'Z')
+          .map(({ argv }) => argv.join(' '))
+          .filter((line) => /^sleep 81\d$/.test(line));
+      };
+      const out = { asked: [await decide('once')] };
+      await until(async () => (await running()).includes('sleep 811'), 'the first program');
+      await sh('touch /tmp/go1; chmod 644 /tmp/go1');
+      out.asked.push(await decide('once'));
+      await until(async () => (await running()).includes('sleep 812'), 'the second program');
+      out.during = await running();
+      await sh('touch /tmp/go2; chmod 644 /tmp/go2');
+      await until(async () => !(await running()).length, 'the programs to end');
+      await anna.close();
+      return out;
+    },
+    left
+  );
+  assert.deepEqual(seen.asked, [
+    'sleep 811 > /dev/null 2>&1 & disown; while [ ! -e /tmp/go1 ]; do sleep 0.2; done',
+    'sleep 812 > /dev/null 2>&1 & disown; while [ ! -e /tmp/go2 ]; do sleep 0.2; done',
+  ]);
+  assert.deepEqual(seen.during, ['sleep 812']);
+});
+
 test("a crontab line a program with a guest's mark installs fires after the run as a gated cron lick: the cone run it starts has its bash asked", async (t) => {
   const page = await chrome.page(t);
   const install =
