@@ -2,6 +2,7 @@ import type { ModelRef } from '@earendil-works/pi-durable';
 import { type Allow, allowOf } from './allow.ts';
 
 export const DEFAULT_DREAM_IDLE_MINUTES = 480;
+export const LARGE_DAYS = 7;
 
 export type AllowChanges = { tools?: unknown; commands?: unknown };
 

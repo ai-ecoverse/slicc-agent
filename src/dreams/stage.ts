@@ -6,7 +6,17 @@ import type { Line } from '../memory/extract.ts';
 import { MemoryOriginDoc } from '../memory/origin.ts';
 import type { Host } from '../memory/prompt.ts';
 import type { Place } from '../memory/store.ts';
-import { type Copy, copyOf, type From, makeCopy, mounted, removeCopy, resultAt } from './copy.ts';
+import {
+  type Copy,
+  copyOf,
+  type From,
+  filesIn,
+  makeCopy,
+  mounted,
+  removeCopy,
+  resultAt,
+  TooLarge,
+} from './copy.ts';
 import { PENDING } from './hidden.ts';
 import {
   type Bundle,
@@ -22,7 +32,7 @@ import {
   TEMP,
   Unavailable,
 } from './kernel.ts';
-import { AGAIN, landedNote, notBack } from './note.ts';
+import { AGAIN, landedNote, notBack, untidy } from './note.ts';
 import type { DreamInput, Job } from './prompts.ts';
 import { firstTold, NotSaved, pruneSaved } from './saved.ts';
 import { textIf } from './script.ts';
@@ -38,6 +48,8 @@ export async function written(result: Promise<Wrote>): Promise<void> {
   if (!done.ok) throw new Error(done.error.message);
 }
 
+const FEWER = 0.9;
+
 export type Staged = { input: DreamInput; owner: string; waiting: string[] } | Problem;
 
 export type Staging = {
@@ -47,6 +59,7 @@ export type Staging = {
   memory: string;
   from: number;
   lines: readonly Line[];
+  large?: number;
 };
 
 export async function linesSince(
@@ -137,10 +150,16 @@ export async function stageBundle(
     const left = all.filter(({ settled }) => !settled);
     const pending = left.find(({ other }) => !other);
     if (pending) {
-      const where = pending.saved ? ` They are in ${pending.saved}/files.` : '';
-      throw Object.assign(new Error(`${notBack(from.live, pending.why)}${where}`), {
-        code: 'not back',
-      });
+      const { why, hidden, saved, undo } = pending;
+      const where = saved ? ` They are in ${saved}/files.` : '';
+      const said = undo
+        ? `${notBack(from.live, why)}${where}`
+        : untidy(from.live, why, hidden, saved);
+      throw Object.assign(new Error(said), { code: 'not back' });
+    }
+    if (staging.large !== undefined) {
+      const files = await filesIn(kernel.root, from.live, context);
+      if (files > staging.large * FEWER) throw new TooLarge(from.live, files, false);
     }
     const copy = await makeCopy(kernel.root, bundle, from, context);
     const staged = await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);

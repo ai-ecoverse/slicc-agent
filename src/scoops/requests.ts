@@ -147,7 +147,13 @@ export function controlPlane(
         );
       }
     }
-    if (!(await publish(code))) throw new Error(`couldn't place ${codePath}`);
+    if (!(await publish(code))) {
+      for (const kind of ['out', 'err'])
+        await env.remove(`${responses}/${id}.${kind}`, { force: true }, context);
+      const told = await env.renameFile(`${requests}/${id}`, `${responses}/${id}.unsaid`, context);
+      if (!told.ok) throw new Error(`couldn't place ${codePath}`);
+      return;
+    }
     await env.remove(`${requests}/${id}`, { force: true }, context);
     await env.remove(`${responses}/${id}.ack`, { force: true }, context);
     await options.mirror?.(context).catch(() => undefined);

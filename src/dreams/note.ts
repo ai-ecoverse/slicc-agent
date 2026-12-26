@@ -1,5 +1,5 @@
 import type { Why } from './plan.ts';
-import { SAVED_DAYS } from './saved.ts';
+import { SAVED_DAYS, untidyText } from './saved.ts';
 import type { Landed } from './write.ts';
 
 export const NAMED = 10;
@@ -24,7 +24,10 @@ const REASONS: [Why, (live: string) => string][] = [
 ];
 
 export const notBack = (live: string, why: string): string =>
-  `Not every old file was back in ${live}: ${why}. SLICC puts them back when it starts and when the cone has been quiet, and starts no dream there before. The folder must be open and writable and have space.`;
+  `Not every old file was back in ${live}: ${why}. SLICC tries to put them back every 5 minutes and when it starts, and starts no dream there before. The folder must be open and writable and have space.`;
+
+export const untidy = (live: string, why: string, hidden: string, saved: string): string =>
+  `${why}. SLICC still has to tidy up in ${live} after the last dream ${untidyText(hidden, saved)}`;
 
 export function landedNote(live: string, result: Landed): string {
   const { left, lost, gone, beside, pending, saved, stopped } = result;

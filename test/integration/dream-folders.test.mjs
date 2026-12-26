@@ -711,3 +711,117 @@ test('dreams: a dream files notes whose paths are about as long as a path can be
   const seen = await longPaths(page, 1, '^done\tcone\tkb /home/cone/kb\t\\S+\tFiled\\.$');
   assert.deepEqual(seen, { saved: '1\n', folder: 'kept.md\nnew.md\n' });
 });
+
+const SLOW_CP = [
+  '#!/bin/bash',
+  'PATH=/usr/bin; echo x >> /tmp/cps',
+  '[ ! -e /tmp/slow ] || sleep 600',
+  'exec cp "$@"',
+].join('\n');
+
+const slowly = () => {
+  window.slowCopies = async (given) => {
+    await window.bootFolder(given);
+    await window.sh(
+      `mkdir -p /usr/local/bin; : > /tmp/cps; : > /tmp/slow; chmod 666 /tmp/cps; printf '%s' '${given.cp}' > /usr/local/bin/cp; chmod 755 /usr/local/bin/cp`
+    );
+    await window.sh(
+      `mkdir -p ${given.kb}/sub/deep && cd ${given.kb} && touch {1..5}.md sub/{1..4}.md sub/deep/{1..3}.md .hidden`,
+      'cone'
+    );
+  };
+  window.copies = async () => Number((await window.sh('wc -l < /tmp/cps')).stdout);
+  window.outOfTime = async (n) => {
+    await when([every(200)], async () => (await window.copies()) === n, `copy ${n}`);
+    window.worker.postMessage({ over: 900_000 });
+  };
+  window.ended = async (what, matches) => {
+    const row = async () => (await window.dreams()).split('\n').find((line) => matches.test(line));
+    await when([every(200)], row, what);
+    return row();
+  };
+  window.nextDream = async (n) => {
+    const last = async () =>
+      (await window.dreams()).split('\n').find((line) => /^(done|failed|skipped)\t/.test(line));
+    const before = await last();
+    await window.connection.prompt('Go on.');
+    await when(
+      [every(200)],
+      async () => (await last()) !== before || (await window.copies()) > n,
+      'the next dream'
+    );
+    return { row: await last(), copies: await window.copies() };
+  };
+};
+
+const tooLarge = {
+  kb: '/mnt/kb/wiki',
+  host: true,
+  cp: SLOW_CP,
+  steps: Array(8).fill({ answer: 'Noted.' }),
+  prepare: `mkdir -p /etc/slicc/agent /mnt/kb && printf '%s' '${JSON.stringify({
+    ...QUIET,
+    dream: { idleMinutes: 0.03, memory: false, bundles: ['/mnt/kb/wiki'] },
+  })}' > /etc/slicc/agent/settings.json`,
+  extra: [['waits', '1']],
+};
+
+test('dreams: a folder that takes too long to copy is named with its number of files and what helps, later dreams there are skipped without copying, and one by hand tries again', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, slowly]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the large folder',
+    async (given) => {
+      await window.slowCopies(given);
+      await window.connection.prompt('Go on.');
+      await window.outOfTime(1);
+      const first = await window.ended('the first dream', / It has 12 files\. /);
+      const next = await window.nextDream(1);
+      const licks = window.licks();
+      await window.sh('rm /tmp/slow');
+      await window.sh('memory dream', 'cone');
+      const byHand = await window.ended('the one by hand', /^done\t|\tnothing new since its last/);
+      const copies = await window.copies();
+      await window.owner.release();
+      return { first, next, licks, byHand, copies };
+    },
+    tooLarge
+  );
+  const said =
+    /\tcopying \/mnt\/kb\/wiki takes longer than 15 minutes, so SLICC gave up\. It has 12 files\. .*list a smaller folder in dream\.bundles\. /;
+  assert.match(seen.first, said);
+  assert.match(seen.next.row, /^skipped\t/);
+  assert.match(seen.next.row, said);
+  assert.equal(seen.next.copies, 1);
+  assert.ok(seen.byHand);
+  assert.ok(seen.copies > 1);
+  assert.deepEqual(seen.licks, ["A knowledge-base dream can't run: /mnt/kb/wiki"]);
+});
+
+test('dreams: a folder that took too long to copy is tried again once it has clearly fewer files, and if that takes too long as well, its new number of files counts', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, slowly]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the smaller folder',
+    async (given) => {
+      await window.slowCopies(given);
+      await window.connection.prompt('Go on.');
+      await window.outOfTime(1);
+      await window.ended('the first dream', / It has 12 files\. /);
+      await window.sh(`rm ${given.kb}/{1..3}.md`, 'cone');
+      await window.connection.prompt('Go on.');
+      await window.outOfTime(2);
+      await window.ended('the second try', / It has 9 files\. /);
+      const next = await window.nextDream(2);
+      await window.owner.release();
+      return next;
+    },
+    tooLarge
+  );
+  assert.equal(seen.copies, 2);
+  assert.match(seen.row, /^skipped\t.* It has 9 files\. /);
+});

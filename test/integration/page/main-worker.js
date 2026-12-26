@@ -29,6 +29,19 @@ import { createMcpServer } from '../fixtures/mcp-server.mjs';
 import { seeded } from '../fixtures/seeds.mjs';
 
 const params = new URL(self.location.href).searchParams;
+const waits = new Map();
+if (params.has('waits')) {
+  const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
+  globalThis.setTimeout = (work, ms, ...more) => {
+    const id = set(work, ms, ...more);
+    if (ms >= 300_000) waits.set(id, { ms, work: () => work(...more) });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    waits.delete(id);
+    clear(id);
+  };
+}
 registerBunOAuthFlows();
 const logged = [];
 const shown = (value) => {
@@ -231,6 +244,12 @@ function codexTurn(request) {
   };
 }
 self.addEventListener('message', ({ data }) => {
+  if (data?.over)
+    for (const [id, { ms, work }] of [...waits])
+      if (ms === data.over) {
+        clearTimeout(id);
+        work();
+      }
   if (data?.device) device.mode = data.device;
   if (data?.revoke) device.revoked.add(data.revoke);
   if (data?.killGrant) self.fakeVault?.killGrant(data.killGrant);

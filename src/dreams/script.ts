@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
-import { CommandFailed, run, type Shell } from './kernel.ts';
+import { CommandFailed, run, type Shell, TimedOut } from './kernel.ts';
 
 export const COPY_SECONDS = 900;
 
@@ -65,6 +65,7 @@ export const isWhole = (entries: number) => `[ "\${of[${entries}]-}" = ${END} ]`
 
 export async function rooted(shell: Shell, script: string, failed: string, context: Context) {
   const done = await run(shell, script, context, COPY_SECONDS);
+  if (done.late) throw new TimedOut(failed, done.err);
   if (done.code !== 0) throw new CommandFailed(failed, done.err);
   return done.out;
 }
