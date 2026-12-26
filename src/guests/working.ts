@@ -10,7 +10,9 @@ const GONE = 'There is no such guest any more.';
 const UNKNOWN = "A guest works 'free' or 'asks'.";
 
 export interface WorkingOptions {
-  accounts: Pick<GuestAccounts, 'active' | 'possible' | 'possibleFor' | 'onPrograms'> | undefined;
+  accounts:
+    | Pick<GuestAccounts, 'active' | 'possible' | 'possibleFor' | 'onPrograms' | 'goOn'>
+    | undefined;
   policy(): GuestPolicy;
   policies: State<unknown> | undefined;
   write(
@@ -63,6 +65,7 @@ export function freeWork(options: WorkingOptions) {
         if (work === 'free') record.work = work;
         else delete record.work;
       });
+      if (kept && work === 'free') accounts?.goOn({ id });
       return { error: kept ? null : GONE };
     },
     async free(id: string, tool: string): Promise<boolean> {

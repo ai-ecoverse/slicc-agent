@@ -69,6 +69,7 @@ export interface GuestAccounts extends Omit<Opening, 'quieted'> {
   readonly possible: Pick<ReturnType<typeof possibilities>, 'general' | 'seats'>;
   possibleFor(seat: Pick<Seat, 'id'>): Promise<Possible>;
   onPrograms(listener: Watched): () => void;
+  goOn(seat: Pick<Seat, 'id'>): void;
   readonly active: boolean;
   readonly paused: State<Paused>;
   environment(owners: Route, guests: (route: EnvRoute) => Route): Route;
@@ -145,6 +146,9 @@ function pausing() {
       const reason = halted.get(id);
       halted.delete(id);
       return reason;
+    },
+    goOn({ id }: { id: string }) {
+      if (halted.delete(id)) pause(id);
     },
   };
 }
@@ -403,7 +407,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const ready = new Map<string, Promise<string>>();
   const gone = new Set<string>();
   const rests = new Map<string, Promise<unknown>>();
-  const { paused, pause, why: whyNot, halt, resume } = pausing();
+  const { paused, pause, why: whyNot, halt, resume, goOn } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
   const mounts = (context: Context) => mountTable(client, root, context);
   const prepare = preparing(root, users, { has, pause, now });
@@ -509,6 +513,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
         return refusing(own, whyNot(found.seat.id, error, context));
       }
     },
+    goOn,
     refusal: async (seat, tool, context) => {
       if (!TOOLS.has(tool) && !mcpTool(tool)) return GATE_REASONS.tool;
       const reason = resume(seat.id);
