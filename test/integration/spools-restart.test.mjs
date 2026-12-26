@@ -22,10 +22,12 @@ const helpers = () => {
         user ? { user, tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}
       );
     window.owner = await startTracked({
-      worker: () =>
-        new Worker(`/dist-test/main-worker.js?persist=/spools-restart${query()}`, {
+      worker: () => {
+        window.worker = new Worker(`/dist-test/main-worker.js?persist=/spools-restart${query()}`, {
           type: 'module',
-        }),
+        });
+        return window.worker;
+      },
       kernel: {
         connect: async (options) => {
           if (options?.user === 'cone-2' && window.busy?.() === true) throw new Error('busy');
@@ -459,5 +461,40 @@ test('a skill read while it is being written is reported only for what is wrong 
     steps
   );
   assert.deepEqual(seen, ['description is required']);
+  assert.deepEqual(page.errors, []);
+});
+
+test('SLICC goes on trying to work as a user when it can’t write the sign for that user’s commands, and a command that waits is answered then', {
+  timeout: 240000,
+}, async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(`() => { window.SPOOLS = ${JSON.stringify(SPOOLS)}; }`);
+  await page.goto('/');
+  await staged(page, 'the agent', () => window.boot());
+  const seen = await staged(page, 'a user SLICC can’t work as', async () => {
+    const sign = `${SPOOLS}/cone-2.down`;
+    const told = () =>
+      new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data }) =>
+          resolve(data.filter((line) => line.includes('the commands of cone-2')).length);
+        window.worker.postMessage({ logged: port2 }, [port2]);
+      });
+    await window.sh(`mkdir ${sign}`);
+    let refused = true;
+    window.busy = () => refused;
+    await window.agent.createCone('second');
+    await when([every(200)], async () => (await told()) === 1, 'the third failed try');
+    const waiting = window.sh('agent list --cones', 'cone-2');
+    refused = false;
+    const { status, stdout, stderr } = await waiting;
+    return {
+      sign: (await window.sh(`stat -c %F ${sign}`)).stdout,
+      answer: [status, stdout.includes('cone-2'), stderr],
+      told: await told(),
+    };
+  });
+  assert.deepEqual(seen, { sign: 'directory\n', answer: [0, true, ''], told: 1 });
   assert.deepEqual(page.errors, []);
 });

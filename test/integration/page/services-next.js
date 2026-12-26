@@ -29,7 +29,7 @@ export const AgentControl = contract(
     },
     seats: { owner: ['drive'], control: ['drive'], view: [] },
   },
-  { since: 3, added: { 4: ['preview'], 5: ['echo'] } }
+  { since: 3, added: { 4: ['preview'], 5: ['guestWork'], 6: ['echo'] } }
 );
 
 const follower = typeof window === 'object';
@@ -43,7 +43,7 @@ export const AgentTranscript = follower
         state: TRANSCRIPT_STATES.map(transcriptMember),
         seats: { owner: [], control: [], view: [] },
       },
-      { since: 2, added: { 3: ['extra'] } }
+      { since: 2, added: { 3: [transcriptMember('guestOffer')], 4: ['extra'] } }
     )
   : currentTranscript;
 

@@ -24,7 +24,15 @@ export type GuestDraft = {
   agentId: string;
   expiresAt: number | null;
   gates: GuestGates;
+  work?: 'free';
 };
+
+export type GuestWork =
+  | { state: 'free'; note?: string }
+  | { state: 'asks' }
+  | { state: 'held'; why: string; again: boolean };
+
+export type WorkOffer = { state: 'offered'; note?: string } | { state: 'off'; why: string };
 
 export type SeatSubmission = { id: string; approval: string | null; tools: GuestGate };
 
@@ -57,6 +65,8 @@ export type SeatRecord = GuestDraft & {
   always?: { by: DecidedBy | null; approval: string; at: number };
   alwaysTools?: AlwaysTool[];
   alwaysCaptures?: AlwaysCapture[];
+  held?: 'crash' | 'programs';
+  running?: number;
 };
 
 export interface GuestSeat {
@@ -69,6 +79,7 @@ export interface GuestSeat {
   connected: boolean;
   pending: number;
   paused?: string;
+  work?: GuestWork;
   alwaysTools: ShownAlwaysTool[];
   alwaysCaptures: AlwaysCapture[];
 }
