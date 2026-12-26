@@ -21,14 +21,14 @@ import { systemTimer } from '../clock.ts';
 import type { EnvRoute, EnvTargetLike } from '../kernel/env.ts';
 import { McpAllowDoc } from '../mcp/allow.ts';
 import type { Host } from '../memory/prompt.ts';
-import { whoIs } from '../memory/prompt.ts';
+import { dreamFile, whoIs } from '../memory/prompt.ts';
 import { USAGE } from '../memory/runtime.ts';
 import { allowOf, mcpAllowOf, toolAllowed } from './allow.ts';
 import { DREAM_ENV, dreamWraps } from './env.ts';
 import { dreamFiles } from './files.ts';
 import { bundleOf } from './kernel.ts';
 import { dreamPin } from './pin.ts';
-import { type DreamInput, type DreamKind, promptOf } from './prompts.ts';
+import { type DreamInput, type DreamKind, kbPrompt, memoryPrompt } from './prompts.ts';
 import { enqueuer } from './queue.ts';
 import { dreamRunner } from './runner.ts';
 import { savedRows } from './saved.ts';
@@ -91,6 +91,12 @@ export function mcpAllowFor(input: DreamInput): string[] {
   return input.kind === 'kb' ? mcpAllowOf(input.allow ?? allowOf(undefined)) : [];
 }
 
+async function firstMessage(host: Host, input: Input, context: Context): Promise<string> {
+  return input.kind === 'memory'
+    ? memoryPrompt(input, await dreamFile(host, input.cone, context))
+    : kbPrompt(input);
+}
+
 export function setupDreams(
   ready: Promise<Host>,
   text: (context: Context) => Promise<string | undefined>,
@@ -114,7 +120,7 @@ export function setupDreams(
       .map(({ tool }) => tool as ToolRegistration);
   const dreaming = dreams<Input>({
     name: DREAM,
-    prompt: ({ input }) => promptOf(input),
+    prompt: async ({ input }, context) => firstMessage(await ready, input, context),
     pin: (call, dream) => dreamPin(call, dream.input),
     async create(init, { input }, context) {
       const host = await ready;
