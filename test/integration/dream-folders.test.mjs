@@ -825,3 +825,91 @@ test('dreams: a folder that took too long to copy is tried again once it has cle
   assert.equal(seen.copies, 2);
   assert.match(seen.row, /^skipped\t.* It has 9 files\. /);
 });
+
+const uncounted = () => {
+  window.counts = { hang: true, hung: 0 };
+  window.guard = (port) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data, ports }) => {
+      const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+      if (!window.counts.hang || !script.includes('all=(**/*) dirs=(**/)'))
+        return port.postMessage(data, ports);
+      window.counts.hung += 1;
+      const argv = [...data.argv.slice(0, -1), `sleep 600; ${script}`];
+      port.postMessage({ ...data, argv }, ports);
+    };
+    port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+    return port2;
+  };
+  window.uncounted = async (what) => {
+    const row = async () =>
+      (await window.dreams())
+        .split('\n')
+        .find((line) => /^(failed|skipped)\t/.test(line) && !/ It has \d+ files\. /.test(line));
+    await when(
+      [every(200)],
+      async () => {
+        if (window.counts.hung) window.worker.postMessage({ over: 180_000 });
+        return row();
+      },
+      what
+    );
+    return row();
+  };
+};
+
+test("dreams: when a folder that takes too long to copy can't be counted in time either, the dream says so, and later dreams there are skipped without copying or counting", async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, slowly, uncounted]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the folder that is not counted',
+    async (given) => {
+      await window.slowCopies(given);
+      await window.connection.prompt('Go on.');
+      await window.outOfTime(1);
+      const first = await window.uncounted('the first dream');
+      const next = await window.nextDream(1);
+      await window.owner.release();
+      return { first, next, counts: window.counts.hung };
+    },
+    tooLarge
+  );
+  const said =
+    /\tcopying \/mnt\/kb\/wiki takes longer than 15 minutes, so SLICC gave up\. Counting its files takes longer than 3 minutes too\. .* SLICC tries this one again after 7 days, or when you run memory dream$/;
+  assert.equal(seen.next.copies, 1);
+  assert.match(seen.first, said);
+  assert.match(seen.next.row, /^skipped\t/);
+  assert.match(seen.next.row, said);
+  assert.equal(seen.counts, 1);
+});
+
+test('dreams: when a folder known as too large to copy takes too long to count before a later dream, that dream is skipped without copying', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, slowly, uncounted]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the count before a dream',
+    async (given) => {
+      window.counts.hang = false;
+      await window.slowCopies(given);
+      await window.connection.prompt('Go on.');
+      await window.outOfTime(1);
+      await window.ended('the first dream', / It has 12 files\. /);
+      window.counts.hang = true;
+      await window.connection.prompt('Go on.');
+      const row = await window.uncounted('the dream that is not counted');
+      const copies = await window.copies();
+      await window.owner.release();
+      return { row, copies };
+    },
+    tooLarge
+  );
+  assert.match(
+    seen.row,
+    /^skipped\t.*\tcopying \/mnt\/kb\/wiki takes longer than 15 minutes, so SLICC gave up\. Counting its files takes longer than 3 minutes too\. /
+  );
+  assert.equal(seen.copies, 1);
+});
