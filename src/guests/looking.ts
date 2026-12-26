@@ -20,7 +20,7 @@ import { isFolder, type Spot, type Spots } from './spots.ts';
 const VAULT_MS = 5000;
 
 type Sides = {
-  path: string;
+  row: Row;
   file: Read | null;
   theirs: Read | null;
   to: Target | null;
@@ -35,10 +35,10 @@ function problemOf({ file, theirs }: Sides, readable: boolean): Looked['problem'
 }
 
 function lookedAt(sides: Sides, texts: readonly (string | null)[] | null) {
-  const { path, file, theirs, to, free } = sides;
+  const { row, file, theirs, to, free } = sides;
   const problem = problemOf(sides, texts !== null);
   const known = file ?? theirs ?? undefined;
-  const group = groupOf(path, to, known);
+  const group = groupOf(row.raw, to, known) ?? row.look;
   const [before = null, after = null] = texts ?? [];
   const was = theirs?.executable ?? false;
   const is = file?.executable ?? was;
@@ -109,7 +109,7 @@ export function looking({ spots, owner, locked, busy, issue }: LookingOptions) {
       ? !unseenIn(path, Boolean(to?.source))
       : theirs !== null && base?.whole === true;
     const free = at !== null && at !== 'clash' && !conflict && nameable;
-    const sides = { path, file, theirs, to, free };
+    const sides = { row, file, theirs, to, free };
     const { looked, can, alone } = lookedAt(sides, await shownTexts(sides, context));
     const version = await (file ? versionOf(path, file) : goneVersion(path));
     if (!can || !end) return { version, ...looked };

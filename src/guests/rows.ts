@@ -1,4 +1,5 @@
 import { within } from '../dreams/paths.ts';
+import { dirname } from '../kernel/paths.ts';
 import { textHash } from '../memory/origin.ts';
 import {
   type Blocked,
@@ -16,7 +17,7 @@ import {
 import { equal, type GuestChange, type Seen, type Was, wasOf } from './folder-types.ts';
 import type { Target } from './into.ts';
 import { type Content, pairMoves } from './moves.ts';
-import { lookOf, unseenIn } from './names.ts';
+import { folded, lookOf, unseenIn } from './names.ts';
 import type { More } from './policy.ts';
 
 export const LISTED = 200;
@@ -88,8 +89,29 @@ export const groupOf = (
 const named = ({ look, status }: Row) => look ?? (status === 'deleted' ? 'deleted' : 'rest');
 const ORDER = { steers: 0, runs: 1, rest: 2, deleted: 3 };
 
-function cutOff(rows: Row[]): Rows {
-  rows.sort((a, b) => ORDER[named(a)] - ORDER[named(b)] || (a.raw < b.raw ? -1 : 1));
+const MADE = new Set(['node_modules', '__pycache__', '.git']);
+
+function madeIn(paths: readonly string[]): (path: string) => boolean {
+  const environments = new Set(
+    paths.filter((path) => path.endsWith('/pyvenv.cfg')).map((path) => dirname(path))
+  );
+  return (path) => {
+    const parts = path.split('/');
+    return parts.some(
+      (part, i) => MADE.has(folded(part)) || environments.has(parts.slice(0, i).join('/'))
+    );
+  };
+}
+
+function cutOff(rows: Row[], made: (path: string) => boolean): Rows {
+  const places = new Map(
+    rows.map((row) => {
+      const kind = ORDER[named(row)];
+      return [row, kind && made(row.raw) ? kind + 4 : kind];
+    })
+  );
+  const placeOf = (row: Row) => places.get(row) as number;
+  rows.sort((a, b) => placeOf(a) - placeOf(b) || (a.raw < b.raw ? -1 : 1));
   const changes = rows.splice(0, LISTED);
   if (!rows.length) return { changes };
   const more: More = { steers: 0, runs: 0, rest: 0, deleted: 0 };
@@ -142,6 +164,8 @@ export async function rowsOf(
     const seen = { folder: key, path, version, sha, executable, to: end, was: wasOf(theirs) };
     return { ...compared, seen: { ...seen, alone: false } };
   };
+  const lookAt = (path: string, file?: FileSeen) =>
+    groupOf(path, to, file) ?? (made(path) ? 'runs' : null);
   const added: Content[] = [];
   const deleted: Content[] = [];
   const rowOf = async (found: Found): Promise<Row | null> => {
@@ -154,7 +178,7 @@ export async function rowsOf(
     if (!stopped && base && !was && file.size) added.push({ path, sha: file.sha });
     const version = await (stopped ? short([path, file.blocked, size]) : versionOf(path, file));
     if (settled.has(version)) return null;
-    const look = groupOf(path, to, stopped ? undefined : file);
+    const look = lookAt(path, stopped ? undefined : file);
     const status = was ? 'modified' : 'added';
     const row: Row = { raw: path, path, status, size, version, look };
     if (stopped) return { ...row, blocked: file.blocked };
@@ -169,7 +193,7 @@ export async function rowsOf(
     if (!theirs) return null;
     if (theirs.size) deleted.push({ path, sha: theirs.sha });
     if (settled.has(version)) return null;
-    const known: Row = { ...row, size: theirs.size, look: groupOf(path, to, theirs) };
+    const known: Row = { ...row, size: theirs.size, look: lookAt(path, theirs) };
     const blocked = await conflictOf(path, { theirs, guests: null }, { base, settled });
     if (blocked) return { ...known, blocked };
     if (known.look !== null || !theirs.plain || !base?.whole) return known;
@@ -178,6 +202,8 @@ export async function rowsOf(
     return { ...known, seen: { ...about, was: wasOf(theirs), alone: false, gone: true as const } };
   };
   const { found, cut } = await walked(source, walk);
+  const gone = base?.gone ?? (base && !cut ? goneFrom(base, found) : []);
+  const made = madeIn([...found.map(({ path }) => path), ...gone]);
   const rows: Row[] = [];
   const theirs = found.filter(({ path }) => !base?.beside.has(path));
   await each(theirs, async (one) => {
@@ -185,7 +211,6 @@ export async function rowsOf(
     const row = await rowOf(one);
     if (row) rows.push(row);
   });
-  const gone = base?.gone ?? (base && !cut ? goneFrom(base, found) : []);
   await each(gone, async (path) => {
     signal?.throwIfAborted();
     const was = base?.files.get(path);
@@ -195,7 +220,7 @@ export async function rowsOf(
   const arrived = async ({ path, sha }: Content) =>
     to !== null && (await ownersAt(to, path))?.sha === sha;
   await pairMoves({ rows, deleted, added, arrived });
-  const listed = cutOff(rows);
+  const listed = cutOff(rows, made);
   for (const row of listed.changes) if (row.seen) row.handle = await issue(row.seen);
   return { ...listed, cut };
 }
