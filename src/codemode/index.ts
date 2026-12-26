@@ -30,6 +30,7 @@ import { boundedDeltas } from '../checkpoints.ts';
 import { tmpOf } from '../kernel/exec.ts';
 import { RESOURCE_NAMES } from '../mcp/allow.ts';
 import { scrubItems } from '../secrets/scrub.ts';
+import { discoveryGlobals } from './discovery.ts';
 
 export const CODEMODE = 'codemode';
 export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
@@ -311,10 +312,11 @@ export function codemodeTool(options: CodemodeOptions): ToolRegistration {
         options.extra && apart === null ? await options.extra(api, agent, context) : NONE;
       const replaced = new Set(extra.tools.map((tool) => tool.name));
       const scripted = [...tools.filter((tool) => !replaced.has(tool.name)), ...extra.tools];
+      const globals = apart === null ? extra.globals : discoveryGlobals(scripted, () => undefined);
       const saved = await api.snapshot(CodemodeDoc, api.conversationId, context);
       const sandbox = options.sandbox({
         tools: scripted,
-        ...(extra.globals.length ? { globals: extra.globals } : {}),
+        ...(globals.length ? { globals } : {}),
         timeoutMs: parsed.options.timeoutMs ?? Number.POSITIVE_INFINITY,
         memoryLimitBytes: MEMORY_LIMIT_BYTES,
       });

@@ -3303,6 +3303,116 @@ test('a guest who works without asking runs a script at once, and an MCP tool na
   });
 });
 
+test("a guest's run is told only what its scripts can call: no MCP servers in the prompt, and helpers that find only its own tools, while the owner's runs before and after keep both", async (t) => {
+  const page = await chrome.page(t);
+  const guests = [
+    "const found = (await searchTools('mcp')).concat(await searchTools('remove calendar'));",
+    "const bash = (await searchTools('bash')).map(({ name }) => name);",
+    "const described = (await describeTool('mcp__calendar__remove')) ?? null;",
+    "const space = (await describeNamespace('calendar')) ?? null;",
+    'const names = ALL_TOOLS.map(({ name }) => name);',
+    'return JSON.stringify({ found: found.map(({ name }) => name), bash, described, space, names });',
+  ].join('\n');
+  const owners = [
+    "const found = (await searchTools('remove')).map(({ name }) => name);",
+    "const space = (await describeNamespace('calendar')) ?? null;",
+    'const names = ALL_TOOLS.map(({ name }) => name).filter((name) => /mcp/.test(name));',
+    'return JSON.stringify({ found, instructions: space?.instructions ?? null, names });',
+  ].join('\n');
+  const code = (source) => ({ tool: { name: 'codemode', args: { code: source } } });
+  await boot(page, {
+    steps: [
+      { answer: 'Owner first.' },
+      code(guests),
+      { answer: 'Guest done.' },
+      code(owners),
+      { answer: 'Owner done.' },
+    ],
+    owner: 'true',
+  });
+  const seen = await staged(page, "what a guest's run is told about scripts", async () => {
+    const { until } = r;
+    await r.stop();
+    await r.close();
+    await r.as(
+      'root',
+      `mkdir -p /etc/slicc/agent; printf '%s' '${JSON.stringify({ mcpServers: { calendar: { url: 'https://mcp.test/mcp' } } })}' > /etc/slicc/agent/mcp.json`
+    );
+    r.extra = [
+      ['relay', 'mcp.test'],
+      ['mcp-tools', JSON.stringify(['remove'])],
+    ];
+    await r.start();
+    const calls = () =>
+      new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data }) => resolve(data);
+        r.worker.postMessage({ mcpCalls: port2 }, [port2]);
+      });
+    await until(async () => (await calls()).length, 'the server');
+    const entries = () => r.local.views.value.cone?.entries ?? [];
+    const said = (text) => until(() => JSON.stringify(entries()).includes(text), text);
+    const own = (text) =>
+      r.local.control.send(
+        { text, whenBusy: 'followUp', requestId: null, agentId: 'cone' },
+        BACKGROUND_CONTEXT
+      );
+    await own('Hello.');
+    await said('Owner first.');
+    await r.seat('Anna', { work: 'free' });
+    await (await r.guest('Anna'))('Look around.');
+    await said('Guest done.');
+    await own('And now?');
+    await said('Owner done.');
+    const out = {
+      sections: entries()
+        .filter(
+          ({ kind, model }) =>
+            kind === 'pi.system' && Object.hasOwn(model[0].sections ?? {}, 'mcp_servers')
+        )
+        .map(({ model }) => (model[0].sections.mcp_servers === null ? null : 'shown')),
+      told: entries()
+        .filter(({ kind }) => kind === 'slicc.guest-input')
+        .map(({ model }) => JSON.stringify(model[0].content))
+        .join(''),
+      results: entries()
+        .filter(({ kind }) => kind === 'pi.tool-result')
+        .map(
+          ({ model }) =>
+            model[0].content
+              .map(({ text }) => text ?? '')
+              .join('')
+              .split('Output:\n')[1]
+        ),
+      asked: r.asked().length,
+    };
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.sections, ['shown', null, 'shown']);
+  assert.match(seen.told, /scripts in this run can't call MCP tools/);
+  const [guest, owner] = seen.results.map((text) => JSON.parse(text));
+  assert.deepEqual([guest.described, guest.space], [null, null]);
+  assert.deepEqual(
+    [...guest.found, ...guest.names].filter((name) => /mcp_|calendar/.test(name)),
+    []
+  );
+  assert.ok(guest.bash.includes('bash'), JSON.stringify(guest.bash));
+  assert.ok(guest.names.includes('bash'), JSON.stringify(guest.names));
+  assert.doesNotMatch(seen.results[0], /mcp|calendar|Fake docs/i);
+  assert.deepEqual(owner, {
+    found: ['mcp__calendar__remove'],
+    instructions: 'Fake docs.',
+    names: [
+      'mcp__calendar__remove',
+      'list_mcp_resources',
+      'list_mcp_resource_templates',
+      'read_mcp_resource',
+    ],
+  });
+  assert.equal(seen.asked, 0);
+});
+
 test("right after a guest who works without asking ran more than 64 programs, the owner's row says so and offers to go on, before the guest's next call", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {

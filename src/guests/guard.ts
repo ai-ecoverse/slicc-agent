@@ -15,6 +15,7 @@ import {
   type TaskId,
   type ToolHookCall,
   ToolTask,
+  wrapSection,
 } from '@earendil-works/pi-durable';
 import { canonical, scrubbedArguments, shownArguments, summaryOf } from '../approvals/arguments.ts';
 import type { Approval, Approvals } from '../approvals/index.ts';
@@ -22,6 +23,7 @@ import { type ApprovalRequester, REASONS, scoopTier } from '../approvals/record.
 import { boundedDeltas } from '../checkpoints.ts';
 import { mcpTool } from '../dreams/allow.ts';
 import { withoutIntent } from '../intent/said.ts';
+import { MCP_SECTION } from '../mcp/allow.ts';
 import type { GuestAccounts } from './accounts.ts';
 import { GATED_KIND, type GatedCall, TAINTED_KIND } from './attribution.ts';
 import { type Asked, type FileMemo, GUEST_FILE_MEMO, guestReads } from './files.ts';
@@ -249,6 +251,15 @@ export const guestStore =
     if (!taints.length) return null;
     return `seat:${[...new Set(taints.map(({ seat }) => seat ?? ''))].sort().join(',')}`;
   };
+
+const unlisted = (harness: () => TaintReader | undefined) =>
+  wrapSection(MCP_SECTION, (inner) => ({
+    ...inner,
+    async render(input, context) {
+      const apart = await guestStore(harness)(input, context).catch(() => 'seat:');
+      return apart === null ? inner.render(input, context) : undefined;
+    },
+  }));
 
 const taintKey = (taint: InheritedTaint) => `${taint.seat}\n${taint.tier}`;
 
@@ -504,7 +515,7 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
   return {
     extension: defineExtension({
       name: GUEST_GUARD,
-      wraps: [guestReads(async () => (await bound).accounts)],
+      wraps: [guestReads(async () => (await bound).accounts), unlisted(harness)],
       hooks: [
         hook(GenerationTask, {
           async beforeRequest(_request, api, context) {

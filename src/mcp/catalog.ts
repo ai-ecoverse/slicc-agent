@@ -12,7 +12,14 @@ import {
   type ToolRegistration,
   ToolTask,
 } from '@earendil-works/pi-durable';
-import { allows, type CodemodeExtra, McpAllowDoc, RESOURCE_NAMES, serverAllowed } from './allow.ts';
+import {
+  allows,
+  type CodemodeExtra,
+  MCP_SECTION,
+  McpAllowDoc,
+  RESOURCE_NAMES,
+  serverAllowed,
+} from './allow.ts';
 import {
   type McpExposure,
   mcpNamespace,
@@ -35,7 +42,7 @@ import {
 } from './tools.ts';
 
 export const MCP_EXTENSION = 'slicc-mcp';
-export const MCP_SECTION = 'mcp_servers';
+export { MCP_SECTION };
 export const DIRECT_WAIT_MS = 10_000;
 
 export function effective(

@@ -3,6 +3,8 @@ import { defineDoc } from '@earendil-works/pi-durable';
 import { boundedDeltas } from '../checkpoints.ts';
 import { mcpNamespace, nameMatcher } from './config.ts';
 
+export const MCP_SECTION = 'mcp_servers';
+
 export const RESOURCE_NAMES: ReadonlySet<string> = new Set([
   'list_mcp_resources',
   'list_mcp_resource_templates',
