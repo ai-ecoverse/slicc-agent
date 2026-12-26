@@ -8,6 +8,7 @@ export type GuestPolicy = {
   allowedMessageGates: GateKind[];
   maxSeatDays: number;
   always: { messages: boolean; tools: boolean };
+  freeWork: boolean;
 };
 
 export type GuestPolicyChange = Partial<GuestPolicy>;
@@ -20,6 +21,7 @@ export const DEFAULT_GUEST_POLICY: GuestPolicy = {
   allowedMessageGates: ['user', 'agent', 'cone', 'scoop', 'off'],
   maxSeatDays: 30,
   always: { messages: false, tools: false },
+  freeWork: true,
 };
 
 export const MAX_SEAT_DAYS = 365;
@@ -76,6 +78,11 @@ const ENTRIES: Record<keyof GuestPolicy, Entry> = {
     if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > MAX_SEAT_DAYS)
       return `maxSeatDays is a whole number from 1 to ${MAX_SEAT_DAYS}.`;
     next.maxSeatDays = value as number;
+    return null;
+  },
+  freeWork(value, next) {
+    if (typeof value !== 'boolean') return 'freeWork is true or false.';
+    next.freeWork = value;
     return null;
   },
   always(value, next) {

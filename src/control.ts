@@ -167,12 +167,14 @@ function freezerControl(
 }
 
 function guestControl(
-  guests: Pick<Guests, 'open' | 'revoke' | 'forgetAlways'> | undefined
-): Pick<AgentControl, 'guestOpen' | 'guestRevoke' | 'guestAlwaysForget'> {
+  guests: Pick<Guests, 'open' | 'revoke' | 'work' | 'forgetAlways'> | undefined
+): Pick<AgentControl, 'guestOpen' | 'guestRevoke' | 'guestWork' | 'guestAlwaysForget'> {
   return {
     guestOpen: async (draft, context) =>
       guests ? guests.open(draft, context) : { seat: null, error: NO_GUESTS },
     guestRevoke: async (id, context) => (guests ? guests.revoke(id, context) : { revoked: false }),
+    guestWork: async (id, work, context) =>
+      guests ? guests.work(id, work, context) : { error: NO_GUESTS },
     guestAlwaysForget: async (seat, approval, context) =>
       guests ? guests.forgetAlways(seat, approval, context) : { removed: false },
   };
@@ -615,7 +617,7 @@ export function createAgentControl(
   secrets?: () => SecretListing,
   uploads?: Uploads,
   labels?: Pick<LabelsRuntime, 'label' | 'step'>,
-  guests?: Pick<Guests, 'open' | 'revoke' | 'forgetAlways'>,
+  guests?: Pick<Guests, 'open' | 'revoke' | 'work' | 'forgetAlways'>,
   shown: ShownText = unshown
 ): Omit<
   AgentControl,

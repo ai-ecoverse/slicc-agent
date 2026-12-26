@@ -17,7 +17,7 @@ import type { ChangesView } from './changes/git.ts';
 import type { FrozenCone } from './freezer/index.ts';
 import type { ImportProgress } from './freezer/v6.ts';
 import type { GuestFoldersState, GuestSharing } from './guests/folder-types.ts';
-import type { GuestSeat } from './guests/seats.ts';
+import type { GuestSeat, WorkOffer } from './guests/seats.ts';
 import type { MemoryEntry, MemoryScope } from './memory/format.ts';
 import { controlAnswer, pageAnswer, remoteAnswer, settingsAnswer } from './readonly.ts';
 import type { AgentRemote } from './remote/host.ts';
@@ -91,6 +91,8 @@ export interface AgentConnection {
   readonly vault?: State<VaultState>;
   readonly labels?: State<Record<string, string>>;
   readonly guests?: State<GuestSeat[]>;
+  readonly guestOffer?: State<WorkOffer> | undefined;
+  readonly guestWork?: boolean;
   readonly viewOnly?: boolean;
   readonly guest?: GuestShown;
   readonly proposals?: State<GuestProposal[]>;
@@ -352,6 +354,7 @@ export async function connectAgent(
     vault: state<VaultState>('vault'),
     labels: state<Record<string, string>>('labels'),
     guests: state<GuestSeat[]>('guests'),
+    guestOffer: state<WorkOffer>('guestOffer'),
     viewOnly: !controlHandle.granted.has('drive'),
     owner: pagesHandle.granted.has('panels'),
     approvals: state<Approval[]>('approvals'),
@@ -361,6 +364,7 @@ export async function connectAgent(
     remote,
     history: offers(controlHandle, 'entries'),
     previews: offers(controlHandle, 'preview'),
+    guestWork: offers(controlHandle, 'guestWork'),
     pages,
     ...(inventoryHandle.granted.has('listing')
       ? { inventory: client.follow<InventoryState>(inventoryHandle.inventory) }

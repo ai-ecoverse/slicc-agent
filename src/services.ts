@@ -19,7 +19,13 @@ import type { ImportProgress, ImportResult } from './freezer/v6.ts';
 import type { GuestFolders, GuestFoldersState, GuestSharing } from './guests/folder-types.ts';
 import type { GuestOpened, Proposed, ProposeRequest } from './guests/index.ts';
 import type { Leftovers } from './guests/leftovers.ts';
-import type { GuestDraft, GuestGates, GuestSeat, ShownAlwaysTool } from './guests/seats.ts';
+import type {
+  GuestDraft,
+  GuestGates,
+  GuestSeat,
+  ShownAlwaysTool,
+  WorkOffer,
+} from './guests/seats.ts';
 import type { MemoryEntry, MemoryScope, MemoryTag } from './memory/format.ts';
 import type { LinkPreview } from './previews/index.ts';
 import type { EntriesPage, EntriesRequest } from './remote/history.ts';
@@ -134,6 +140,7 @@ export interface AgentControl {
   entries(request: EntriesRequest, context: Context): Promise<EntriesPage>;
   guestOpen(draft: GuestDraft, context: Context): Promise<GuestOpened>;
   guestRevoke(id: string, context: Context): Promise<{ revoked: boolean }>;
+  guestWork(id: string, work: 'free' | 'asks', context: Context): Promise<{ error: string | null }>;
   guestAlwaysForget(
     seat: string,
     approval: string,
@@ -344,6 +351,7 @@ export const CONTROL_METHODS = keys<AgentControl>({
   entries: true,
   guestOpen: true,
   guestRevoke: true,
+  guestWork: true,
   guestAlwaysForget: true,
   ownerAlways: true,
   ownerAlwaysForget: true,
@@ -390,7 +398,7 @@ export const AgentControl: Contract = contract(
     },
     seats: { owner: ['drive'], control: ['drive'], view: [] },
   },
-  { since: 3, added: { 4: ['preview'] } }
+  { since: 3, added: { 4: ['preview'], 5: ['guestWork'] } }
 );
 
 export type Delivered = 'run' | 'steer' | 'follow-up';
@@ -412,6 +420,7 @@ export interface AgentTranscript {
   readonly vault: State<VaultState>;
   readonly labels: State<Record<string, string>>;
   readonly guests: State<GuestSeat[]>;
+  readonly guestOffer: State<WorkOffer>;
   readonly approvals: State<Approval[]>;
   readonly approvalPolicy: State<ApprovalPolicy>;
   readonly approvalRunnable: State<Record<string, Runnable>>;
@@ -447,6 +456,7 @@ export const TRANSCRIPT_STATES = keys<AgentTranscript>({
   vault: true,
   labels: true,
   guests: true,
+  guestOffer: true,
   approvals: true,
   approvalPolicy: true,
   approvalRunnable: true,
@@ -460,7 +470,7 @@ export const transcriptMember = (name: (typeof TRANSCRIPT_STATES)[number]): stri
 export const AgentTranscript: Contract = contract(
   'slicc.agent.transcript',
   { state: TRANSCRIPT_STATES.map(transcriptMember), seats: { owner: [], control: [], view: [] } },
-  { since: 2 }
+  { since: 2, added: { 3: [transcriptMember('guestOffer')] } }
 );
 
 export const REMOTE_METHODS = keys<AgentRemote>({

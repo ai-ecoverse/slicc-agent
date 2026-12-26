@@ -41,8 +41,9 @@ import {
   realOf,
   refusing,
 } from './files.ts';
+import type { Possible } from './free.ts';
 import { GATE_REASONS, runTaints, workOf } from './guard.ts';
-import { countingPrograms, TOO_MANY } from './limits.ts';
+import { countingPrograms, possibilities, TOO_MANY } from './limits.ts';
 import { type Opening, openingOf } from './opening.ts';
 import { guestRuns } from './runs.ts';
 import { GuestsDoc, liveSeat, type SeatRecord, seatIn } from './seats.ts';
@@ -62,7 +63,12 @@ export type Described = {
 
 export type Paused = Readonly<Record<string, string>>;
 
+export type Watched = (seat: string, what: 'quiet' | 'programs') => void;
+
 export interface GuestAccounts extends Omit<Opening, 'quieted'> {
+  readonly possible: Pick<ReturnType<typeof possibilities>, 'general' | 'seats'>;
+  possibleFor(seat: Pick<Seat, 'id'>): Promise<Possible>;
+  onPrograms(listener: Watched): () => void;
   readonly active: boolean;
   readonly paused: State<Paused>;
   environment(owners: Route, guests: (route: EnvRoute) => Route): Route;
@@ -183,6 +189,48 @@ function settingAside(
     aside: (seat, work) => after(seat, stop, work),
     swept: (seat) => after(seat, sweep, async () => undefined, 0),
   };
+}
+
+function telling() {
+  const listeners = new Set<Watched>();
+  return {
+    onPrograms(listener: Watched) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    tell: (seat: string, what: Parameters<Watched>[1]) => {
+      for (const listener of listeners) listener(seat, what);
+    },
+  };
+}
+
+interface WatchedOptions extends Pick<GuestAccountsOptions, 'client' | 'countMs'> {
+  users: UserClients;
+  mounts(context: Context): Promise<string>;
+  named(account: Account): Promise<KernelUser[]>;
+  halt(seat: string, why: string): void;
+}
+
+function watched({ users, client, mounts, named, halt, countMs }: WatchedOptions) {
+  const { onPrograms, tell } = telling();
+  const { inGeneral, forSeat, ...possible } = possibilities({
+    users,
+    fs: client.fs,
+    mounts: () => mounts(BACKGROUND_CONTEXT),
+    offline: NO_NETWORK,
+  });
+  const programs = countingPrograms({
+    client,
+    everyMs: countMs,
+    userOf: async (seat) => (await named(await accountOf(seat)))[0],
+    quiet: (seat) => tell(seat, 'quiet'),
+    tooMany(seat) {
+      halt(seat, TOO_MANY);
+      tell(seat, 'programs');
+    },
+  });
+  const possibleFor = async ({ id }: Pick<Seat, 'id'>) => forSeat(id, (await accountOf(id)).user);
+  return { programs, inGeneral, telling: { possible, possibleFor, onPrograms } };
 }
 
 function describing(homeOf: (seat: Seat) => Promise<string>) {
@@ -372,7 +420,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     return { ...account, home };
   };
   const homeOf = async (seat: Seat) => (await prepared(seat)).home;
-  const { described, ...telling } = describing(homeOf);
+  const { described, ...news } = describing(homeOf);
   const connect = async (seat: Seat, open: Opened): Promise<Connected> => {
     const account = await prepared(seat);
     await rested(rests, account.key);
@@ -394,12 +442,9 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     Promise.allSettled([users.drop(id), users.drop(other)]);
   const named = async ({ user }: Account) =>
     (await users.users.list()).filter(({ name }) => name === user);
-  const programs = countingPrograms({
-    client,
-    everyMs: options.countMs,
-    userOf: async (seat) => (await named(await accountOf(seat)))[0],
-    tooMany: (seat) => halt(seat, TOO_MANY),
-  });
+  const { countMs } = options;
+  const watching = watched({ users, client, mounts, named, halt, countMs });
+  const { programs, inGeneral } = watching;
   const { swept, ...apart } = settingAside(rests, closed, async (account) => {
     const own = await named(account);
     if (own.length) await stopPrograms(client, ownedBy(own), BACKGROUND_CONTEXT);
@@ -432,6 +477,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       const left = guests.filter(({ name }) => !kept.has(name));
       for (const { name } of left) gone.add(accountNamed(name).key);
       await leave(left, context);
+      await inGeneral().catch(() => undefined);
       return closing;
     },
     async (context) => Object.values(await seatsIn(context))
@@ -488,7 +534,8 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
       if (home === undefined) return undefined;
       return toolsText(home, await has(NO_NETWORK), await described(seat, home));
     },
-    ...telling,
+    ...news,
+    ...watching.telling,
     taken: async (seat, others) => active && sameKey(seat, others),
     ...apart,
     inside: async (seat) => {

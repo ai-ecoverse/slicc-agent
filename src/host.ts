@@ -240,6 +240,7 @@ export function gatedControls(
     const paged = new Map<number, { agentId: string | null; conversation: number }>();
     return {
       ...control,
+      guestOpen: ({ work: _work, ...draft }, using) => control.guestOpen(draft, using),
       image: viewedImage(control, views, paged),
       toolLabel: watchLabel(labels),
       stepLabel: watchStep(labels),
@@ -300,11 +301,12 @@ async function guestsOf(
   approvals: Approvals,
   policy: ApprovalPolicies,
   context: Context,
-  { secrets, guestAccounts: accounts }: HostOptions
+  { secrets, guestAccounts: accounts, left }: HostOptions
 ): Promise<Guests> {
   const floor = secrets?.vault;
   const guests = await createGuests({
     accounts,
+    left,
     harness: agent.harness,
     agents: agent.agents,
     approvals,
@@ -313,7 +315,7 @@ async function guestsOf(
     context,
     ...(floor ? { floor } : {}),
   });
-  agent.gate.bind({ accounts, approvals, policy: () => guests.policy() });
+  agent.gate.bind({ accounts, approvals, policy: () => guests.policy(), free: guests.free });
   agent.ownerGate.bind({ approvals, tools: () => policy.state.value?.owner.tools ?? 'off' });
   return guests;
 }
@@ -345,6 +347,7 @@ export type HostOptions = {
   freezer?: FreezerRuntime;
   changes?: ChangesRuntime;
   guestAccounts?: GuestAccounts;
+  left?: boolean | undefined;
   guestFolders?: GuestFolders | undefined;
   mcp?: Pick<McpRuntime, 'close'>;
   users?: UserClients;
@@ -571,6 +574,7 @@ export async function hostAgent(agent: Agent, options: HostOptions = {}): Promis
     vault: options.secrets?.vault ?? idleVault,
     labels: labels.state,
     guests: guests.seats,
+    guestOffer: guests.offer,
     approvals: panel.owner,
     approvalPolicy: policy.state,
     approvalRunnable: runs.runnable.state,

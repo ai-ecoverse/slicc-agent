@@ -8,6 +8,7 @@ import type {
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { AgentConnection } from '../client.ts';
 import { DEFAULT_GUEST_POLICY, type GateKind } from '../guests/policy.ts';
+import type { WorkOffer } from '../guests/seats.ts';
 import { Emitter } from './emitter.ts';
 
 export interface GuestHub {
@@ -26,12 +27,22 @@ const offered = (kinds: readonly GateKind[]): GuestGate[] =>
 export class GuestAdapter extends Emitter<GuestEvents> implements GuestPort {
   readonly #connection: AgentConnection;
   readonly #hub: GuestHub | null;
+  readonly work?: () => WorkOffer;
+  readonly setWork?: (id: string, work: 'free' | 'asks') => Promise<void>;
 
   constructor(connection: AgentConnection, hub: GuestHub | null) {
     super();
     this.#connection = connection;
     this.#hub = hub;
     connection.guests?.subscribe(() => this.emit('seats', this.list()));
+    const { guestOffer: offer, control } = connection;
+    offer?.subscribe(() => this.emit('seats', this.list()));
+    if (connection.viewOnly || !connection.guestWork) return;
+    if (offer) this.work = () => offer.value;
+    this.setWork = async (id, work) => {
+      const { error } = await control.guestWork(id, work, BACKGROUND_CONTEXT);
+      if (error) throw new Error(error);
+    };
   }
 
   list(): readonly GuestSeat[] {
@@ -56,7 +67,10 @@ export class GuestAdapter extends Emitter<GuestEvents> implements GuestPort {
     return this.#hub ? null : NO_HUB;
   }
 
-  async mint(agentId: string, draft: GuestDraft): Promise<{ seat: GuestSeat; url: string }> {
+  async mint(
+    agentId: string,
+    draft: GuestDraft & { work?: 'free' }
+  ): Promise<{ seat: GuestSeat; url: string }> {
     const problem = this.unavailable();
     if (problem) throw new Error(problem);
     const hub = this.#hub as GuestHub;
@@ -69,7 +83,14 @@ export class GuestAdapter extends Emitter<GuestEvents> implements GuestPort {
     });
     const opened = await this.#connection.control
       .guestOpen(
-        { id: minted.id, label: draft.label, agentId, expiresAt: draft.expiresAt, gates },
+        {
+          id: minted.id,
+          label: draft.label,
+          agentId,
+          expiresAt: draft.expiresAt,
+          gates,
+          ...(draft.work === 'free' && this.work ? { work: draft.work } : {}),
+        },
         BACKGROUND_CONTEXT
       )
       .catch((error: Error) => ({ seat: null, error: error.message }));

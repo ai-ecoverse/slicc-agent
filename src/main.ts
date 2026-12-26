@@ -192,7 +192,7 @@ async function attached(
 ) {
   const wiped = await wipeLegacy();
   const attach: KernelAttach = options.attach ?? attachKernel;
-  const { kernel, admin } = await ports;
+  const { kernel, admin, lease, left } = await ports;
   const client = await attach(kernel);
   const users = usersOf(admin, options.users, attach);
   await warnSupport(users, client, options.users);
@@ -205,6 +205,8 @@ async function attached(
     home,
     wiped,
     stored,
+    lease,
+    given: { ...(users ? { users } : {}), left },
     at: { home: HOME, ...(users ? { agentDir: AGENT_DIR } : {}) },
   };
 }
@@ -783,14 +785,14 @@ export async function start(
   vault: Vault
 ): Promise<AgentHost> {
   const serverId = crypto.randomUUID();
-  const { client, users, home, at, wiped, stored } = await attached(ports, options, serverId);
-  const ready = await prepare(scope, { client, home, vault, stored }, options);
+  const { client, users, home, at, ...up } = await attached(ports, options, serverId);
+  const ready = await prepare(scope, { client, home, vault, stored: up.stored }, options);
   const { names, transport, facts, models, registry, records, endpoints } = ready;
   const memory = setupMemory(registry);
   const coding = CodingTools.tools as readonly ToolRegistration[];
   const { mcp, chosen } = await scripting(ready, client, options, at, () => opened);
   const intents = await installCoding(registry, coding, chosen, client, at.agentDir);
-  const lease = bootLease(scope, (await ports).lease, options, registry);
+  const lease = bootLease(scope, up.lease, options, registry);
   const licks = setupLicks(registry, transport);
   licks.licks.triage(lickTriage(models));
   const scoops = setupScoops(registry, licks.licks, [...coding, ...chosen.tools, ...memory.tools]);
@@ -880,7 +882,7 @@ export async function start(
     },
     BACKGROUND_CONTEXT
   );
-  const moved = { agent, vault, wiped, licks: licks.licks, intents, boot: booted.boot };
+  const moved = { agent, vault, wiped: up.wiped, licks: licks.licks, intents, boot: booted.boot };
   const settings = await settingsOf(ready, mcpRuntime, moved);
   const pages = createPages({ claim: sprinkles.claim });
   const runtime = await scoops.attach(
@@ -932,12 +934,12 @@ export async function start(
     memory: memoryRuntime,
     freezer,
     changes: changesOf(agent, home, vault, people?.layout),
+    ...up.given,
     ...(await guestParts(agent, envs.accounts, people, { trust, vault, client, home, ...parts })),
     pages,
     labels: await attachLabels({ ...agent, label: titles.label, vault: vault.state, intents }),
     previews: createPreviews({ fetch: transport }),
     mcp: mcpRuntime,
-    ...(users ? { users } : {}),
     secrets: hostSecrets(vault, names, [names, records, endpoints]),
     uploads: { env: envs.plain, sees: seesImages.bind(null, models), staging },
     runs: { kernel: client, boot: booted.boot, ...options.runTimes },

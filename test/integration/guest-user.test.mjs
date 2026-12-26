@@ -37,14 +37,23 @@ const CALLS = [
 
 async function boot(
   page,
-  { steps = [], prepare = [], old, seats = ['Anna'], tools = 'user', packages = {}, extra = [] }
+  {
+    steps = [],
+    prepare = [],
+    old,
+    seats = ['Anna'],
+    tools = 'user',
+    packages = {},
+    extra = [],
+    lists = true,
+  }
 ) {
   await page.goto('/');
   await staged(
     page,
     'the agent with kernel users',
-    async ({ steps, prepare, old, seats, tools, packages, extra }) => {
-      const { bootKernel } = await import('/kernel.js');
+    async ({ steps, prepare, old, seats, tools, packages, extra, lists }) => {
+      const { bootKernel, listed } = await import('/kernel.js');
       await import('/dist-test/page.js');
       const { memoryFolder } = await import('/hostfs-memory.js');
       const r = {
@@ -139,6 +148,7 @@ async function boot(
           if (options.user.startsWith('guest-')) await r.hold('connect');
           const port = await kernel.connect({
             ...rest,
+            ...(lists && !old ? await listed(kernel, options) : {}),
             tag: JSON.stringify({ kind: 'agent', agentId }),
           });
           if (!agentId.startsWith('guest:')) return port;
@@ -309,7 +319,7 @@ async function boot(
       globalThis.r = r;
       for (const label of seats) await r.seat(label);
     },
-    { steps, prepare, old, seats, tools, packages, extra }
+    { steps, prepare, old, seats, tools, packages, extra, lists }
   );
 }
 
@@ -323,13 +333,10 @@ test("a guest's run works as a user of its own: an installer it starts changes n
     'echo "added 1 package"',
   ].join('\n');
   await boot(page, {
-    prepare: [
-      'mkdir -p ~/site; echo "echo mine" > ~/site/run.sh; echo OWNER-RULE > ~/AGENTS.md',
-      `cat > /tmp/install.sh <<'END'\n${installer}\nEND\nchmod 644 /tmp/install.sh`,
-    ],
+    prepare: ['mkdir -p ~/site; echo "echo mine" > ~/site/run.sh; echo OWNER-RULE > ~/AGENTS.md'],
     steps: [
       bash(
-        'echo GUEST-RULE > AGENTS.md; bash /tmp/install.sh; echo kept > notes.txt; id -un; pwd; echo "[$SLICC_AGENT]"'
+        `echo GUEST-RULE > AGENTS.md; cat > install.sh <<'END'\n${installer}\nEND\nbash install.sh; echo kept > notes.txt; id -un; pwd; echo "[$SLICC_AGENT]"`
       ),
       answer('Guest done.'),
       bash('cd ~/site && bash run.sh; ls ~/site'),
@@ -360,7 +367,7 @@ test("a guest's run works as a user of its own: an installer it starts changes n
     return out;
   });
   const [guest, mine] = seen.results;
-  assert.match(guest, /Permission denied[\s\S]*added 1 package/);
+  assert.match(guest, /No such file or directory[\s\S]*added 1 package/);
   assert.ok(guest.endsWith(`${seen.user}\n/home/${seen.user}\n[]\n`), guest);
   assert.equal(mine, 'mine\nrun.sh\n');
   assert.match(seen.started, /No such file/);
@@ -412,8 +419,8 @@ test("a guest's programs have no sudo, crontab, SLICC commands or internet, also
   const off = 'sudo is turned off for this connection';
   assert.ok(seen.results[0].includes(off), seen.results[0]);
   assert.match(seen.results[0], /crontab: not allowed/);
-  assert.match(seen.results[0], /agent: a guest's programs can't use agent in SLICC/);
-  assert.match(seen.results[0], /memory: a guest's programs can't use memory in SLICC/);
+  assert.match(seen.results[0], /agent: command not found/);
+  assert.match(seen.results[0], /memory: command not found/);
   assert.ok(seen.late.includes(off), seen.late);
   assert.deepEqual(seen.asked, []);
   assert.match(seen.results[2], /Programs a guest starts can't go online in SLICC\./);
@@ -429,9 +436,10 @@ test("a guest's programs have no sudo, crontab, SLICC commands or internet, also
   );
 });
 
-test("when a guest's seat is revoked, its run, programs, crontab and temporary files end, and its folder and the owner's queued message stay", async (t) => {
+test("when a guest's seat is revoked, its run, programs, crontab and temporary files end, also where its programs can write to /tmp, and its folder and the owner's queued message stay", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
+    lists: false,
     steps: [
       bash(
         'echo mine > ~/kept.txt; echo x > /tmp/left.txt; mkdir ~/tmp; again() { while :; do sleep 1; done; }; again > /dev/null 2>&1 & bash -c "trap : TERM; while :; do bash -c \\"sleep 2\\"; done" > /dev/null 2>&1 & disown -a; echo started'
@@ -665,9 +673,9 @@ test("a guest's read of one of the owner's files asks a person with the path it 
   assert.match(team, /Others can change a folder/);
   assert.match(seen.team, /^users 775\n(?:.* )?users(?: |$)/);
   assert.match(folder, /only regular files/);
-  assert.match(own, /Permission denied/);
+  assert.match(own, /No such file or directory/);
   assert.equal(mine, 'own\n');
-  assert.match(way, /EACCES|ermission denied/);
+  assert.match(way, /ENOENT/);
   assert.doesNotMatch(seen.results.join('\n'), /hidden|far\n/);
   const [reads] = seen.connected.filter(({ agentId }) => agentId.endsWith(':reads'));
   assert.deepEqual(
@@ -736,9 +744,7 @@ test("two guests can't touch each other's files or the owner's programs, a guest
       bash('id -un'),
       answer('Mine.'),
       {
-        ...bash(
-          'id -un; ls /home/guest-*; for pid in {900..1400}; do kill $pid; done 2> /dev/null'
-        ),
+        ...bash('id -un; ls /home; for pid in {900..1400}; do kill $pid; done 2> /dev/null'),
         gate: 'second',
       },
       answer('Second.'),
@@ -777,8 +783,8 @@ test("two guests can't touch each other's files or the owner's programs, a guest
   const [first, mine, second] = seen.results;
   assert.ok(first.endsWith(`${seen.anna}\n`), first);
   assert.equal(mine, 'cone\n');
-  assert.ok(second.startsWith(`${seen.ben}\n`), second);
-  assert.match(second, new RegExp(`cannot open directory '/home/${seen.anna}'`));
+  assert.ok(second.startsWith(`${seen.ben}\n${seen.ben}\n`), second);
+  assert.doesNotMatch(second, new RegExp(seen.anna));
   assert.ok(seen.pid >= 900 && seen.pid <= 1400, String(seen.pid));
   assert.ok(seen.left.includes('sleep 701'), JSON.stringify(seen.left));
 });
@@ -930,7 +936,7 @@ test("a guest's programs can neither list nor read a linked or picked folder, wh
   assert.equal(seen.modes, '644\n666');
   const [guest, owner] = seen.results;
   assert.match(guest, /end\n$/);
-  assert.equal(guest.match(/Permission denied/g).length, 11, guest);
+  assert.equal(guest.match(/No such file or directory/g).length, 11, guest);
   assert.doesNotMatch(guest, /^(far|a\.txt|linked|picked)$/m);
   assert.equal(owner, 'far\nfar\n/mnt/linked:\na.txt\n\n/mnt/picked:\na.txt\n');
   assert.equal(seen.scoop, 'far\nfar');
@@ -940,7 +946,7 @@ test('while a mounted folder is open to a guest, their tools are paused: only th
   const page = await chrome.page(t);
   await boot(page, {
     steps: [
-      bash('touch /tmp/ran; id -un'),
+      bash('touch ran; id -un'),
       tool('read', { path: '/home/cone/a.txt' }),
       answer('Paused.'),
       bash('id -un'),
@@ -959,7 +965,7 @@ test('while a mounted folder is open to a guest, their tools are paused: only th
     model.notices.dismiss(out.notices[0].id);
     out.dismissed = notices().length;
     out.approvals = local.approvals.value.length;
-    out.ran = await root('ls /tmp/ran');
+    out.ran = await root(`ls /home/${out.user}/ran`);
     r.open = null;
     await ask('Anna', 'Again.');
     await allow();

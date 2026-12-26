@@ -23,6 +23,7 @@ import {
   type GuestInput,
   guestContent,
 } from './attribution.ts';
+import { pausedWork } from './free.ts';
 import { GUEST_REQUEST, runTaints, sealedRules } from './guard.ts';
 import { DEFAULT_GUEST_POLICY, type GuestPolicy } from './policy.ts';
 import {
@@ -44,12 +45,15 @@ import {
   type GuestSeat,
   GuestsDoc,
   type GuestsState,
+  type GuestWork,
   liveSeat,
   MAX_SEAT_MS,
   type SeatRecord,
   seatIn,
+  type WorkOffer,
 } from './seats.ts';
 import { startAt, startNow } from './start.ts';
+import { freeWork } from './working.ts';
 
 export type GuestOpened = { seat: GuestSeat; error: null } | { seat: null; error: string };
 
@@ -76,6 +80,9 @@ export interface Guests {
   joined(id: string): () => void;
   onEnd(listener: (id: string) => void): () => void;
   propose(guest: GuestPrincipal, request: ProposeRequest, context: Context): Promise<Proposed>;
+  readonly offer: State<WorkOffer>;
+  work(id: string, work: unknown, context: Context): Promise<{ error: string | null }>;
+  free(seat: string, tool: string): Promise<boolean>;
   policy(): GuestPolicy;
   dispose(): void;
 }
@@ -96,7 +103,8 @@ export interface GuestsOptions {
   agents: Pick<Agents, 'state' | 'conversation' | 'onChange'>;
   accounts?: GuestAccounts | undefined;
   approvals?: Pick<Approvals, 'state' | 'request' | 'withdrawSeat' | 'expire' | 'withdraw'>;
-  policy?: Pick<ApprovalPolicies, 'current'>;
+  policy?: Pick<ApprovalPolicies, 'current'> & Partial<Pick<ApprovalPolicies, 'state'>>;
+  left?: boolean | undefined;
   reviews?: Pick<GuestReviews, 'task' | 'bind'>;
   now?: () => number;
   context?: Context;
@@ -126,7 +134,11 @@ function prune(all: Record<string, SeatRecord>, at: number) {
 const conversationIn = (agents: GuestsOptions['agents'], record: SeatRecord) =>
   agents.state().cones[record.agentId]?.conversation;
 
-const newSeat = ({ id, label, agentId, expiresAt, gates }: GuestDraft, at: number): SeatRecord => ({
+const newSeat = (
+  { id, label, agentId, expiresAt, gates, work }: GuestDraft,
+  at: number
+): SeatRecord => ({
+  ...(work === 'free' ? { work } : {}),
   id,
   label: cleanLabel(label),
   agentId,
@@ -393,7 +405,8 @@ function shownSeats(
   links: ReadonlyMap<string, number>,
   at: number,
   pendingOf: (id: string) => number,
-  paused: Paused = {}
+  paused: Paused = {},
+  workOf: (record: SeatRecord) => GuestWork = () => ({ state: 'asks' })
 ): GuestSeat[] {
   return Object.values(records)
     .filter((record) => liveSeat(record, at))
@@ -408,22 +421,26 @@ function shownSeats(
       connected: (links.get(record.id) ?? 0) > 0,
       pending: pendingOf(record.id),
       ...(paused[record.id] === undefined ? {} : { paused: paused[record.id] }),
+      work: pausedWork(workOf(record), paused[record.id]),
       alwaysTools: (record.alwaysTools ?? []).map(({ argumentsHash: _hash, ...rule }) => rule),
       alwaysCaptures: (record.alwaysCaptures ?? []).map((rule) => ({ ...rule })),
     }));
 }
 
 function openedSeats(
-  { harness, agents }: Pick<GuestsOptions, 'harness' | 'agents'>,
+  { harness, agents, left }: Pick<GuestsOptions, 'harness' | 'agents' | 'left'>,
   at: number,
   using: Context
 ): Promise<Record<string, SeatRecord>> {
   return harness.commit(async (tx) => {
     await tx.doc(GuestReviewsDoc);
     const seats = (await tx.doc(GuestsDoc)).seats;
-    for (const record of Object.values(seats))
+    for (const record of Object.values(seats)) {
+      if (record.running !== undefined && !left) record.held = 'crash';
+      delete record.running;
       if (!record.start && liveSeat(record, at))
         record.start = await startAt(tx, conversationIn(agents, record), record.createdAt);
+    }
     return Object.assign(Object.create(null), copy(seats));
   }, using);
 }
@@ -477,10 +494,12 @@ const seatNames = ({
   label,
   agentId,
   paused,
-}: Pick<GuestSeat, 'label' | 'agentId' | 'paused'>) => ({
+  work,
+}: Pick<GuestSeat, 'label' | 'agentId' | 'paused' | 'work'>) => ({
   label,
   agentId,
   ...(paused === undefined ? {} : { paused }),
+  ...(work?.state === 'held' ? { work } : {}),
 });
 
 async function openedSeat(
@@ -492,15 +511,19 @@ async function openedSeat(
   const [seat] = shownSeats({ [record.id]: record }, links, at, () => 0);
   try {
     await scrubHold().ready(signal);
-    return { ...(seat as GuestSeat), ...(await scrubValues(seatNames(record), { signal })) };
+    return {
+      ...(seat as GuestSeat),
+      ...(await scrubValues(seatNames(seat as GuestSeat), { signal })),
+    };
   } catch {
     return maskedSeat(seat as GuestSeat);
   }
 }
 
 function maskedSeat(seat: GuestSeat): GuestSeat {
-  const { id, createdAt, expiresAt, connected, pending, gates } = seat;
+  const { id, createdAt, expiresAt, connected, pending, gates, work } = seat;
   return {
+    work: work?.state === 'held' ? { ...work, why: WAITING } : (work as GuestWork),
     id,
     createdAt,
     expiresAt,
@@ -658,6 +681,41 @@ async function settled(
   return off;
 }
 
+const joining =
+  (links: Map<string, number>, recount: () => void) =>
+  (id: string): (() => void) => {
+    links.set(id, (links.get(id) ?? 0) + 1);
+    recount();
+    let left = false;
+    return () => {
+      if (left) return;
+      left = true;
+      links.set(id, (links.get(id) ?? 1) - 1);
+      recount();
+    };
+  };
+
+async function openSeat(
+  draft: GuestDraft,
+  at: number,
+  {
+    options,
+    records,
+    policy,
+  }: { options: GuestsOptions; records: Record<string, SeatRecord>; policy: GuestPolicy },
+  using: Context
+): Promise<{ error: string } | { record: SeatRecord; kept: GuestsState['seats'] }> {
+  const error = checkDraft(draft, at, policy);
+  if (error) return { error };
+  if (!options.agents.state().cones[draft.agentId])
+    return { error: `There is no cone ${draft.agentId}.` };
+  const others = Object.keys(records).filter((id) => id !== draft.id);
+  const taken = await options.accounts?.taken(draft.id, others);
+  const record = newSeat(draft, at);
+  const kept = taken ? null : await seated(options, record, using);
+  return kept ? { record, kept } : { error: 'That guest seat already exists.' };
+}
+
 export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const { harness, agents } = options;
   const now = options.now ?? Date.now;
@@ -674,8 +732,22 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const ended = new Set<(id: string) => void>();
   const gone = new Map<string, Promise<void>>();
   const { accounts, approvals } = options;
+  const working = freeWork({
+    accounts,
+    policy: guestPolicy,
+    policies: options.policy?.state,
+    write: (change) => write(change),
+    now,
+  });
   const shown = () =>
-    shownSeats(records, links, now(), pendingIn(approvals, reviews), accounts?.paused.value);
+    shownSeats(
+      records,
+      links,
+      now(),
+      pendingIn(approvals, reviews),
+      accounts?.paused.value,
+      working.shown
+    );
   const { seats, panel, recount } = guestPanel(options.floor, shown, context);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const locked = keyedLine();
@@ -724,6 +796,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
   const offPending = approvals?.state.subscribe(recount);
   const offPaused = accounts?.paused.subscribe(recount);
   const offReviews = reviews.subscribe(recount);
+  const offWorking = working.watch(recount);
   reviewsWatch.start(async (call) => {
     if (call.kind === 'value') reviews.replace(context, copy(call.value));
   });
@@ -744,19 +817,11 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     shownReviews: shownReviews.shown,
     async open(draft, using) {
       const at = now();
-      const problem = checkDraft(draft, at, guestPolicy());
-      if (problem) return { seat: null, error: problem };
-      if (!agents.state().cones[draft.agentId])
-        return { seat: null, error: `There is no cone ${draft.agentId}.` };
-      const others = Object.keys(records).filter((id) => id !== draft.id);
-      if (await options.accounts?.taken(draft.id, others))
-        return { seat: null, error: 'That guest seat already exists.' };
-      const record = newSeat(draft, at);
-      const kept = await seated(options, record, using);
-      if (!kept) return { seat: null, error: 'That guest seat already exists.' };
-      replaceSeats(records, kept);
+      const made = await openSeat(draft, at, { options, records, policy: guestPolicy() }, using);
+      if ('error' in made) return { seat: null, error: made.error };
+      replaceSeats(records, made.kept);
       publish();
-      return { seat: await openedSeat(record, links, at, using.abortSignal), error: null };
+      return { seat: await openedSeat(made.record, links, at, using.abortSignal), error: null };
     },
     async revoke(id, using) {
       const at = now();
@@ -782,17 +847,7 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
     },
     record: (id) => records[id],
     current,
-    joined(id) {
-      links.set(id, (links.get(id) ?? 0) + 1);
-      recount();
-      let left = false;
-      return () => {
-        if (left) return;
-        left = true;
-        links.set(id, (links.get(id) ?? 1) - 1);
-        recount();
-      };
-    },
+    joined: joining(links, recount),
     onEnd(listener) {
       ended.add(listener);
       return () => ended.delete(listener);
@@ -808,7 +863,11 @@ export async function createGuests(options: GuestsOptions): Promise<Guests> {
       });
     },
     policy: guestPolicy,
+    offer: working.offer,
+    free: working.free,
+    work: (id, work) => working.choose(id, work),
     dispose() {
+      offWorking();
       stopMigration();
       for (const closed of [panel, shownReviews]) closed.close();
       if (timer) clearTimeout(timer);

@@ -2,7 +2,7 @@ import type { ConversationView, EntryRecord, JsonObject } from '@earendil-works/
 import { withoutIntents } from '../intent/said.ts';
 import { entryLick } from '../licks/state.ts';
 import { SHOWN_KIND } from '../secrets/device-text.ts';
-import { GATED_KIND, GUEST_INPUT_KIND, TAINTED_KIND } from './attribution.ts';
+import { GATED_KIND, type GatedCall, GUEST_INPUT_KIND, TAINTED_KIND } from './attribution.ts';
 import type { SeatRecord } from './seats.ts';
 
 const SHOWN = new Set([
@@ -44,6 +44,8 @@ function unsaid<T>(message: T): T {
 
 function shownEntry(entry: EntryRecord): EntryRecord {
   if (entry.kind === TAINTED_KIND) return { ...entry, data: {} };
+  if (entry.kind === GATED_KIND)
+    return { ...entry, data: { callId: String((entry.data as Partial<GatedCall>)?.callId) } };
   if (entry.kind === 'pi.compaction') {
     const { model: _, ...rest } = entry;
     return rest;

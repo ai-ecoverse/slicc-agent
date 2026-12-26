@@ -20,9 +20,10 @@ import { canonical, scrubbedArguments, shownArguments, summaryOf } from '../appr
 import type { Approval, Approvals } from '../approvals/index.ts';
 import { type ApprovalRequester, REASONS, scoopTier } from '../approvals/record.ts';
 import { boundedDeltas } from '../checkpoints.ts';
+import { mcpTool } from '../dreams/allow.ts';
 import { withoutIntent } from '../intent/said.ts';
 import type { GuestAccounts } from './accounts.ts';
-import { GATED_KIND, TAINTED_KIND } from './attribution.ts';
+import { GATED_KIND, type GatedCall, TAINTED_KIND } from './attribution.ts';
 import { type Asked, type FileMemo, GUEST_FILE_MEMO, guestReads } from './files.ts';
 import { type GuestPolicy, gateKind, gateRefusal } from './policy.ts';
 import { type AlwaysTool, GuestsDoc, isGate, liveSeat, type SeatRecord, seatIn } from './seats.ts';
@@ -60,6 +61,7 @@ export interface GateHost {
   accounts?: GuestWork | undefined;
   approvals: Pick<Approvals, 'state' | 'request' | 'settled' | 'withdraw'>;
   policy(): GuestPolicy;
+  free?(seat: string, tool: string): Promise<boolean>;
   now?: () => number;
 }
 
@@ -81,7 +83,17 @@ export function workOf(seats: readonly (SeatRecord | null | undefined)[], at: nu
   return liveSeat(seat, at) ? { seat } : { why: GATE_REASONS.ended };
 }
 
-type Ready = { why: string; file?: undefined } | { why?: undefined; file?: Asked } | undefined;
+type Ready =
+  | { why: string; file?: undefined; seat?: undefined }
+  | { why?: undefined; file?: Asked; seat: SeatRecord }
+  | undefined;
+
+type Started = { inputs: readonly SubmissionId[]; taints: Taint[]; direct: boolean };
+
+const wholly = (inputs: readonly SubmissionId[], { submissions = [] }: SeatRecord): boolean => {
+  const own = new Set(submissions.map(({ id }) => id));
+  return inputs.length > 0 && inputs.every((id) => own.has(String(id)));
+};
 
 type TakenBack = { names: string[]; text: string };
 
@@ -344,6 +356,19 @@ export function taskWatcher(harness: () => Pick<Held, 'waitForTask'> | undefined
   };
 }
 
+async function started(held: Held, api: HookApi, context: Context): Promise<Started | undefined> {
+  const live = await api.snapshot(LiveDoc, api.conversationId, context);
+  const inputs = live?.run?.inputs ?? [];
+  const inherited = (await api.snapshot(GuestTaintDoc, api.conversationId, context))?.taints ?? [];
+  if (!inputs.length && !inherited.length) return undefined;
+  const seats = (await api.snapshot(GuestsDoc, context))?.seats ?? {};
+  const found = inputs.length ? await taintsOf(inputs, seats, held, context) : [];
+  const licks = (await api.snapshot(LickTaintDoc, context))?.licks ?? {};
+  const others = [...inherited, ...(await lickTaints(inputs, licks, held, context))];
+  const taints = [...found, ...inheritedTaints(others, seats)];
+  return taints.length ? { inputs, taints, direct: !others.length } : undefined;
+}
+
 export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
   let resolveHost: (host: GateHost) => void = () => {};
   const bound = new Promise<GateHost>((resolve) => {
@@ -440,9 +465,10 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
       (await accounts.refusal(work.seat, call.name, context)) ??
       (await toldOnce(accounts, work.seat, api, context));
     if (why !== undefined) return { why };
-    if (call.name !== 'read') return undefined;
+    if (call.name !== 'read') return work;
     const file = await accounts.asked(work.seat, call.arguments.path, context);
-    return file && ('why' in file ? file : { file });
+    if (!file) return work;
+    return 'why' in file ? file : { file, seat: work.seat };
   };
   const marked = async (conversationId: ConversationId, context: Context) => {
     const held = harness();
@@ -457,9 +483,23 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
         await tx.appendEntry(conversationId, { kind: TAINTED_KIND, data: { taints } });
     }, context);
   };
-  const gatedCall = (conversationId: ConversationId, callId: string, context: Context) =>
+  const runsFree = async (
+    { inputs, direct }: Started,
+    work: Ready,
+    call: ToolHookCall,
+    api: HookApi,
+    context: Context
+  ): Promise<boolean> => {
+    const { free } = await awaitWithContext(bound, context);
+    const seat = direct && !work?.file && !mcpTool(call.name) ? work?.seat : undefined;
+    if (!free || !seat || !wholly(inputs, seat) || !(await free(seat.id, call.name))) return false;
+    const data = { callId: call.id, unasked: true as const };
+    if (!call.parent) await gatedCall(api.conversationId, data, context);
+    return true;
+  };
+  const gatedCall = (conversationId: ConversationId, data: GatedCall, context: Context) =>
     (harness() as Held).commit(async (tx) => {
-      await tx.appendEntry(conversationId, { kind: GATED_KIND, data: { callId } });
+      await tx.appendEntry(conversationId, { kind: GATED_KIND, data: { ...data } });
     }, context);
   return {
     extension: defineExtension({
@@ -474,22 +514,14 @@ export function guestToolGate(harness: () => Held | undefined): GuestToolGate {
         }),
         hook(ToolTask, {
           async beforeTool(call, api, context) {
-            const live = await api.snapshot(LiveDoc, api.conversationId, context);
-            const inputs = live?.run?.inputs ?? [];
-            const inherited =
-              (await api.snapshot(GuestTaintDoc, api.conversationId, context))?.taints ?? [];
-            if (!inputs.length && !inherited.length) return undefined;
-            const seats = (await api.snapshot(GuestsDoc, context))?.seats ?? {};
-            const held = harness() as Held;
-            const found = inputs.length ? await taintsOf(inputs, seats, held, context) : [];
-            const licks = (await api.snapshot(LickTaintDoc, context))?.licks ?? {};
-            const licked = await lickTaints(inputs, licks, held, context);
-            const taints = [...found, ...inheritedTaints([...inherited, ...licked], seats)];
-            if (!taints.length) return undefined;
+            const found = await started(harness() as Held, api, context);
+            if (!found) return undefined;
+            const { taints } = found;
             await api.memo(GUEST_GATED_MEMO, true, context);
-            if (!call.parent) await gatedCall(api.conversationId, call.id, context);
+            if (!call.parent) await gatedCall(api.conversationId, { callId: call.id }, context);
             const work = await ready(taints, call, api, context);
             if (work?.why) return { block: work.why };
+            if (await runsFree(found, work, call, api, context)) return undefined;
             for (const taint of work?.file ? taints.slice(0, 1) : taints) {
               const block = await review(taint, call, api, context, work?.file);
               if (block) return { block };

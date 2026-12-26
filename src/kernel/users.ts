@@ -30,6 +30,12 @@ export interface KernelUsers {
   mode?: string;
 }
 
+export type Closed = { closed: boolean; why?: string };
+
+export interface KernelGuests {
+  closed(name: string): Promise<Closed>;
+}
+
 export interface KernelGroup {
   name: string;
   gid: number;
@@ -57,6 +63,7 @@ export interface KernelSource {
   connect(options?: UserConnect): Promise<Transferable>;
   users?: KernelUsers;
   groups?: KernelGroups;
+  guests?: KernelGuests;
   supports?(name: string): boolean;
 }
 
@@ -65,6 +72,7 @@ export interface KernelAdmin {
   supports(name: string): Promise<boolean>;
   users: KernelUsers;
   groups: KernelGroups;
+  guests: KernelGuests;
   close(): void;
 }
 
@@ -75,6 +83,7 @@ type Op =
   | 'users.remove'
   | 'users.list'
   | 'users.quota'
+  | 'guests.closed'
   | 'groups.list'
   | 'groups.addMember'
   | 'groups.removeMember';
@@ -103,6 +112,10 @@ async function perform(source: KernelSource, call: Call): Promise<unknown> {
   if (call.op === 'connect') return source.connect(call.args[0] as UserConnect);
   if (call.op === 'supports') return source.supports?.(call.args[0] as string) === true;
   if (call.op.startsWith('groups.')) return grouped(source.groups, call);
+  if (call.op === 'guests.closed') {
+    if (!source.guests) throw missing('guests');
+    return source.guests.closed(call.args[0] as string);
+  }
   if (!users) throw missing('users');
   if (call.op === 'users.add') return users.add(call.args[0] as UserSpec);
   if (call.op === 'users.remove')
@@ -157,6 +170,7 @@ export function adminOver(port: PortEndpoint): KernelAdmin {
       list: () => call<KernelUser[]>('users.list'),
       quota: (name) => call<StorageUse | null>('users.quota', name),
     },
+    guests: { closed: (name) => call<Closed>('guests.closed', name) },
     groups: {
       list: () => call<KernelGroup[]>('groups.list'),
       addMember: (group, user) => call('groups.addMember', group, user),
@@ -179,6 +193,7 @@ export type UserClient = KernelClient & {
 export interface UserClients {
   readonly users: KernelUsers;
   readonly groups: KernelGroups;
+  readonly guests: KernelGuests;
   supports(name: string): Promise<boolean>;
   client(agentId: string, user: string, limits?: Limits): Promise<UserClient>;
   drop(agentId: string): Promise<void>;
@@ -202,6 +217,7 @@ export function userClients(
   return {
     users: admin.users,
     groups: admin.groups,
+    guests: admin.guests,
     supports: (name) => admin.supports(name),
     client(agentId, user, limits = {}) {
       const known = held.get(agentId);

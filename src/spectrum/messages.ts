@@ -802,6 +802,11 @@ export function toMessages(
     entryMessage(entry, out, calls, deliveries[String(entry.id)] ?? steered, notes);
     previous = entry;
   }
+  for (const { kind, data } of view.entries) {
+    const gated = kind === GATED_KIND ? (data as Partial<GatedCall>) : undefined;
+    const call = gated?.unasked && calls.get(String(gated.callId));
+    if (call) Object.assign(call, { unasked: true });
+  }
   live(view, out, calls, trusted(notes.trust));
   return out;
 }
