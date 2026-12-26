@@ -23,6 +23,7 @@ import {
   type GuestInput,
   guestContent,
 } from './attribution.ts';
+import { pausedWork } from './free.ts';
 import { GUEST_REQUEST, runTaints, sealedRules } from './guard.ts';
 import { DEFAULT_GUEST_POLICY, type GuestPolicy } from './policy.ts';
 import {
@@ -420,7 +421,7 @@ function shownSeats(
       connected: (links.get(record.id) ?? 0) > 0,
       pending: pendingOf(record.id),
       ...(paused[record.id] === undefined ? {} : { paused: paused[record.id] }),
-      work: workOf(record),
+      work: pausedWork(workOf(record), paused[record.id]),
       alwaysTools: (record.alwaysTools ?? []).map(({ argumentsHash: _hash, ...rule }) => rule),
       alwaysCaptures: (record.alwaysCaptures ?? []).map((rule) => ({ ...rule })),
     }));

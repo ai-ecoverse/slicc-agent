@@ -111,6 +111,8 @@ async function boot(
             await kernel.users.setQuota(options.user, r.limit);
           if (r.closed && options?.user?.startsWith('guest-'))
             await kernel.groups.addMember('slicc-guests', options.user);
+          if (r.refuse && options?.user?.startsWith('guest-'))
+            throw Object.assign(new Error(r.refuse), { code: 'ENOTSUP' });
           const port = await source.connect(options);
           const { port1: near, port2: far } = new MessageChannel();
           near.addEventListener('message', async ({ data }) => {
@@ -3030,7 +3032,7 @@ test("when SLICC ends while a guest's program is running, their work needs appro
   );
   const held = {
     state: 'held',
-    why: "SLICC ended while one of this guest's programs was running, so each step needs approval again.",
+    why: "SLICC stopped unexpectedly while one of this guest's programs was running, so each step needs approval again.",
     again: true,
   };
   assert.deepEqual(seen.closed, { state: 'free' });
@@ -3091,11 +3093,12 @@ test("work without asking needs a limit on storage and memory, a network that is
     await r.stop();
     return out;
   });
-  const unlimited =
-    "SLICC can't limit a guest's storage or memory here yet, so each step needs approval.";
+  const unlimited = "SLICC can't limit a guest's storage here yet, so each step needs approval.";
   const note =
     /^Changes to files there run right away\. Each command needs approval, because in this browser/;
-  const policy = "Your guest policy doesn't allow work without asking.";
+  const policy =
+    'You turned this off for all guests in your approval policy, so each step needs approval.';
+  const refused = "Your guest policy doesn't allow work without asking.";
   assert.deepEqual(seen.before, { state: 'off', why: unlimited });
   assert.equal(seen.online.state, 'offered');
   assert.match(seen.online.note, note);
@@ -3112,7 +3115,7 @@ test("work without asking needs a limit on storage and memory, a network that is
     { state: 'off', why: policy },
     { state: 'held', why: policy, again: false },
   ]);
-  assert.equal(seen.refused, policy);
+  assert.equal(seen.refused, refused);
   assert.deepEqual(seen.memory, [
     { state: 'off', why: unlimited },
     { state: 'held', why: unlimited, again: false },
@@ -3120,7 +3123,7 @@ test("work without asking needs a limit on storage and memory, a network that is
   assert.equal(seen.write, 'write');
 });
 
-test("work without asking needs a host that keeps the guest out of the owner's other folders, asked before each call; otherwise a person is asked, and only the owner reads why", async (t) => {
+test("work without asking needs a host that keeps the guest out of the owner's other folders, asked before each call; otherwise a person is asked, and only the owner reads why, also that SLICC couldn't confirm it when the answer fails or comes late", async (t) => {
   const page = await chrome.page(t);
   const write = (path) => ({ tool: { name: 'write', args: { path, content: path } } });
   await boot(page, {
@@ -3182,18 +3185,61 @@ test("work without asking needs a host that keeps the guest out of the owner's o
   });
   const why =
     "SLICC can't keep a guest out of your other folders here yet, so each step needs approval.";
+  const unconfirmed =
+    "SLICC couldn't confirm that guests are kept out of your other folders, so each step needs approval.";
   const held = (why) => ({ state: 'held', why, again: false });
   assert.deepEqual(seen.without, { state: 'off', why });
   assert.deepEqual(seen.offer, { state: 'offered' });
   assert.deepEqual(seen.asked, [
     ['two', held('The folder /garden is open to guests.')],
-    ['three', held(why)],
-    ['four', held(why)],
+    ['three', held(unconfirmed)],
+    ['four', held(unconfirmed)],
   ]);
   assert.deepEqual(seen.calls, [true, false, false, false, true]);
   assert.deepEqual(seen.end, { state: 'free' });
   assert.deepEqual(seen.names, [true]);
   assert.deepEqual(seen.told, [false, false]);
+});
+
+test("while a guest's tools are paused, the owner's row of a guest who works without asking says so with the reason, and says free again once the tools work", async (t) => {
+  const page = await chrome.page(t);
+  const write = (path) => ({ tool: { name: 'write', args: { path, content: path } } });
+  await boot(page, { steps: [write('one'), write('two'), { answer: 'Done.' }], owner: 'true' });
+  const seen = await staged(page, 'paused tools', async () => {
+    const { until } = r;
+    const entries = () => JSON.stringify(r.local.views.value.cone?.entries ?? []);
+    const results = () =>
+      (r.local.views.value.cone?.entries ?? []).filter(({ kind }) => kind === 'pi.tool-result');
+    await r.stop();
+    await r.close();
+    await r.start();
+    await r.seat('Anna', { work: 'free' });
+    const out = { before: r.work('Anna') };
+    r.refuse = '/srv/photos is open to guests, so none can work.';
+    const guest = track(
+      await connectGuest(await r.owner.port({ guest: { id: 'seat-Anna', label: 'Anna' } }))
+    );
+    await guest.control.send(
+      { text: 'Work.', whenBusy: 'followUp', requestId: null },
+      BACKGROUND_CONTEXT
+    );
+    await until(() => results().length === 1, 'the first call');
+    out.paused = r.work('Anna');
+    out.shown = JSON.stringify(guest.transcript.value).includes('photos');
+    r.refuse = null;
+    await until(() => entries().includes('Done.'), 'the end');
+    out.after = r.work('Anna');
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen.before, { state: 'free' });
+  assert.deepEqual(seen.paused, {
+    state: 'held',
+    why: '/srv/photos is open to guests, so none can work.',
+    again: false,
+  });
+  assert.equal(seen.shown, false);
+  assert.deepEqual(seen.after, { state: 'free' });
 });
 
 test('a guest who works without asking and starts more than 64 programs, with one call right after the other, needs approval again until the owner goes on', async (t) => {

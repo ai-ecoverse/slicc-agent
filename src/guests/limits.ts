@@ -7,7 +7,7 @@ import { createState, type State } from '../state.ts';
 import { isGuest } from './account.ts';
 import { ownedBy, stopPrograms } from './clean-up.ts';
 import { absent } from './compare.ts';
-import type { Possible } from './free.ts';
+import { type Possible, UNCONFIRMED } from './free.ts';
 
 export const MOST_PROGRAMS = 64;
 const EVERY_MS = 2_000;
@@ -128,8 +128,8 @@ export function possibilities({ users, fs, mounts, offline }: PossibleOptions) {
     const said = await Promise.race([users.guests.closed(name), late]).catch(() => undefined);
     clearTimeout(timer);
     if (said?.closed === true) return { closed: true };
-    const why = typeof said?.why === 'string' ? said.why.slice(0, LONGEST_WHY) : '';
-    return { closed: false, ...(why ? { why } : {}) };
+    const why = typeof said?.why === 'string' && said.why ? said.why.slice(0, LONGEST_WHY) : '';
+    return { closed: false, why: why || UNCONFIRMED };
   };
   const look = async (name: string | null): Promise<Possible> => {
     const some = name === null ? await anyone() : undefined;
@@ -146,7 +146,7 @@ export function possibilities({ users, fs, mounts, offline }: PossibleOptions) {
       general.replace(BACKGROUND_CONTEXT, await look(null));
     },
     async forSeat(seat: string, name: string): Promise<Possible> {
-      const nothing = { limited: false, closed: false, offline: false };
+      const nothing = { limited: false, closed: false, why: UNCONFIRMED, offline: false };
       const found = await look(name).catch(() => nothing);
       if (JSON.stringify(seats.value[seat]) !== JSON.stringify(found))
         seats.replace(BACKGROUND_CONTEXT, { ...seats.value, [seat]: found });
