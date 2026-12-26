@@ -1,4 +1,5 @@
 import { within } from '../dreams/paths.ts';
+import { dirname } from '../kernel/paths.ts';
 import { textHash } from '../memory/origin.ts';
 import {
   type Blocked,
@@ -16,7 +17,7 @@ import {
 import { equal, type GuestChange, type Seen, type Was, wasOf } from './folder-types.ts';
 import type { Target } from './into.ts';
 import { type Content, pairMoves } from './moves.ts';
-import { lookOf, unseenIn } from './names.ts';
+import { folded, lookOf, unseenIn } from './names.ts';
 import type { More } from './policy.ts';
 
 export const LISTED = 200;
@@ -88,8 +89,30 @@ export const groupOf = (
 const named = ({ look, status }: Row) => look ?? (status === 'deleted' ? 'deleted' : 'rest');
 const ORDER = { steers: 0, runs: 1, rest: 2, deleted: 3 };
 
-function cutOff(rows: Row[]): Rows {
-  rows.sort((a, b) => ORDER[named(a)] - ORDER[named(b)] || (a.raw < b.raw ? -1 : 1));
+const MADE = new Set(['node_modules', '__pycache__', '.git']);
+
+function madeIn(paths: readonly string[]): (path: string) => boolean {
+  const environments = new Set(
+    paths.filter((path) => path.endsWith('/pyvenv.cfg')).map((path) => dirname(path))
+  );
+  return (path) => {
+    const parts = path.split('/');
+    return parts.some(
+      (part, i) => MADE.has(folded(part)) || environments.has(parts.slice(0, i).join('/'))
+    );
+  };
+}
+
+function cutOff(rows: Row[], paths: readonly string[]): Rows {
+  const made = madeIn(paths);
+  const places = new Map(
+    rows.map((row) => {
+      const kind = ORDER[named(row)];
+      return [row, kind && made(row.raw) ? kind + 4 : kind];
+    })
+  );
+  const placeOf = (row: Row) => places.get(row) as number;
+  rows.sort((a, b) => placeOf(a) - placeOf(b) || (a.raw < b.raw ? -1 : 1));
   const changes = rows.splice(0, LISTED);
   if (!rows.length) return { changes };
   const more: More = { steers: 0, runs: 0, rest: 0, deleted: 0 };
@@ -195,7 +218,7 @@ export async function rowsOf(
   const arrived = async ({ path, sha }: Content) =>
     to !== null && (await ownersAt(to, path))?.sha === sha;
   await pairMoves({ rows, deleted, added, arrived });
-  const listed = cutOff(rows);
+  const listed = cutOff(rows, [...found.map(({ path }) => path), ...gone]);
   for (const row of listed.changes) if (row.seen) row.handle = await issue(row.seen);
   return { ...listed, cut };
 }

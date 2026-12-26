@@ -240,6 +240,36 @@ test("the owner sees what a guest made, opens each file, and accepts it into a f
   assert.deepEqual(seen.after, seen.left);
 });
 
+test('what a guest wrote is listed before the files of folders a tool made, however many those are, but a file there that steers the agent comes first', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guest: [
+      'mkdir -p app/.venv/lib app/Node_Modules app/__pycache__ app/sub/.git; cd app',
+      'echo home > .venv/pyvenv.cfg; echo rule > .venv/lib/AGENTS.md',
+      'for i in {1..210}; do echo $i > .venv/lib/$i.py; done',
+      'echo x > Node_Modules/a.txt; echo x > __pycache__/a.pyc; echo x > sub/.git/config',
+      'echo mine > notes.txt; echo ls > zz.sh',
+    ].join('; '),
+  });
+  const { changes, more } = await staged(page, 'the owner looks at the list', async () => {
+    await r.listed('app/.venv/lib/AGENTS.md');
+    const folder = r.folder();
+    await r.stop();
+    return folder;
+  });
+  assert.deepEqual(
+    changes.slice(0, 3).map(({ path, look }) => [path, look]),
+    [
+      ['app/.venv/lib/AGENTS.md', 'steers'],
+      ['app/zz.sh', 'runs'],
+      ['app/notes.txt', null],
+    ]
+  );
+  assert.equal(changes.length, 200);
+  assert.ok(changes.slice(3).every(({ path }) => /^app\/(?:\.venv|Node_Modules)\//.test(path)));
+  assert.deepEqual(more, { steers: 0, runs: 16, rest: 1, deleted: 0 });
+});
+
 test("what changed after the owner opened it isn't written: another content, a link to the owner's file, the owner's own file, or a name that differs only in upper and lower case", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
