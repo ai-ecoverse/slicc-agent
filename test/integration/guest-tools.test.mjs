@@ -417,7 +417,7 @@ test("a guest run's script gets no MCP tools or resources, and one named anyway 
   assert.deepEqual(JSON.parse(seen.results[0]), {
     names: [],
     tried: ['tools.mcp__calendar__remove', 'tools.list_mcp_resources', 'tools.read_mcp_resource'],
-    search: 'undefined',
+    search: 'function',
   });
   assert.deepEqual(seen.guest, []);
   assert.deepEqual(JSON.parse(seen.results[1]), { removed: 'remove ran', listed: 1 });
