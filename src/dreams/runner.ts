@@ -272,7 +272,8 @@ async function finish(
     if (outcome.state === 'done') noteLeft(doc, job, left);
     if (large !== undefined) noteLarge(doc, job, { files: large, at: runtime.now() });
     else if (outcome.state === 'done') noteLarge(doc, job, undefined);
-    if (dreamt) doc.memory[job.cone] = after;
+    if (dreamt && doc.start?.id === job.id && doc.start.hash === after)
+      doc.memory[job.cone] = after;
     if (job.kind === 'kb' && outcome.state === 'done' && !kept)
       doc.cursors[targetOf(job)] = {
         conversation: job.conversation,

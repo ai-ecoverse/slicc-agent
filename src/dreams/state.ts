@@ -36,6 +36,7 @@ export type DreamsState = {
   running: { job: Job; task: number } | null;
   cursors: Record<string, Cursor>;
   memory: Record<string, string>;
+  start?: { id: string; hash: string | null };
   told: Record<string, string>;
   left?: Record<string, Kept[]>;
   large?: Record<string, Large>;

@@ -40,11 +40,20 @@ export type Written = {
 
 export type Saved = { key: string; hash: string };
 
+export type WriteGuard = {
+  current(text: string): Promise<boolean>;
+  wrote(tx: Tx, text: string): Promise<void>;
+};
+
 export type ChangeOptions = {
+  guard?: WriteGuard;
   panel?: { before: string | null; current(): boolean };
   keeps?: (existing: MemoryEntry) => Promise<boolean>;
   recorded?: (tx: Tx, saved: Saved) => Promise<void>;
 };
+
+const stale = async ({ guard }: ChangeOptions, text: string): Promise<boolean> =>
+  guard !== undefined && !(await guard.current(text));
 
 export function memoryRoot(home: string): string {
   return `${home}/.pi/agent/memory`;
@@ -214,6 +223,15 @@ export class MemoryFiles {
         throw new Error(STALE);
     };
     check(read);
+    if (await stale(options, before))
+      return {
+        entry: null,
+        found: false,
+        bytes: byteLength(before),
+        redacted: 0,
+        file: place.file,
+        kept: true,
+      };
     let redacted = 0;
     const clean = (text: string) => {
       const result = redactSecrets(text);
@@ -277,7 +295,7 @@ export class MemoryFiles {
       if (!written.ok) throw new Error(written.error.message);
     };
     await this.#trust.writing(place.file, new TextEncoder().encode(after), CLEAN_TAG, write);
-    await this.#record(place, after, safe, context, options.recorded);
+    await this.#record(place, after, safe, context, options);
     const entry =
       safe.kind === 'save'
         ? (memoryEntries(doc, place.scope, Date.now()).find(
@@ -302,7 +320,7 @@ export class MemoryFiles {
     after: string,
     change: Change,
     context: Context,
-    also?: ChangeOptions['recorded']
+    options: ChangeOptions
   ): Promise<void> {
     const present = memoryEntries(parseMemory(after), place.scope, 0);
     const saved = change.kind === 'save' ? await savedOrigin(present, change) : null;
@@ -311,7 +329,8 @@ export class MemoryFiles {
       const next = recorded(doc.scopes[place.scope], present, saved);
       if (Object.keys(next).length) doc.scopes[place.scope] = next;
       else delete doc.scopes[place.scope];
-      if (saved && also) await also(tx, saved);
+      if (saved) await options.recorded?.(tx, saved);
+      await options.guard?.wrote(tx, after);
     }, context);
   }
 }

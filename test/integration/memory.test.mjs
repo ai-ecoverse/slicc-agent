@@ -94,7 +94,7 @@ test('memory: context files and memory reach the prompt, memory_write redacts se
   assert.equal(seen.answer, 'Saved.');
   assert.match(
     seen.result,
-    /^Saved "harbor" in Projects \(cone\/projects\/harbor\)\..*Redacted 1 thing that looked like a secret\.$/
+    /^Added "harbor" in Projects \(cone\/projects\/harbor\)\..*Redacted 1 thing that looked like a secret\.$/
   );
   assert.equal(
     seen.coneFile,
