@@ -1,3 +1,4 @@
+import { workerOf } from './alive.ts';
 import type { Frame, PortEndpoint } from './wire.ts';
 
 export const MAX_FRAME = 16 * 1024 * 1024;
@@ -146,10 +147,16 @@ export function linkEndpoint(sink: ByteSink): PortEndpoint & LinkEnd {
 
 export function bridgePort(port: PortEndpoint, sink: ByteSink): LinkEnd {
   const reader = new FrameReader();
+  const worker = workerOf(port);
   let ended = false;
+  let off: (() => void) | undefined;
+  const finish = () => {
+    ended = true;
+    off?.();
+  };
   const stop = () => {
     if (ended) return;
-    ended = true;
+    finish();
     sink.close();
   };
   port.addEventListener('message', ({ data }) => {
@@ -162,6 +169,11 @@ export function bridgePort(port: PortEndpoint, sink: ByteSink): LinkEnd {
     port.postMessage({ close: true } satisfies Frame);
     port.close?.();
   };
+  off = worker?.subscribe(({ gone }) => {
+    if (!gone || ended) return;
+    close();
+    stop();
+  });
   return {
     receive(chunk) {
       if (ended) return;
@@ -171,14 +183,13 @@ export function bridgePort(port: PortEndpoint, sink: ByteSink): LinkEnd {
           else port.postMessage(frame);
         }
       } catch {
-        ended = true;
         close();
-        sink.close();
+        stop();
       }
     },
     end() {
       if (ended) return;
-      ended = true;
+      finish();
       close();
     },
   };

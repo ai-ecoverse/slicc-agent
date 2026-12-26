@@ -819,6 +819,47 @@ function shownUser(
   return attachments.length ? { text, attachments } : { text };
 }
 
+const CUT_SHORT = {
+  severity: 'warn' as const,
+  text: 'The agent stopped while this ran. Programs it started may still be running.',
+};
+
+export const WORKER_GONE = 'The agent stopped unexpectedly';
+export const RELOAD = 'Reload the page to start it again.';
+
+function cutPart(item: MessagePart): MessagePart {
+  if (item.type !== 'tool' || item.tool.status !== 'running') return item;
+  const { tool } = item;
+  return {
+    type: 'tool',
+    tool: { ...tool, status: 'cancelled', notes: [...(tool.notes ?? []), CUT_SHORT] },
+  };
+}
+
+function cutMessage(message: Message): Message {
+  if (message.role !== 'assistant') return message;
+  const parts = message.parts.map(cutPart);
+  const cut =
+    message.status === 'streaming' || parts.some((item, at) => item !== message.parts[at]);
+  return cut ? { ...message, parts, status: 'error' } : message;
+}
+
+export function cutShort(messages: readonly Message[], at: number, here: boolean): Message[] {
+  const ongoing = (message: Message) =>
+    message.role === 'system' && message.state === 'summarizing';
+  return [
+    ...messages.filter((message) => !ongoing(message)).map(cutMessage),
+    {
+      id: 'worker-gone',
+      role: 'system',
+      kind: 'error',
+      title: WORKER_GONE,
+      text: here ? RELOAD : '',
+      createdAt: at,
+    },
+  ];
+}
+
 export function isBusy(view: ConversationView | undefined): boolean {
   return Boolean((view?.docs['pi.live'] as Live | undefined)?.run);
 }

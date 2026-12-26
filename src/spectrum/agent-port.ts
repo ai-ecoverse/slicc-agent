@@ -14,6 +14,7 @@ import type {
 } from '@ai-ecoverse/slicc-spectrum/ui';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ConversationView, EntryRecord } from '@earendil-works/pi-durable';
+import { isStartedHere } from '../alive.ts';
 import type { SendAttachment } from '../attachments.ts';
 import type { AgentConnection } from '../client.ts';
 import { contextRatio, contextTokens } from '../context.ts';
@@ -27,7 +28,15 @@ import { attempt, warn } from './attempt.ts';
 import { Emitter } from './emitter.ts';
 import { IDLE_IMPORT, importProfile, type ShownImport } from './import-port.ts';
 import { Kept, type KeptQuery } from './kept.ts';
-import { CONNECT_IT, isBusy, PICK_ANOTHER, providerName, queued, toMessages } from './messages.ts';
+import {
+  CONNECT_IT,
+  cutShort,
+  isBusy,
+  PICK_ANOTHER,
+  providerName,
+  queued,
+  toMessages,
+} from './messages.ts';
 import {
   type AttachmentLimits,
   limitsOf,
@@ -118,6 +127,7 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
   #active: string | null = null;
   #creating = new Map<string, Promise<string | null>>();
   #hold: AgentHold | null = null;
+  #goneAt: number | null = null;
   readonly #outbox = new Map<string, Pending>();
   readonly #notices = new Map<string, { after: string | null; message: SystemMessage }[]>();
   readonly #paging = new Map<string, Held>();
@@ -166,6 +176,11 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
       connection.agents?.subscribe(() => this.#refresh());
     });
     this.#ready = Promise.all([shown, this.#staging]).then(() => undefined);
+    connection.worker?.subscribe(({ gone }) => {
+      if (gone === (this.#goneAt !== null)) return;
+      this.#goneAt = gone ? Date.now() : null;
+      this.#refresh();
+    });
     connection.settings?.state.subscribe(() => {
       this.emit('agents', this.list());
       this.#refresh();
@@ -492,7 +507,11 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
     const before = this.#messages.get(agentId) ?? [];
     const shown = this.#shown(agentId, view);
     const intents = this.#intents(agentId, view);
-    const after = this.#labelled(toMessages(shown, this.#connection.deliveries.value, intents));
+    const labelled = this.#labelled(toMessages(shown, this.#connection.deliveries.value, intents));
+    const after =
+      this.#goneAt === null
+        ? labelled
+        : cutShort(labelled, this.#goneAt, isStartedHere(this.#connection.serverId));
     this.#messages.set(agentId, after);
     if (older) this.#saw(agentId, after, before[0]?.id);
     if (before.length !== after.length) emits.push(() => this.emit('messages', agentId));
@@ -739,10 +758,11 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
   }
 
   busy(agentId: string = this.active()): boolean {
-    return isBusy(this.#view(agentId)) || this.#held(agentId);
+    return this.#goneAt === null && (isBusy(this.#view(agentId)) || this.#held(agentId));
   }
 
   #status(agentId: string, shown: AgentStatus): AgentStatus {
+    if (this.#goneAt !== null) return 'error';
     return shown === 'idle' && this.#held(agentId) ? 'working' : shown;
   }
 

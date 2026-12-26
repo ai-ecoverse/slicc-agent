@@ -9,6 +9,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import type { NativeWatchable } from '@earendil-works/chord/watch';
 import type { ConversationView } from '@earendil-works/pi-durable';
+import { hearing, type WorkerState } from './alive.ts';
 import type { ApprovalPolicy } from './approvals/policy.ts';
 import type { Approval } from './approvals/record.ts';
 import type { NoticeAnswer, RunNotice } from './approvals/run-notice.ts';
@@ -108,6 +109,7 @@ export interface AgentConnection {
   readonly inventory?: State<InventoryState>;
   readonly guestFolders?: OfferedGuestFolders;
   readonly closed: Promise<Error | undefined>;
+  readonly worker?: State<WorkerState>;
   readonly readOnly?: boolean;
   prompt(text: string, whenBusy?: SendMode): Promise<string>;
   webhook(
@@ -334,6 +336,8 @@ export async function connectAgent(
   const state = <T extends object>(name: (typeof TRANSCRIPT_STATES)[number]) =>
     followed<T>(client, transcriptHandle, transcriptMember(name));
   const closed = client.link.ended;
+  const heard = hearing(client.serverId);
+  void closed.then(heard.close);
   return {
     serverId: client.serverId,
     readOnly: !controlHandle.granted.has('drive'),
@@ -373,6 +377,7 @@ export async function connectAgent(
       ? { guestFolders: foldersOf(client, foldersHandle) }
       : {}),
     closed,
+    worker: heard.worker,
     webhook(name, delivery) {
       return control.webhook(
         name,

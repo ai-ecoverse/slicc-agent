@@ -1,3 +1,4 @@
+export type { WorkerState } from './alive.ts';
 export type {
   SudoAnswer,
   SudoDenial,
