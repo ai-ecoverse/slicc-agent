@@ -49,6 +49,10 @@ export function dayOf(at: number): string {
   return new Date(at).toISOString().slice(0, 10);
 }
 
+export function secondOf(at: number): string {
+  return `${new Date(at).toISOString().slice(0, 19)}Z`;
+}
+
 export function opening(input: DreamInput): string {
   const day = dayOf(input.at);
   return input.by === 'idle'
@@ -128,6 +132,9 @@ function citeText(input: DreamInput, day: string): string {
 const MANY =
   'In index.md, a folder with many notes of one kind, such as one for each day, gets one line with the folder and the number of its notes, not a line for each note. Do not link such notes only because nothing links to them.';
 
+const TOGETHER =
+  'Link one concept from another only where one of the two says that they belong together, and let a list or a plan name only what its own text or the concept itself puts on it. An orphan that belongs nowhere stays without a link.';
+
 const WIKI = {
   list: '`wiki okf list`',
   read: '`wiki okf show <id>`',
@@ -150,7 +157,7 @@ const PLAIN = {
     'No command checks the format here. Read each concept you wrote again: its frontmatter must be valid YAML with a `type`, and its links must lead to files that are there.',
 };
 
-export function kbPrompt(input: DreamInput): string {
+export function kbPrompt(input: DreamInput, now = Date.now()): string {
   const root = input.real ?? input.root ?? '';
   const sources = `${input.bundle?.home}/${SOURCES}`;
   const day = dayOf(input.at);
@@ -173,9 +180,10 @@ export function kbPrompt(input: DreamInput): string {
     trusted: 'transcript lines labelled User and memory entries whose origin is owner',
     actor: actorOf(input),
     only: 'It is the only place you can write here; the source files are read-only, and nobody waits for an answer.',
-    layout: { rules: MANY },
+    layout: { rules: `${MANY} ${TOGETHER}` },
     tools: {
       ...(wiki ? WIKI : PLAIN),
+      generated: `Stamp \`generated: { by: ${actorOf(input)}, at: ${secondOf(now)} }\` on each concept you write, copied exactly as shown here: that is the time of this dream.`,
       write: `${lookText(input, root)} Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(allow, wiki)}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.${extra ? ` ${extra}` : ''}`,
     },
   });
