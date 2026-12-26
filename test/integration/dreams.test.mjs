@@ -519,6 +519,41 @@ test('dreams: a dream is told about the wiki command only if it works, always to
   assert.deepEqual(turns.slice(1), [null, null]);
 });
 
+test('dreams: a dream is given the time to stamp its notes with, and is told to link and list only what belongs together', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the time of the dream',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      await window.sh('mkdir ~/kb && echo "The ferry leaves at 8." > ~/kb/ferry.md', 'cone');
+      const before = Date.now();
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+      const after = Date.now();
+      const asked = JSON.stringify(await window.requests());
+      await window.owner.release();
+      return { before, after, asked };
+    },
+    { steps: [{ answer: 'Filed.' }], prepare: bundles('/home/cone/kb') }
+  );
+  const [, at] = seen.asked.match(
+    /`generated: \{ by: slicc\/cone[^ ]*, at: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) \}` on each concept you write, copied exactly as shown here/
+  );
+  assert.ok(Date.parse(at) >= seen.before - 1000 && Date.parse(at) <= seen.after, at);
+  assert.match(
+    seen.asked,
+    /Link one concept from another only where one of the two says that they belong together, and let a list or a plan name only what its own text or the concept itself puts on it\./
+  );
+});
+
 test("dreams: for a bundle in the cone's home or elsewhere, a dream's bash runs as its own user even when it only reads, and what the cone alone can read comes from the read tool, over a connection that starts no process", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
