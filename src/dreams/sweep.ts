@@ -13,7 +13,8 @@ export type Pending = {
   live: string;
   saved: string;
   why: string;
-  away: boolean;
+  hidden: string;
+  undo: boolean;
   other: boolean;
   settled?: true;
 };
@@ -80,28 +81,28 @@ async function swept(shell: Shell, key: string, context: Context): Promise<Pendi
   const left: Pending[] = [];
   const all = await keptOf(shell, key, context);
   for (const place of all) {
-    const { live, saved, settled, whole } = place;
+    const { live, saved, settled, whole, undo } = place;
+    const hidden = `${live}/${place.name}`;
     if (!whole) {
       const why = `${PENDING}/${place.name}, which says where they go, can't be read; if none is missing, remove it`;
-      left.push({ key, live, saved, why, away: false, other: false });
+      left.push({ key, live, saved, why, hidden: '', undo: true, other: false });
       continue;
     }
     if (left.some((one) => one.saved === saved)) continue;
     let why = '';
-    let [away, other] = [false, false];
+    let other = false;
     if (await isThere(shell, place, context).catch(() => false))
       await workOf(place)(shell, place, context).catch((error: Error) => {
         why = error.message;
         other = error instanceof OtherFolder;
-        away = other || why === CLOSED;
       });
-    else [why, away] = [CLOSED, true];
+    else why = CLOSED;
     if (settled) {
-      if (away && !other) left.push({ key, live, saved, why, away, other, settled });
+      if (why && !other) left.push({ key, live, saved, why, hidden, undo, other, settled });
       continue;
     }
     await noteOther(shell, saved, other, context);
-    if (why) left.push({ key, live, saved, why, away, other });
+    if (why) left.push({ key, live, saved, why, hidden, undo, other });
   }
   if (all.length) await run(shell, `rm -f -- ${quote(lockAt(key))}`, context);
   return left;
@@ -112,7 +113,8 @@ const heldBy = (key: string): Pending => ({
   live: '',
   saved: '',
   why: 'a dream is running',
-  away: true,
+  hidden: '',
+  undo: false,
   other: false,
   settled: true,
 });
@@ -157,7 +159,7 @@ export async function sweepHidden(
   const script = [listing('', 'echo "$key"'), PARTS, LEFT, UNLOCKED].join('\n');
   const keys = new Set((await answer(shell, script, context)).split('\n').filter(Boolean));
   const unsure = (key: string) => (error: Error) => [
-    { key, live: '', saved: '', why: error.message, away: false, other: false },
+    { key, live: '', saved: '', why: error.message, hidden: '', undo: true, other: false },
   ];
   const all = [...keys].map((key) =>
     inTurn(shell, key, () => lookedAt(shell, key, running, context)).catch(unsure(key))

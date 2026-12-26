@@ -1,8 +1,9 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
-import { type Bundle, run, type Shell } from './kernel.ts';
+import { type Bundle, run, type Shell, TimedOut } from './kernel.ts';
 import { COPIES } from './saved.ts';
-import { claim, parentOf, rooted } from './script.ts';
+import { COPY_SECONDS, claim, parentOf, rooted } from './script.ts';
+import { LARGE_DAYS } from './settings.ts';
 
 export const MOUNTED = new Set(['fsa', 'hostfs']);
 const WITHOUT_FILES = new Set(['nomedium', 'pending', 'failed']);
@@ -158,6 +159,28 @@ export async function isOpen(
   return source ? mount !== null && !mount.empty && mount.source === source : mount === null;
 }
 
+const COUNT =
+  'shopt -s globstar nullglob; all=(**/*) dirs=(**/); echo $((${#all[@]} - ${#dirs[@]}))';
+
+export class TooLarge extends Error {
+  readonly code = 'too large';
+  readonly files: number;
+  readonly copied: boolean;
+
+  constructor(live: string, files: number, copied: boolean) {
+    super(
+      `copying ${live} takes longer than ${COPY_SECONDS / 60} minutes, so SLICC gave up. It has ${files} files. If the link isn't just slow today, list a smaller folder in dream.bundles. SLICC tries this one again when it has clearly fewer files, after ${LARGE_DAYS} days, or when you run memory dream`
+    );
+    this.files = files;
+    this.copied = copied;
+  }
+}
+
+export async function filesIn(shell: Shell, live: string, context: Context): Promise<number> {
+  const script = `cd -- ${quote(live)} && ${COUNT}`;
+  return Number(await rooted(shell, script, `${live} couldn't be counted`, context));
+}
+
 export async function makeCopy(
   shell: Shell,
   bundle: Bundle,
@@ -165,7 +188,12 @@ export async function makeCopy(
   context: Context
 ): Promise<Copy> {
   const copy = copyOf(bundle, from);
-  await rooted(shell, copyScript(bundle, copy), `${from.live} couldn't be copied`, context);
+  try {
+    await rooted(shell, copyScript(bundle, copy), `${from.live} couldn't be copied`, context);
+  } catch (error) {
+    if (!(error instanceof TimedOut)) throw error;
+    throw new TooLarge(from.live, await filesIn(shell, from.live, context), true);
+  }
   return copy;
 }
 

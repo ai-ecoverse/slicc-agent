@@ -147,12 +147,15 @@ export function setupDreams(
     const { kernel } = await bound;
     cancel();
     waiting = true;
-    const left = kernel?.users
-      ? await sweepHidden(kernel.root, context, () => runningKey(context))
-      : [];
-    waiting = left.length > 0;
-    if (left.some(({ away }) => away))
-      cancel = systemTimer(() => void sweep(context).catch(() => undefined), SWEEP_MS);
+    try {
+      const left = kernel?.users
+        ? await sweepHidden(kernel.root, context, () => runningKey(context))
+        : [];
+      waiting = left.length > 0;
+    } finally {
+      cancel();
+      if (waiting) cancel = systemTimer(() => void sweep(context).catch(() => undefined), SWEEP_MS);
+    }
   };
   const { runner, next } = dreamRunner({ ready, attached: () => bound, dreaming, sweep });
   const enqueue = enqueuer({ ready, attached: () => bound, settings, next });
