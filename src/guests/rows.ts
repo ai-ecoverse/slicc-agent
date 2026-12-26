@@ -193,7 +193,7 @@ export async function rowsOf(
     if (!theirs) return null;
     if (theirs.size) deleted.push({ path, sha: theirs.sha });
     if (settled.has(version)) return null;
-    const known: Row = { ...row, size: theirs.size, look: groupOf(path, to, theirs) };
+    const known: Row = { ...row, size: theirs.size, look: lookAt(path, theirs) };
     const blocked = await conflictOf(path, { theirs, guests: null }, { base, settled });
     if (blocked) return { ...known, blocked };
     if (known.look !== null || !theirs.plain || !base?.whole) return known;

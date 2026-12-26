@@ -719,6 +719,50 @@ test('the owner sees what a guest changed, added and deleted in a copy, hidden f
   assert.deepEqual(seen.gone[1], []);
 });
 
+test('a file that a guest deleted in a folder a tool made is listed after their own changes and is never accepted together with others', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna'],
+    owner:
+      'mkdir -p ~/site/docs ~/site/venv/lib; cd ~/site; echo own > docs/z.md; echo lib > venv/lib/a.py; echo rule > venv/AGENTS.md',
+  });
+  const seen = await staged(page, 'the deletions', async () => {
+    const { port, as, give, ready, userOf, copy } = r;
+    const path = '/home/cone/site';
+    await give('Anna', path);
+    const { id } = await ready('Anna', path);
+    await as(
+      await userOf('Anna'),
+      'cd ~/site; echo home > venv/pyvenv.cfg; rm docs/z.md venv/lib/a.py venv/AGENTS.md'
+    );
+    await port.discard(id, []);
+    const out = { list: copy('Anna', path).changes };
+    const items = [];
+    for (const name of ['docs/z.md', 'venv/lib/a.py'])
+      items.push({ path: name, handle: (await port.look(id, name)).handle });
+    out.together = await port.accept(id, items).catch((error) => error.message);
+    out.kept = await as('cone', 'cd ~/site; cat docs/z.md venv/lib/a.py');
+    out.alone = await port.accept(id, items.slice(1));
+    out.left = await as('cone', 'ls ~/site/docs ~/site/venv/lib');
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(
+    seen.list.map(({ path, status, look, handle }) => [path, status, look, Boolean(handle)]),
+    [
+      ['venv/AGENTS.md', 'deleted', 'steers', false],
+      ['docs/z.md', 'deleted', null, true],
+      ['venv/lib/a.py', 'deleted', 'runs', false],
+      ['venv/pyvenv.cfg', 'added', 'runs', false],
+    ]
+  );
+  assert.match(seen.together, /one by one/);
+  assert.equal(seen.kept, 'own\nlib');
+  assert.deepEqual(seen.alone, { failed: [] });
+  assert.match(seen.left, /z\.md/);
+  assert.doesNotMatch(seen.left, /a\.py/);
+});
+
 test('two guests get copies of the same linked folder that ignores upper and lower case; what one of them changed and the owner took over is not offered over by the other', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
