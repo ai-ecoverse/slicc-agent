@@ -3343,6 +3343,45 @@ test("right after a guest who works without asking ran more than 64 programs, th
   });
 });
 
+test("once the owner goes on after a guest who works without asking ran more than 64 programs, the guest's next call runs", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [
+      { tool: { name: 'bash', args: { command: 'echo started; sleep 4' } } },
+      { tool: { name: 'bash', args: { command: 'echo next' } }, gate: 'next' },
+      { answer: 'Went on.' },
+    ],
+    owner: 'true',
+  });
+  const seen = await staged(page, 'going on after too many programs', async () => {
+    const { until } = r;
+    await r.stop();
+    await r.close();
+    await r.start();
+    await r.seat('Anna', { work: 'free' });
+    await (await r.guest('Anna'))('Work.');
+    await until(() => r.calls().length, 'the first call');
+    await r.multiply('Anna');
+    await until(() => !r.more.size && r.work('Anna')?.again, 'the hold');
+    await r.model.guests.setWork('seat-Anna', 'free');
+    await until(() => r.work('Anna').state === 'free', 'the owner going on');
+    r.worker.postMessage({ gate: 'next' });
+    const entries = () => r.local.views.value.cone?.entries ?? [];
+    await until(() => JSON.stringify(entries()).includes('Went on.'), 'the end');
+    const out = {
+      asked: r.asked().length,
+      last: entries()
+        .filter(({ kind }) => kind === 'pi.tool-result')
+        .map(({ model }) => model[0].content.map(({ text }) => text ?? '').join(''))
+        .at(-1),
+      unasked: r.calls().map(({ unasked }) => unasked ?? false),
+    };
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen, { asked: 0, last: 'next\n', unasked: [true, true] });
+});
+
 test('a guest who works without asking and starts more than 64 programs, with one call right after the other, needs approval again until the owner goes on', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
