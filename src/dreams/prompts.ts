@@ -106,6 +106,9 @@ function leftText(left: readonly Kept[] = []): string {
     : '';
 }
 
+const OWN =
+  "File only what belongs to what this knowledge base is about, judged from its index.md and its concepts, and leave out the rest of what the source files say, even if nothing is filed then. If it has no concepts yet and its index.md doesn't say, everything belongs. ";
+
 export function kbPrompt(input: DreamInput): string {
   const root = input.real ?? input.root ?? '';
   const sources = `${input.bundle?.home}/${SOURCES}`;
@@ -120,7 +123,7 @@ export function kbPrompt(input: DreamInput): string {
     about: `an OKF bundle that cone ${input.name} files what it learns into`,
     root,
     sources: 'the two source files',
-    detail: `${input.copy ? `${root} is a copy of ${input.copy.live}, and what you change in it is written back there when you are done. ` : ''}${sources}/MEMORY.md is cone ${input.name}'s memory, each entry with an origin line (owner, agent, guest, mixed or unknown), and ${sources}/transcript.md is its turns ${turns}, redacted, each line starting with User:, Agent:, Guest: or Event:. Both are read-only, and both are deleted after this dream.${leftText(input.left)}`,
+    detail: `${OWN}${input.copy ? `${root} is a copy of ${input.copy.live}, and what you change in it is written back there when you are done. ` : ''}${sources}/MEMORY.md is cone ${input.name}'s memory, each entry with an origin line (owner, agent, guest, mixed or unknown), and ${sources}/transcript.md is its turns ${turns}, redacted, each line starting with User:, Agent:, Guest: or Event:. Both are read-only, and both are deleted after this dream.${leftText(input.left)}`,
     cite: `an entry in \`sources\` with \`id\`, \`resource\` and \`title\`: \`{ id: memory-${day}, resource: slicc:cone/${input.cone}/memory, title: "Memory of cone ${input.name}, ${day}" }\` for the memory, and \`{ id: turns-${day}, resource: slicc:cone/${input.cone}/turns/${from + 1}-${input.tail}, title: "Turns of cone ${input.name}, ${day}" }\` for the turns`,
     untrusted:
       'transcript lines labelled Guest or Event and memory entries whose origin is guest or mixed',

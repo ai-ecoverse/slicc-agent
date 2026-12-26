@@ -398,6 +398,49 @@ const bundles = (...roots) =>
     })}' > /etc/slicc/agent/settings.json`,
   ].join(' && ');
 
+test('dreams: a cone with two knowledge bases dreams over each, and each dream is told to file only what belongs to what its own knowledge base is about', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const roots = ['/home/cone/harbour', '/home/cone/garden'];
+  const seen = await staged(
+    page,
+    'the two knowledge bases',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      await window.sh(
+        'mkdir ~/harbour ~/garden && echo "The ferry leaves at 8." > ~/harbour/ferry.md && echo "The roses are red." > ~/garden/roses.md',
+        'cone'
+      );
+      await window.sh('memory dream', 'cone');
+      for (const root of given.roots) await window.dreamt(`^done\tcone\tkb ${root}\t`);
+      const asked = await window.requests();
+      await window.owner.release();
+      return asked
+        .flatMap(({ messages }) => messages)
+        .filter(({ role }) => role === 'user')
+        .map(({ content }) =>
+          typeof content === 'string' ? content : content.map(({ text }) => text ?? '').join('')
+        )
+        .filter((text) => text.includes('you were asked to dream'));
+    },
+    { steps: roots.map(() => ({ answer: 'Filed.' })), prepare: bundles(...roots), roots }
+  );
+  assert.equal(seen.length, 2);
+  for (const root of roots) {
+    const prompt = seen.find((text) => text.includes(` is a copy of ${root}, `));
+    assert.match(
+      prompt,
+      /File only what belongs to what this knowledge base is about, judged from its index\.md and its concepts, and leave out the rest of what the source files say, even if nothing is filed then\. If it has no concepts yet and its index\.md doesn't say, everything belongs\./
+    );
+  }
+});
+
 test("dreams: for a bundle in the cone's home or elsewhere, a dream's bash runs as its own user even when it only reads, and what the cone alone can read comes from the read tool, over a connection that starts no process", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
