@@ -1786,3 +1786,8 @@ void running.then((host) => {
     return read.apply(this, args);
   };
 });
+self.addEventListener('message', ({ data }) => {
+  if (!data?.block) return;
+  self.postMessage('blocked');
+  Atomics.wait(new Int32Array(data.block), 0, 0);
+});

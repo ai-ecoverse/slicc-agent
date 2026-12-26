@@ -1,4 +1,5 @@
-import { type Pulse, pulseOf } from './alive.ts';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { own, type Pulse, pulseOf, telling, type WorkerState } from './alive.ts';
 import type { SudoReply, SudoRequest } from './approvals/sudo.ts';
 import {
   type ApproveOptions,
@@ -11,6 +12,7 @@ import { type AgentConnection, connectAgent } from './client.ts';
 import type { CaptureReply } from './guests/capture.ts';
 import { type KernelSource, serveAdmin } from './kernel/users.ts';
 import { holdLock } from './opfs-pool.ts';
+import { createState, type State } from './state.ts';
 import type { PortEndpoint } from './wire.ts';
 
 export const AGENT_LOCK = 'slicc-agent';
@@ -29,6 +31,7 @@ export interface PortOptions {
 }
 
 export interface AgentOwner {
+  readonly worker: State<WorkerState>;
   connect(options?: PortOptions): Promise<AgentConnection>;
   port(options?: PortOptions): Promise<PortEndpoint & Transferable>;
   approve(request: SudoRequest, options?: ApproveOptions): Promise<SudoReply>;
@@ -42,6 +45,8 @@ export type { KernelSource } from './kernel/users.ts';
 export type LeaseSource = { v: 1; connect: () => MessagePort };
 
 const LEFT = 'slicc.agent.left';
+
+const LOST = new Error('the agent worker stopped unexpectedly');
 
 type Notes = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -81,6 +86,8 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
   const note = leavingNote(options.notes);
   const page = globalThis as Partial<Pick<Window, 'addEventListener' | 'removeEventListener'>>;
   let pulse: Pulse | undefined;
+  let released = false;
+  const state = createState<WorkerState>({ gone: false });
   const leaving = () => {
     if (pulse?.fresh()) note.write();
   };
@@ -88,6 +95,27 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
   const channel = options.channel ?? (() => new MessageChannel());
   const leasePort = (): MessagePort | undefined =>
     options.lease?.v === 1 ? options.lease.connect() : undefined;
+  const watched = (port: PortEndpoint, id: string): Pulse => {
+    const others = telling(id);
+    const mine = pulseOf(port, {
+      id,
+      locks: options.locks,
+      told(gone) {
+        if (released || pulse !== watching) return;
+        if (gone) stopAsking()(LOST);
+        others.tell(gone);
+        state.replace(BACKGROUND_CONTEXT, { gone });
+      },
+    });
+    const watching = {
+      ...mine,
+      close() {
+        mine.close();
+        others.close();
+      },
+    };
+    return watching;
+  };
   const spawn = async (): Promise<AgentWorker> => {
     const left = note.take() ? { left: true } : {};
     const created = options.worker();
@@ -98,8 +126,9 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
         lease = leasePort();
         const port = await options.kernel.connect();
         const { port1: heart, port2: beat } = channel();
-        pulse = pulseOf(heart);
-        const sent = { kernel: port, beat, ...(lease ? { lease } : {}), ...left };
+        const id = crypto.randomUUID();
+        pulse = watched(heart, id);
+        const sent = { kernel: port, beat, id, ...(lease ? { lease } : {}), ...left };
         const transfer: Transferable[] = [port, beat, ...(lease ? [lease] : [])];
         if (!options.kernel.users) created.postMessage(sent, transfer);
         else {
@@ -112,6 +141,8 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
     } catch (error) {
       admin?.close?.();
       lease?.close?.();
+      pulse?.close();
+      pulse = undefined;
       created.terminate();
       throw error;
     }
@@ -128,7 +159,7 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
   const stopping = async () => {
     const last = pulse;
     pulse = undefined;
-    if (await last?.answers()) note.write();
+    if (!state.value.gone && (await last?.answers())) note.write();
     last?.close();
   };
   let worker: Promise<AgentWorker | undefined> = Promise.resolve().then(spawn);
@@ -136,8 +167,8 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
   const stopAsking = () => {
     const waiting = [...asking];
     asking.clear();
-    return () => {
-      for (const stop of waiting) stop.abort();
+    return (reason?: Error) => {
+      for (const stop of waiting) stop.abort(reason);
     };
   };
   try {
@@ -151,11 +182,19 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
   ): Promise<R> => {
     const stop = new AbortController();
     asking.add(stop);
-    try {
-      const port = await open().catch((error: unknown) => {
+    const lost = new Promise<never>((_, reject) =>
+      stop.signal.addEventListener('abort', () => {
+        if (stop.signal.reason === LOST) reject(unavailable(LOST));
+      })
+    );
+    const answered = open().then(
+      (port) => ask(port, stop.signal),
+      (error: unknown) => {
         throw unavailable(error);
-      });
-      return await ask(port, stop.signal);
+      }
+    );
+    try {
+      return await Promise.race([answered, lost]);
     } finally {
       asking.delete(stop);
     }
@@ -163,6 +202,7 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
   const open = async (portOptions: PortOptions = {}): Promise<PortEndpoint & Transferable> => {
     const ready = await worker;
     if (!ready) throw new Error('the agent was released');
+    if (state.value.gone) throw LOST;
     const { port1, port2 } = channel();
     const readOnly = portOptions.readOnly === true ? { readOnly: true } : {};
     const pages = portOptions.pages === false ? { pages: false } : {};
@@ -173,9 +213,11 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
     const guestFiles = portOptions.guestFiles === true ? { guestFiles: true } : {};
     const given = { ...readOnly, ...pages, ...guest, ...device, ...guestFiles };
     ready.postMessage({ connect: port2, ...given }, [port2]);
+    own(port1, state);
     return port1;
   };
   return {
+    worker: state,
     async connect(portOptions) {
       return connectAgent(await open(portOptions));
     },
@@ -195,11 +237,13 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
           await stopping();
           old?.terminate();
           deny();
+          if (!released) state.replace(BACKGROUND_CONTEXT, { gone: false });
           return spawn();
         });
       return worker.then(() => undefined);
     },
     async release() {
+      released = true;
       const deny = stopAsking();
       const previous = worker;
       worker = Promise.resolve(undefined);
@@ -207,6 +251,7 @@ export async function startAgent(options: OwnerOptions): Promise<AgentOwner> {
       try {
         await stopping();
         (await previous.catch(() => undefined))?.terminate();
+        pulse?.close();
       } finally {
         deny();
         release();

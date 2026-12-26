@@ -78,7 +78,7 @@ const storage = await openOpfsSqliteStorage();
 serveConnections(self, openAgent({ models, model, storage }).then((agent) => hostAgent(agent)));
 ```
 
-`openAgent` resumes whatever a previous worker left unfinished; `openOpfsSqliteStorage()` keeps the session in wasm SQLite in OPFS. On the page, `restart()` replaces the worker and `release()` stops it. `owner.port()` hands out a link for another tab or device, opened there with `connectAgent(port)`: `port({ readOnly: true })` for a view-only follower, `port({ guest })` for a [guest seat](#guest-seats), and `port({ pages: false, guestFiles: true })` for another browser of the owner's that may accept a guest's files. An agent that speaks another link version refuses it, and the page says to update both SLICCs.
+`openAgent` resumes whatever a previous worker left unfinished; `openOpfsSqliteStorage()` keeps the session in wasm SQLite in OPFS. On the page, `restart()` replaces the worker and `release()` stops it. If the worker ends on its own, `owner.worker` says `{ gone: true }`, the chat shows the running call as cancelled and asks to reload the page, and links for other devices close; `restart()` starts it again. `owner.port()` hands out a link for another tab or device, opened there with `connectAgent(port)`: `port({ readOnly: true })` for a view-only follower, `port({ guest })` for a [guest seat](#guest-seats), and `port({ pages: false, guestFiles: true })` for another browser of the owner's that may accept a guest's files. An agent that speaks another link version refuses it, and the page says to update both SLICCs.
 
 ### Bash and files on slicc-kernel
 

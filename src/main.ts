@@ -784,7 +784,7 @@ export async function start(
   options: AgentWorkerOptions,
   vault: Vault
 ): Promise<AgentHost> {
-  const serverId = crypto.randomUUID();
+  const serverId = (await ports).id ?? crypto.randomUUID();
   const { client, users, home, at, ...up } = await attached(ports, options, serverId);
   const ready = await prepare(scope, { client, home, vault, stored: up.stored }, options);
   const { names, transport, facts, models, registry, records, endpoints } = ready;

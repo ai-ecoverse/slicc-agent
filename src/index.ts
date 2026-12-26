@@ -15,6 +15,7 @@ export {
   withAdobeIdentity,
 } from './adobe.ts';
 export { type Agent, type AgentOptions, answerText, openAgent } from './agent.ts';
+export type { WorkerState } from './alive.ts';
 export {
   APPROVAL_MS,
   type Approval,

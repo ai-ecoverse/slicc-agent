@@ -1,4 +1,4 @@
-import { beating } from './alive.ts';
+import { beating, holding } from './alive.ts';
 import type { AgentHost } from './host.ts';
 import type { PortEndpoint } from './wire.ts';
 
@@ -40,7 +40,15 @@ export interface KernelPorts {
   kernel: MessagePort;
   admin?: MessagePort;
   lease?: MessagePort;
+  id?: string;
   left?: boolean;
+}
+
+function alive(beat: MessagePort | undefined, given: unknown): string | undefined {
+  const id = typeof given === 'string' && given ? given : undefined;
+  if (beat) beating(beat);
+  if (beat && id) void holding(beat, id);
+  return id;
 }
 
 export function kernelPorts(scope: WorkerScope): Promise<KernelPorts> {
@@ -51,15 +59,17 @@ export function kernelPorts(scope: WorkerScope): Promise<KernelPorts> {
         admin?: MessagePort;
         lease?: MessagePort;
         beat?: MessagePort;
+        id?: unknown;
         left?: unknown;
       } | null;
       const kernel = message?.kernel;
       if (!kernel) return;
-      if (message.beat) beating(message.beat);
+      const id = alive(message.beat, message.id);
       resolve({
         kernel,
         ...(message.admin ? { admin: message.admin } : {}),
         ...(message.lease ? { lease: message.lease } : {}),
+        ...(id ? { id } : {}),
         ...(message.left === true ? { left: true } : {}),
       });
     });
