@@ -845,7 +845,7 @@ const uncounted = () => {
     const row = async () =>
       (await window.dreams())
         .split('\n')
-        .find((line) => /^(failed|skipped)\t/.test(line) && !/ It has \d+ files\. /.test(line));
+        .find((line) => line.includes('Counting its files takes longer than 3 minutes too.'));
     await when(
       [every(200)],
       async () => {
