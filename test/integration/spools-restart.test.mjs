@@ -408,3 +408,56 @@ test('a skill that can’t be read is reported if its home is there, and not if 
     '~/cone/.agents/skills/second/SKILL.md',
   ]);
 });
+
+test('a skill read while it is being written is reported only for what is wrong with it once it is written', {
+  timeout: 240000,
+}, async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const steps = Array.from({ length: 6 }, () => ({ answer: 'Done.' }));
+  const seen = await staged(
+    page,
+    'the skill being written',
+    async (steps) => {
+      const written = Promise.withResolvers();
+      const half = Promise.withResolvers();
+      const skill = '/home/cone/.agents/skills/half/SKILL.md';
+      let empty = false;
+      window.reads = async (user, path) => {
+        if (user !== 'cone') return undefined;
+        if (path === skill) empty = true;
+        else if (empty && path.startsWith('/var/lib/slicc/agent/skills/')) {
+          half.resolve();
+          await written.promise;
+        }
+        return undefined;
+      };
+      await window.boot(steps);
+      await window.sh(
+        'mkdir -p ~/.agents/skills/half && : > ~/.agents/skills/half/SKILL.md',
+        'cone'
+      );
+      await half.promise;
+      await window.sh(
+        "printf -- '---\\nname: half\\n---\\nWork.' > ~/.agents/skills/half/SKILL.md",
+        'cone'
+      );
+      written.resolve();
+      const notices = () =>
+        window.agent
+          .messages('cone')
+          .filter(({ role, title }) => role === 'lick' && title.endsWith('/half/SKILL.md'))
+          .map(({ text }) => text);
+      await when(
+        [every(100)],
+        () => notices().includes('description is required'),
+        'the message about the skill'
+      );
+      return notices();
+    },
+    steps
+  );
+  assert.deepEqual(seen, ['description is required']);
+  assert.deepEqual(page.errors, []);
+});

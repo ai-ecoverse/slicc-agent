@@ -7,6 +7,7 @@ import type { FileRecord, FileTrust } from './doc.ts';
 
 export interface PlaceTrust {
   marks(path: string, context: Context): Promise<InheritedTaint[]>;
+  touched(path: string): Promise<number>;
   during(paths: readonly string[], from: number, context: Context): Promise<InheritedTaint[]>;
 }
 
@@ -37,6 +38,10 @@ export function placeTrust({ look, byTime, now, doc, spans }: PlaceTrustOptions)
       const placed = await look.place(path);
       const times = (await look.times(path)) ?? { changed: placed.links, modified: placed.links };
       return taintsOf(byTime(await doc(context), times, placed, undefined));
+    },
+    async touched(path) {
+      const times = await look.times(path);
+      return times?.changed ?? times?.modified ?? 0;
     },
     async during(paths, from, context) {
       const met = await spans(context);

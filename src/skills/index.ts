@@ -62,7 +62,7 @@ export interface SkillsAttach {
   assets?: (path: string) => Promise<string>;
   reloadMs: number;
   people?: SkillPeople;
-  trust: Pick<Trust, 'uses' | 'used' | 'changed' | 'back' | 'marks'>;
+  trust: Pick<Trust, 'uses' | 'used' | 'changed' | 'back' | 'marks' | 'touched'>;
 }
 
 export interface SkillPeople {
@@ -307,7 +307,13 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
       let privateKey = '[]';
       const reported = new Set<string>();
       let left = new Set<string>();
-      const reload = async (using: Context) => {
+      const settledBy = async (path: string, started: number) => {
+        const at = await options.trust.touched(path);
+        return at <= started - options.reloadMs || at > Date.now();
+      };
+      const scan = async (using: Context): Promise<boolean> => {
+        const started = Date.now();
+        let unsettled = false;
         const out = new Set<string>();
         const packages = await piPackages(env, PACKAGE_ROOTS, using);
         const tail: SkillRoot[] = [
@@ -352,6 +358,11 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
           const key = `${problem.path}\n${problem.message}`;
           if (reported.has(key)) continue;
           reported.add(key);
+          if (!(await settledBy(problem.path, started))) {
+            reported.delete(key);
+            unsettled = true;
+            continue;
+          }
           const taints = await options.trust.marks(problem.path, using);
           await licks
             .deliver(
@@ -363,9 +374,9 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
             )
             .catch(() => undefined);
         }
+        return unsettled;
       };
-      await reload(context);
-      follow({ trust: options.trust, reload, left: () => left });
+      const unsettled = await scan(context);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const refresh = async () => {
         await watch(context);
@@ -375,6 +386,10 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
         clearTimeout(timer);
         timer = setTimeout(() => void refresh().catch(() => undefined), options.reloadMs);
       };
+      const reload = async (using: Context) => {
+        if (await scan(using)) schedule();
+      };
+      follow({ trust: options.trust, reload, left: () => left });
       let watcher: FileWatcher | undefined;
       let seen = '';
       const watch = async (using: Context) => {
@@ -407,6 +422,7 @@ export function setupSkills(registry: Registry, licks: Licks): SkillsSetup {
         watcher = watched.ok ? watched.value : undefined;
       };
       await watch(context);
+      if (unsettled) schedule();
       return {
         commands,
         skills: () => current,
