@@ -3242,6 +3242,46 @@ test("while a guest's tools are paused, the owner's row of a guest who works wit
   assert.deepEqual(seen.after, { state: 'free' });
 });
 
+test("right after a guest who works without asking ran more than 64 programs, the owner's row says so and offers to go on, before the guest's next call", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    steps: [
+      { tool: { name: 'bash', args: { command: 'echo started; sleep 4' } } },
+      { tool: { name: 'bash', args: { command: 'echo next' } } },
+      { answer: 'Went on.' },
+    ],
+    owner: 'true',
+  });
+  const seen = await staged(page, 'a guest that just ran too many programs', async () => {
+    const { until } = r;
+    await r.stop();
+    await r.close();
+    await r.start();
+    await r.seat('Anna', { work: 'free' });
+    await (await r.guest('Anna'))('Work.');
+    await until(() => r.calls().length, 'the first call');
+    await r.multiply('Anna');
+    const row = () => r.local.guests.value.find((one) => one.label === 'Anna');
+    await until(
+      () => row()?.paused && !r.more.size && row().work.state !== 'free',
+      'the end of the programs'
+    );
+    const out = { work: row().work, calls: r.calls().length };
+    const said = () => JSON.stringify(r.local.views.value.cone?.entries ?? []).includes('Went on.');
+    await until(said, 'the end');
+    await r.stop();
+    return out;
+  });
+  assert.deepEqual(seen, {
+    work: {
+      state: 'held',
+      why: 'This guest had more than 64 programs running at once, so SLICC ended them, and each step needs approval again.',
+      again: true,
+    },
+    calls: 1,
+  });
+});
+
 test('a guest who works without asking and starts more than 64 programs, with one call right after the other, needs approval again until the owner goes on', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {

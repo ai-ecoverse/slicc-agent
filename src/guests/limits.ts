@@ -9,12 +9,12 @@ import { ownedBy, stopPrograms } from './clean-up.ts';
 import { absent } from './compare.ts';
 import { type Possible, UNCONFIRMED } from './free.ts';
 
+export { TOO_MANY } from './free.ts';
+
 export const MOST_PROGRAMS = 64;
 const EVERY_MS = 2_000;
 const QUIET = 3;
 const UNKNOWN = 15;
-
-export const TOO_MANY = `More than ${MOST_PROGRAMS} programs of this guest were running at the same time, so SLICC ended all of them. Start fewer at once.`;
 
 export interface CountingOptions {
   client: Pick<KernelClient, 'ps' | 'kill'>;

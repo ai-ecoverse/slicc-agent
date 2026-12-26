@@ -12,6 +12,9 @@ const AGAIN = {
 
 export type Held = keyof typeof AGAIN;
 
+export const TOO_MANY =
+  'More than 64 programs of this guest were running at the same time, so SLICC ended all of them. Start fewer at once.';
+
 export const FORBIDDEN = "Your guest policy doesn't allow work without asking.";
 const TURNED_OFF =
   'You turned this off for all guests in your approval policy, so each step needs approval.';
@@ -40,9 +43,8 @@ export function offerOf(policy: Pick<GuestPolicy, 'freeWork'>, possible: Possibl
 }
 
 export function pausedWork(work: GuestWork, paused: string | undefined): GuestWork {
-  return paused === undefined || work.state === 'asks'
-    ? work
-    : { state: 'held', why: paused, again: false };
+  if (paused === undefined || paused === TOO_MANY || work.state === 'asks') return work;
+  return { state: 'held', why: paused, again: false };
 }
 
 export function workOfSeat(
