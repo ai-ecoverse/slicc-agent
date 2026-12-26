@@ -35,6 +35,7 @@ export type DreamInput = Job & {
   bundle?: Bundle;
   real?: string;
   copy?: Copy;
+  wiki?: boolean;
   left?: Kept[];
 };
 
@@ -109,13 +110,55 @@ function leftText(left: readonly Kept[] = []): string {
 const OWN =
   "File only what belongs to what this knowledge base is about, judged from its index.md and its concepts, and leave out the rest of what the source files say, even if nothing is filed then. If it has no concepts yet and its index.md doesn't say, everything belongs. ";
 
+function citeText(input: DreamInput, day: string): string {
+  const cone = `slicc:cone/${input.cone}`;
+  const from = input.from ?? 0;
+  const entry = (kind: string, resource: string, title: string) =>
+    `\`{ id: ${kind}-${day}, resource: ${cone}/${resource}, title: "${title} of cone ${input.name}, ${day}" }\` for the ${kind}`;
+  const all = [
+    entry('memory', 'memory', 'Memory'),
+    ...(input.tail > from ? [entry('turns', `turns/${from + 1}-${input.tail}`, 'Turns')] : []),
+  ];
+  const count = all[1]
+    ? ': the numbers in the second `resource` count the entries of the conversation, not the lines of the transcript'
+    : '';
+  return `an entry in \`sources\` with \`id\`, \`resource\` and \`title\`: ${all.join(', and ')}, copied exactly as shown here${count}`;
+}
+
+const MANY =
+  'In index.md, a folder with many notes of one kind, such as one for each day, gets one line with the folder and the number of its notes, not a line for each note. Do not link such notes only because nothing links to them.';
+
+const WIKI = {
+  list: '`wiki okf list`',
+  read: '`wiki okf show <id>`',
+  search: '`wiki okf search --text <words>`',
+  backlinks: '`wiki okf backlinks <id>`',
+  orphans: '`wiki okf graph`',
+  log: 'Log each change with `wiki log <Creation|Update|Deprecation> "<what changed, with links>"`.',
+  index: 'Never run `okf index` or `wiki okf index`: its index.md files may be written by hand.',
+  validate: 'Run `wiki okf validate`, and fix every ERROR it reports.',
+};
+
+const PLAIN = {
+  list: '`ls -R`',
+  read: 'the read tool',
+  search: "`rg -iF '<words>' .`",
+  backlinks: "`rg -lF '<file name>' .`",
+  orphans: "`rg -lF '<file name>' .` finds none",
+  index: 'Never write its index.md files anew: they may be written by hand.',
+  validate:
+    'No command checks the format here. Read each concept you wrote again: its frontmatter must be valid YAML with a `type`, and its links must lead to files that are there.',
+};
+
 export function kbPrompt(input: DreamInput): string {
   const root = input.real ?? input.root ?? '';
   const sources = `${input.bundle?.home}/${SOURCES}`;
   const day = dayOf(input.at);
   const from = input.from ?? 0;
   const turns = from ? 'since its last dream' : 'so far';
-  const extra = extraText(input.allow ?? allowOf(undefined));
+  const wiki = input.wiki ?? true;
+  const allow = input.allow ?? allowOf(undefined);
+  const extra = extraText(allow);
   return okfDreamPrompt({
     mode: 'file',
     opening: opening(input),
@@ -124,23 +167,16 @@ export function kbPrompt(input: DreamInput): string {
     root,
     sources: 'the two source files',
     detail: `${OWN}${input.copy ? `${root} is a copy of ${input.copy.live}, and what you change in it is written back there when you are done. ` : ''}${sources}/MEMORY.md is cone ${input.name}'s memory, each entry with an origin line (owner, agent, guest, mixed or unknown), and ${sources}/transcript.md is its turns ${turns}, redacted, each line starting with User:, Agent:, Guest: or Event:. Both are read-only, and both are deleted after this dream.${leftText(input.left)}`,
-    cite: `an entry in \`sources\` with \`id\`, \`resource\` and \`title\`: \`{ id: memory-${day}, resource: slicc:cone/${input.cone}/memory, title: "Memory of cone ${input.name}, ${day}" }\` for the memory, and \`{ id: turns-${day}, resource: slicc:cone/${input.cone}/turns/${from + 1}-${input.tail}, title: "Turns of cone ${input.name}, ${day}" }\` for the turns`,
+    cite: citeText(input, day),
     untrusted:
       'transcript lines labelled Guest or Event and memory entries whose origin is guest or mixed',
     trusted: 'transcript lines labelled User and memory entries whose origin is owner',
     actor: actorOf(input),
     only: 'It is the only place you can write here; the source files are read-only, and nobody waits for an answer.',
+    layout: { rules: MANY },
     tools: {
-      list: '`wiki okf list`',
-      read: '`wiki okf show <id>`',
-      search: '`wiki okf search --text <words>`',
-      backlinks: '`wiki okf backlinks <id>`',
-      orphans: '`wiki okf graph`',
-      write: `${lookText(input, root)} Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(input.allow ?? allowOf(undefined))}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.${extra ? ` ${extra}` : ''}`,
-      log: 'Log each change with `wiki log <Creation|Update|Deprecation> "<what changed, with links>"`.',
-      index:
-        'Never run `okf index` or `wiki okf index`: its index.md files may be written by hand.',
-      validate: 'Run `wiki okf validate`, and fix every ERROR it reports.',
+      ...(wiki ? WIKI : PLAIN),
+      write: `${lookText(input, root)} Write concepts with the write and edit tools, only under ${root}. In bash you may run only ${allowedText(allow, wiki)}, as simple commands joined by ;, &&, || or |, with no variables, command substitution or background jobs, and redirects only into ${root} or /dev/null; anything else is refused before it runs.${extra ? ` ${extra}` : ''}`,
     },
   });
 }
