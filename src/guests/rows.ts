@@ -103,8 +103,7 @@ function madeIn(paths: readonly string[]): (path: string) => boolean {
   };
 }
 
-function cutOff(rows: Row[], paths: readonly string[]): Rows {
-  const made = madeIn(paths);
+function cutOff(rows: Row[], made: (path: string) => boolean): Rows {
   const places = new Map(
     rows.map((row) => {
       const kind = ORDER[named(row)];
@@ -165,6 +164,8 @@ export async function rowsOf(
     const seen = { folder: key, path, version, sha, executable, to: end, was: wasOf(theirs) };
     return { ...compared, seen: { ...seen, alone: false } };
   };
+  const lookAt = (path: string, file?: FileSeen) =>
+    groupOf(path, to, file) ?? (made(path) ? 'runs' : null);
   const added: Content[] = [];
   const deleted: Content[] = [];
   const rowOf = async (found: Found): Promise<Row | null> => {
@@ -177,7 +178,7 @@ export async function rowsOf(
     if (!stopped && base && !was && file.size) added.push({ path, sha: file.sha });
     const version = await (stopped ? short([path, file.blocked, size]) : versionOf(path, file));
     if (settled.has(version)) return null;
-    const look = groupOf(path, to, stopped ? undefined : file);
+    const look = lookAt(path, stopped ? undefined : file);
     const status = was ? 'modified' : 'added';
     const row: Row = { raw: path, path, status, size, version, look };
     if (stopped) return { ...row, blocked: file.blocked };
@@ -201,6 +202,8 @@ export async function rowsOf(
     return { ...known, seen: { ...about, was: wasOf(theirs), alone: false, gone: true as const } };
   };
   const { found, cut } = await walked(source, walk);
+  const gone = base?.gone ?? (base && !cut ? goneFrom(base, found) : []);
+  const made = madeIn([...found.map(({ path }) => path), ...gone]);
   const rows: Row[] = [];
   const theirs = found.filter(({ path }) => !base?.beside.has(path));
   await each(theirs, async (one) => {
@@ -208,7 +211,6 @@ export async function rowsOf(
     const row = await rowOf(one);
     if (row) rows.push(row);
   });
-  const gone = base?.gone ?? (base && !cut ? goneFrom(base, found) : []);
   await each(gone, async (path) => {
     signal?.throwIfAborted();
     const was = base?.files.get(path);
@@ -218,7 +220,7 @@ export async function rowsOf(
   const arrived = async ({ path, sha }: Content) =>
     to !== null && (await ownersAt(to, path))?.sha === sha;
   await pairMoves({ rows, deleted, added, arrived });
-  const listed = cutOff(rows, [...found.map(({ path }) => path), ...gone]);
+  const listed = cutOff(rows, made);
   for (const row of listed.changes) if (row.seen) row.handle = await issue(row.seen);
   return { ...listed, cut };
 }
