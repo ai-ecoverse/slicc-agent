@@ -226,6 +226,18 @@ export async function runTaints(
   ]);
 }
 
+export const guestStore =
+  (harness: () => TaintReader | undefined) =>
+  async (
+    { conversationId }: { conversationId: ConversationId },
+    context: Context
+  ): Promise<string | null> => {
+    const held = harness();
+    const taints = held ? await runTaints(held, conversationId, context) : [{ seat: null }];
+    if (!taints.length) return null;
+    return `seat:${[...new Set(taints.map(({ seat }) => seat ?? ''))].sort().join(',')}`;
+  };
+
 const taintKey = (taint: InheritedTaint) => `${taint.seat}\n${taint.tier}`;
 
 export function distinctTaints(taints: readonly InheritedTaint[]): InheritedTaint[] {

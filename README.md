@@ -148,7 +148,7 @@ With the worker option `piExtensions` (off by default), the worker runs pi codin
 
 ### Codemode
 
-The [`codemode`](https://www.npmjs.com/package/@earendil-works/pi-codemode) tool lets the model write a short JavaScript program that calls its tools, so only its output reaches the context. Its calls pass the same gates. `"defaultTools": ["-codemode"]` in the agent's `settings.json` turns it off.
+The [`codemode`](https://www.npmjs.com/package/@earendil-works/pi-codemode) tool lets the model write a short JavaScript program that calls its tools, so only its output reaches the context. Its calls pass the same gates. In a guest's run a script has no MCP tools, and `store()` and `load()` keep a store for each guest seat, apart from the owner's. `"defaultTools": ["-codemode"]` in the agent's `settings.json` turns it off.
 
 ### Workflows
 
@@ -252,7 +252,7 @@ Tools in a guest's run work as a kernel user of the guest's own, in a folder tha
 - **Your files:** they can't be changed. You are asked, with the path, each time the agent needs to read one for a guest. It can't read linked folders yet.
 - **Copies of your folders:** you can give a guest a copy of a folder, also of a linked one. You first see how many files it has and which stay out: what git ignores, the history, installed packages, links that lead out, files over 10 MB, and files that look like secrets, which you can add one by one. No check finds every secret. You see what the guest changed, added or deleted, and take over what you want; a file you changed too stays yours. You can update a copy with your newer files, and take it back at any time. While a linked folder isn't linked, nothing is updated or taken over. SLICC recognises it when you link it again. If it can't, take the copy back and share the folder again; you can still open what the guest changed, but not take it over.
 - **The guest's files:** your own runs can't open them. You get a list, compare each file with yours, and accept it into a folder you pick or discard it, which only hides it. Files that steer Sliccy, can run or can't be shown are accepted one by one, and deletions apart from everything else. An accepted file counts as yours. In a linked folder, other accounts on that computer may no longer be able to read it.
-- **Not available:** the internet (so no installs from npm or PyPI), `sudo`, the browser, memory and scoops, and programs that keep running: every program of the guest ends when their request does. MCP servers work, with your review.
+- **Not available:** the internet (so no installs from npm or PyPI), `sudo`, the browser, memory and scoops, and programs that keep running: every program of the guest ends when their request does. MCP servers work, with your review, but not from inside a script.
 - **When the seat ends** (revoked, expired or its conversations deleted for good), the guest's run and programs stop, and their copies go away. What they changed or made stays for 7 more days, for you to accept; a notice tells you a day before anything you haven't decided about is deleted. The Freezer stops them too, until thawed, and so does restarting the agent.
 - **Paused:** while a folder you mounted is open to the guest, their tools don't run, and a notice to you names it.
 

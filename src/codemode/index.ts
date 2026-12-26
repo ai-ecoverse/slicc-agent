@@ -28,6 +28,7 @@ import {
 import { obj, str } from '@earendil-works/pi-schema';
 import { boundedDeltas } from '../checkpoints.ts';
 import { tmpOf } from '../kernel/exec.ts';
+import { RESOURCE_NAMES } from '../mcp/allow.ts';
 import { scrubItems } from '../secrets/scrub.ts';
 
 export const CODEMODE = 'codemode';
@@ -35,7 +36,9 @@ export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
 export const MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
 const CHARS_PER_TOKEN = 4;
 
-export const CodemodeDoc = defineDoc<{ store: Record<string, JsonValue> }>({
+type Store = Record<string, JsonValue>;
+
+export const CodemodeDoc = defineDoc<{ store: Store; seats?: Record<string, Store> }>({
   kind: 'slicc.codemode',
   checkpointWhen: boundedDeltas,
   version: 1,
@@ -61,11 +64,18 @@ export interface CodemodeExtra {
   globals: CodemodeTool[];
 }
 
+export type Apart = (api: ToolExecutionApi, context: Context) => Promise<string | null>;
+
 export interface CodemodeOptions {
   sandbox: SandboxFactory;
   declared: readonly ToolRegistration[];
   extra?: (api: ToolExecutionApi, agent: Agent, context: Context) => Promise<CodemodeExtra>;
+  apart?: Apart;
 }
+
+const NONE: CodemodeExtra = { tools: [], globals: [] };
+
+const beyond = (name: string): boolean => name.startsWith('mcp__') || RESOURCE_NAMES.has(name);
 
 const INTRO = `Run JavaScript that calls other tools: raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox, so top-level \`await\` and \`return\` work. No Node, file system, network or timers.
 - \`await tools.<name>({ ...args })\` resolves to a string, or an object if its declaration says so, and rejects with an Error on failure. Calls still running when the script ends are cancelled.
@@ -243,6 +253,7 @@ async function spill(api: ToolExecutionApi, text: string, context: Context): Pro
 async function saveStore(
   api: ToolExecutionApi,
   result: CodemodeResult,
+  apart: string | null,
   context: Context
 ): Promise<void> {
   if (!result.ok) return;
@@ -250,9 +261,30 @@ async function saveStore(
   if (!Object.keys(set).length && !removed.length) return;
   await api.commit(async (tx) => {
     const doc = await tx.doc(CodemodeDoc, api.conversationId);
-    for (const key of removed) delete doc.store[key];
-    Object.assign(doc.store, set);
+    if (apart === null) return changeStore(doc.store, set, removed);
+    doc.seats ??= {};
+    const { seats } = doc;
+    const own: Store = { ...(Object.hasOwn(seats, apart) ? seats[apart] : {}) };
+    changeStore(own, set, removed);
+    seats[apart] = own;
   }, context);
+}
+
+function changeStore(
+  store: Record<string, unknown>,
+  set: Record<string, unknown>,
+  removed: readonly string[]
+): void {
+  for (const key of removed) delete store[key];
+  Object.assign(store, set);
+}
+
+function storeOf(
+  saved: { store: Store; seats?: Record<string, Store> } | undefined,
+  apart: string | null
+) {
+  if (apart === null) return saved?.store;
+  return saved?.seats && Object.hasOwn(saved.seats, apart) ? saved.seats[apart] : undefined;
 }
 
 export function codemodeTool(options: CodemodeOptions): ToolRegistration {
@@ -265,16 +297,18 @@ export function codemodeTool(options: CodemodeOptions): ToolRegistration {
     async execute({ code }, api, context) {
       const started = performance.now();
       const parsed = parseCodemodeSource(code);
+      const apart = options.apart ? await options.apart(api, context) : null;
       const agent = await api.agent(context);
-      const callable = agent.tools.filter((tool) => tool.name !== CODEMODE);
+      const callable = agent.tools.filter(
+        (tool) => tool.name !== CODEMODE && (apart === null || !beyond(tool.name))
+      );
       const tools: CodemodeTool[] = callable.map((tool) => ({
         ...scriptTool(tool),
         execute: (args, { signal }) =>
           callNested(tool.name, args, api, withAbortSignal(signal, context)),
       }));
-      const extra = options.extra
-        ? await options.extra(api, agent, context)
-        : { tools: [], globals: [] };
+      const extra =
+        options.extra && apart === null ? await options.extra(api, agent, context) : NONE;
       const replaced = new Set(extra.tools.map((tool) => tool.name));
       const scripted = [...tools.filter((tool) => !replaced.has(tool.name)), ...extra.tools];
       const saved = await api.snapshot(CodemodeDoc, api.conversationId, context);
@@ -288,12 +322,12 @@ export function codemodeTool(options: CodemodeOptions): ToolRegistration {
       try {
         result = await sandbox.execute(parsed.code, {
           signal: context.abortSignal as AbortSignal,
-          store: { ...saved?.store },
+          store: { ...storeOf(saved, apart) },
         });
       } finally {
         await sandbox.close();
       }
-      await saveStore(api, result, context);
+      await saveStore(api, result, apart, context);
       const output = [...result.output];
       if (result.ok && result.value !== undefined)
         output.push({ type: 'text', text: valueText(result.value) });

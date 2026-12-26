@@ -707,6 +707,14 @@ const fake = relayed
     })
   : undefined;
 self.mcpRequests = () => fake?.state.requests ?? [];
+self.addEventListener('message', ({ data }) => {
+  data?.mcpCalls?.postMessage(
+    self
+      .mcpRequests()
+      .filter(({ body }) => /^(tools\/call|resources\/)/.test(body?.method ?? ''))
+      .map(({ body }) => [body.method, body.params?.name ?? body.params?.uri ?? null])
+  );
+});
 self.addEventListener('message', async ({ data }) => {
   if (!data?.authorize) return;
   const { headers } = await fake.fetch(data.authorize.url);

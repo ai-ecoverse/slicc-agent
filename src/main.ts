@@ -48,6 +48,7 @@ import { lateGelatiere } from './gelatiere/index.ts';
 import { rooted } from './guests/account.ts';
 import { type GuestAccounts, guestAccounts } from './guests/accounts.ts';
 import { createGuestFolders } from './guests/folders.ts';
+import { guestStore } from './guests/guard.ts';
 import { clearLeftovers, leftoversShown } from './guests/leftovers.ts';
 import { ownersTag, runTag } from './guests/tags.ts';
 import { type AgentHost, hostAgent, type RunTimes } from './host.ts';
@@ -225,7 +226,7 @@ export async function codemodeTools(
   client: KernelClient,
   options: AgentWorkerOptions,
   native: typeof fetch,
-  extra: Parameters<typeof codemodeTool>[0]['extra'],
+  reached: Pick<Parameters<typeof codemodeTool>[0], 'extra' | 'apart'>,
   dir?: string
 ): Promise<{ tools: ToolRegistration[]; toolSearch: boolean }> {
   const text = await settingsFile(client, dir);
@@ -237,10 +238,27 @@ export async function codemodeTools(
   );
   return {
     tools: [
-      codemodeTool({ declared: CodingTools.tools as readonly ToolRegistration[], sandbox, extra }),
+      codemodeTool({
+        declared: CodingTools.tools as readonly ToolRegistration[],
+        sandbox,
+        ...reached,
+      }),
     ],
     toolSearch,
   };
+}
+
+async function scripting(
+  ready: { native: typeof fetch; registry: Registry },
+  client: KernelClient,
+  options: AgentWorkerOptions,
+  at: { agentDir?: string },
+  agent: () => Agent | undefined
+) {
+  const mcp = setupMcp(ready.registry);
+  const apart = guestStore(() => agent()?.harness);
+  const reached = { extra: mcp.codemode, apart };
+  return { mcp, chosen: await codemodeTools(client, options, ready.native, reached, at.agentDir) };
 }
 
 export function seesImages(models: Pick<Models, 'getModel'>, ref: ModelRef | undefined): boolean {
@@ -767,11 +785,10 @@ export async function start(
   const serverId = crypto.randomUUID();
   const { client, users, home, at, wiped, stored } = await attached(ports, options, serverId);
   const ready = await prepare(scope, { client, home, vault, stored }, options);
-  const { names, native, transport, facts, models, registry, records, endpoints } = ready;
+  const { names, transport, facts, models, registry, records, endpoints } = ready;
   const memory = setupMemory(registry);
   const coding = CodingTools.tools as readonly ToolRegistration[];
-  const mcp = setupMcp(registry);
-  const chosen = await codemodeTools(client, options, native, mcp.codemode, at.agentDir);
+  const { mcp, chosen } = await scripting(ready, client, options, at, () => opened);
   const intents = await installCoding(registry, coding, chosen, client, at.agentDir);
   const lease = bootLease(scope, (await ports).lease, options, registry);
   const licks = setupLicks(registry, transport);
