@@ -822,12 +822,17 @@ test('dreams: when a note in the hidden folder can never be read again, memory d
     page,
     'the folder that is never read',
     async (given) => {
+      let ended = false;
+      let looks = [];
       window.guard = (port) => {
         const { port1, port2 } = new MessageChannel();
         port1.onmessage = ({ data, ports }) => {
           const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
-          const looks = /\/\.slicc-dream[^']*\/old'/.test(script) && script.includes('hashed()');
-          if (!looks) return port.postMessage(data, ports);
+          ended ||= script.includes('/done.part');
+          if (ended && looks && script.includes('echo "$key"'))
+            return looks.push(() => port.postMessage(data, ports));
+          const reads = /\/\.slicc-dream[^']*\/old'/.test(script) && script.includes('hashed()');
+          if (!reads) return port.postMessage(data, ports);
           const argv = [...data.argv.slice(0, -1), `sha256sum() { return 1; }\n${script}`];
           port.postMessage({ ...data, argv }, ports);
         };
@@ -844,6 +849,18 @@ test('dreams: when a note in the hidden folder can never be read again, memory d
       await window.fill(given.files);
       const first = await dreamt();
       const [name] = await window.hiddenIn();
+      const early = await window.savedLine();
+      const closed =
+        'shopt -s nullglob; set -- /var/lib/slicc/agent/dreams/hidden/.slicc-dream-in-progress-*-undo-*; echo $#';
+      const records = (await window.sh(closed)).stdout.trim();
+      await when([every(100)], () => looks.length > 0, 'the look after the dream');
+      for (const look of looks) look();
+      looks = undefined;
+      await when(
+        [every(200)],
+        async () => (await window.sh(closed)).stdout.trim() === '0',
+        'the closed record gone'
+      );
       const saved = await window.savedLine();
       const second = await dreamt();
       const moved = await window.sh(`mv ${given.kb}/${name} /mnt/kb/moved`, 'cone');
@@ -851,14 +868,27 @@ test('dreams: when a note in the hidden folder can never be read again, memory d
       const after = await window.savedLine();
       const folder = await window.inFolder();
       await window.owner.release();
-      return { name, first, saved, second, moved: moved.code, third, after, folder };
+      return {
+        name,
+        first,
+        early,
+        records,
+        saved,
+        second,
+        moved: moved.code,
+        third,
+        after,
+        folder,
+      };
     },
     given({ dream: 'rm -f gone.md', files: { 'a.md': 'a', 'gone.md': 'gone' } }, 'never-read')
   );
   const helps = (dir) =>
     `move ${KB}/${seen.name} out of the knowledge base, or remove it if its files are exactly the same in ${dir}/files: a note somebody changed`;
   assert.deepEqual(seen.first, ['done', 'Filed.']);
-  assert.ok(seen.saved.includes(helps(seen.saved.split('\t')[3])));
+  assert.equal(seen.records, '1');
+  for (const line of [seen.early, seen.saved])
+    assert.ok(line.includes(helps(line.split('\t')[3])), line);
   assert.equal(seen.second[0], 'failed');
   assert.ok(seen.second[1].includes(helps('SAVED')));
   assert.doesNotMatch(`${seen.saved} ${seen.second[1]}`, /not every old file/i);
