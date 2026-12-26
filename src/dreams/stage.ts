@@ -23,6 +23,7 @@ import {
   bundleOf,
   coneProblem,
   type DreamKernel,
+  hasWiki,
   type Problem,
   reach,
   restoreScript,
@@ -202,7 +203,14 @@ async function stageSources(
     env.writeFile(`${config}/config.json`, `${JSON.stringify({ root: copy.dir })}\n`, context)
   );
   return {
-    input: { ...job, from: staging.from, bundle, real: copy.dir, copy },
+    input: {
+      ...job,
+      from: staging.from,
+      bundle,
+      real: copy.dir,
+      copy,
+      wiki: await hasWiki(env, context),
+    },
     owner,
   };
 }

@@ -358,8 +358,9 @@ export function refusedIn(source: string, allow: Allow, place: Place): string | 
   return null;
 }
 
-export function allowedText(allow: Allow): string {
-  return allow.commands.map((entry) => `\`${entry}\``).join(', ');
+export function allowedText(allow: Allow, wiki: boolean): string {
+  const there = allow.commands.filter((entry) => wiki || !/^wiki( |$)/.test(entry));
+  return there.map((entry) => `\`${entry}\``).join(', ');
 }
 
 export function extraText(allow: Allow): string {

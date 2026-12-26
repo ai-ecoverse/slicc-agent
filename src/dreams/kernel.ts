@@ -25,7 +25,10 @@ export interface DreamKernel {
   readonly root: Shell;
   readonly users: boolean;
   coneEnv(cone: string): Promise<Shell | undefined>;
-  user(bundle: Bundle, cone: string): Promise<Pick<ExecutionEnv, 'createDir' | 'writeFile'>>;
+  user(
+    bundle: Bundle,
+    cone: string
+  ): Promise<Pick<ExecutionEnv, 'exec' | 'createDir' | 'writeFile'>>;
   open(bundle: Bundle, cone: string): Promise<void>;
   cut(bundle: Bundle): boolean;
   route(bundle: Bundle): Promise<EnvRoute>;
@@ -40,7 +43,7 @@ export async function bundleOf(root: string): Promise<Bundle> {
 }
 
 export async function run(
-  shell: Shell,
+  shell: Pick<Shell, 'exec'>,
   script: string | string[],
   context: Context,
   timeout = 120
@@ -132,6 +135,11 @@ export async function wikiRoot(shell: Shell | undefined, context: Context): Prom
   const read = await run(shell, 'wiki config get root', context).catch(() => undefined);
   const root = read?.code === 0 ? read.out.trim() : '';
   return root.startsWith('/') ? root : null;
+}
+
+export async function hasWiki(shell: Pick<Shell, 'exec'>, context: Context): Promise<boolean> {
+  const asked = await run(shell, 'wiki okf version', context).catch(() => undefined);
+  return asked?.code === 0;
 }
 
 export async function wikiFiles(shell: Shell | undefined, context: Context): Promise<string[]> {

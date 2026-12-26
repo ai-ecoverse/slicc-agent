@@ -441,6 +441,84 @@ test('dreams: a cone with two knowledge bases dreams over each, and each dream i
   }
 });
 
+const WIKI_STUB = ['#!/bin/bash', '[ -e /etc/okf ] || exit 127', 'echo "okf 0.5.2"'].join('\n');
+
+test('dreams: a dream is told about the wiki command only if it works, always to sum up folders with many notes in the index and to copy the entries for its sources exactly, and gets one for the turns only if there are new ones', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the wiki command',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      await window.sh('mkdir ~/kb && echo "The ferry leaves at 8." > ~/kb/ferry.md', 'cone');
+      await window.connection.prompt('Hello.');
+      await when(
+        [every(200)],
+        () => JSON.stringify(window.agent.messages()).includes('Hello to you.'),
+        'the answer'
+      );
+      const prompts = async () =>
+        (await window.requests())
+          .flatMap(({ messages }) => messages.filter(({ role }) => role === 'user').slice(0, 1))
+          .map(({ content }) =>
+            typeof content === 'string' ? content : content.map(({ text }) => text ?? '').join('')
+          )
+          .filter((text) => text.includes('you were asked to dream'));
+      const dreamt = async (n) => {
+        await window.sh('memory dream', 'cone');
+        await when([every(200)], async () => (await prompts()).length === n, `dream ${n}`);
+        await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+      };
+      await dreamt(1);
+      await window.sh(
+        `mkdir -p /usr/local/bin && printf '%s' '${given.stub}' > /usr/local/bin/wiki && chmod 755 /usr/local/bin/wiki`
+      );
+      await dreamt(2);
+      await window.sh(': > /etc/okf');
+      await dreamt(3);
+      const all = await prompts();
+      await window.owner.release();
+      return all;
+    },
+    {
+      steps: [{ answer: 'Hello to you.' }, ...Array(3).fill({ answer: 'Filed.' })],
+      prepare: bundles('/home/cone/kb'),
+      stub: WIKI_STUB,
+    }
+  );
+  assert.equal(seen.length, 3);
+  const [missing, broken, working] = seen;
+  for (const prompt of [missing, broken]) {
+    assert.doesNotMatch(prompt, /`wiki /);
+    assert.match(prompt, /No command checks the format here\./);
+    assert.match(prompt, /Log each change in `log\.md` in OKF's format/);
+  }
+  assert.match(working, /Run `wiki okf validate`, and fix every ERROR it reports\./);
+  assert.match(working, /Log each change with `wiki log /);
+  assert.doesNotMatch(working, /No command checks the format here/);
+  for (const prompt of seen) {
+    assert.match(
+      prompt,
+      /In index\.md, a folder with many notes of one kind, such as one for each day, gets one line with the folder and the number of its notes/
+    );
+    assert.match(prompt, /resource: slicc:cone\/cone\/memory, .* copied exactly as shown here/);
+  }
+  const turns = seen.map((prompt) => prompt.match(/slicc:cone\/cone\/turns\/(\d+)-(\d+), /));
+  assert.ok(turns[0]);
+  assert.match(
+    missing,
+    /copied exactly as shown here: the numbers in the second `resource` count the entries of the conversation, not the lines of the transcript, /
+  );
+  assert.deepEqual(turns.slice(1), [null, null]);
+});
+
 test("dreams: for a bundle in the cone's home or elsewhere, a dream's bash runs as its own user even when it only reads, and what the cone alone can read comes from the read tool, over a connection that starts no process", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);

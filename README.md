@@ -190,7 +190,7 @@ Context files load on every request: `~/.pi/agent/AGENTS.md`, then an `AGENTS.md
 
 #### Dreams
 
-A cone quiet for `dream.idleMinutes` dreams: a **memory dream** consolidates its `MEMORY.md`, and a **knowledge-base dream** files what the cone learned into an OKF bundle (its [llm-wiki](https://github.com/ai-ecoverse/skills/tree/main/skills/llm-wiki) root, or the roots in `dream.bundles`; `[]` turns them off).
+A cone quiet for `dream.idleMinutes` dreams: a **memory dream** consolidates its `MEMORY.md`, and a **knowledge-base dream** files what the cone learned, as far as it fits the bundle's subject, into an OKF bundle (its [llm-wiki](https://github.com/ai-ecoverse/skills/tree/main/skills/llm-wiki) root, or the roots in `dream.bundles`; `[]` turns them off). An empty bundle takes everything until its `index.md` says what it is about.
 
 - **Only with `users: 'enforce'`.** A knowledge-base dream runs bash as a kernel user of its own that may write only the bundle. Otherwise the cone gets one `warn` lick saying so; its memory dream still runs.
 - **Without the network.** Where SLICC can't cut a dream's programs off from the network, the dream is skipped and the cone gets one `warn` lick. Reloading SLICC may help; some browsers can't do it. SLICC tries again when it starts and when the cone has been quiet, and the next dream files the same turns.
