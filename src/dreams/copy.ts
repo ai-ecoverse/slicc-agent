@@ -159,26 +159,43 @@ export async function isOpen(
   return source ? mount !== null && !mount.empty && mount.source === source : mount === null;
 }
 
+const COUNT_SECONDS = 180;
+
 const COUNT =
   'shopt -s globstar nullglob; all=(**/*) dirs=(**/); echo $((${#all[@]} - ${#dirs[@]}))';
 
 export class TooLarge extends Error {
   readonly code = 'too large';
-  readonly files: number;
+  readonly files: number | null;
   readonly copied: boolean;
 
-  constructor(live: string, files: number, copied: boolean) {
+  constructor(live: string, files: number | null, copied: boolean) {
+    const [counted, fewer] =
+      files === null
+        ? [`Counting its files takes longer than ${COUNT_SECONDS / 60} minutes too.`, '']
+        : [`It has ${files} files.`, 'when it has clearly fewer files, '];
     super(
-      `copying ${live} takes longer than ${COPY_SECONDS / 60} minutes, so SLICC gave up. It has ${files} files. If the link isn't just slow today, list a smaller folder in dream.bundles. SLICC tries this one again when it has clearly fewer files, after ${LARGE_DAYS} days, or when you run memory dream`
+      `copying ${live} takes longer than ${COPY_SECONDS / 60} minutes, so SLICC gave up. ${counted} If the link isn't just slow today, list a smaller folder in dream.bundles. SLICC tries this one again ${fewer}after ${LARGE_DAYS} days, or when you run memory dream`
     );
     this.files = files;
     this.copied = copied;
   }
 }
 
-export async function filesIn(shell: Shell, live: string, context: Context): Promise<number> {
+export async function filesIn(
+  shell: Shell,
+  live: string,
+  context: Context
+): Promise<number | null> {
   const script = `cd -- ${quote(live)} && ${COUNT}`;
-  return Number(await rooted(shell, script, `${live} couldn't be counted`, context));
+  try {
+    return Number(
+      await rooted(shell, script, `${live} couldn't be counted`, context, COUNT_SECONDS)
+    );
+  } catch (error) {
+    if (error instanceof TimedOut) return null;
+    throw error;
+  }
 }
 
 export async function makeCopy(

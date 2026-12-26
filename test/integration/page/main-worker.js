@@ -34,7 +34,7 @@ if (params.has('waits')) {
   const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
   globalThis.setTimeout = (work, ms, ...more) => {
     const id = set(work, ms, ...more);
-    if (ms >= 300_000) waits.set(id, { ms, work: () => work(...more) });
+    if (ms >= 180_000) waits.set(id, { ms, work: () => work(...more) });
     return id;
   };
   globalThis.clearTimeout = (id) => {

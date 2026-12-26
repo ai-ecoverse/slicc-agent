@@ -63,8 +63,14 @@ export function entriesOf(text: string): string[] | undefined {
 
 export const isWhole = (entries: number) => `[ "\${of[${entries}]-}" = ${END} ]`;
 
-export async function rooted(shell: Shell, script: string, failed: string, context: Context) {
-  const done = await run(shell, script, context, COPY_SECONDS);
+export async function rooted(
+  shell: Shell,
+  script: string,
+  failed: string,
+  context: Context,
+  seconds = COPY_SECONDS
+) {
+  const done = await run(shell, script, context, seconds);
   if (done.late) throw new TimedOut(failed, done.err);
   if (done.code !== 0) throw new CommandFailed(failed, done.err);
   return done.out;

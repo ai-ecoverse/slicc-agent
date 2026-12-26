@@ -59,7 +59,7 @@ export type Staging = {
   memory: string;
   from: number;
   lines: readonly Line[];
-  large?: number;
+  large?: number | null;
 };
 
 export async function linesSince(
@@ -157,9 +157,11 @@ export async function stageBundle(
         : untidy(from.live, why, hidden, saved);
       throw Object.assign(new Error(said), { code: 'not back' });
     }
-    if (staging.large !== undefined) {
+    const { large } = staging;
+    if (large === null) throw new TooLarge(from.live, null, false);
+    if (large !== undefined) {
       const files = await filesIn(kernel.root, from.live, context);
-      if (files > staging.large * FEWER) throw new TooLarge(from.live, files, false);
+      if (files === null || files > large * FEWER) throw new TooLarge(from.live, files, false);
     }
     const copy = await makeCopy(kernel.root, bundle, from, context);
     const staged = await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);

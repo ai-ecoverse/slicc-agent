@@ -52,7 +52,7 @@ export type RunState =
       memory?: string;
       again?: true;
       told?: string;
-      large?: number;
+      large?: number | null;
     };
 
 type Runtime = TaskRuntime<Job, RunState, Outcome, object>;
@@ -79,7 +79,7 @@ const ending = (
   runtime: Runtime,
   outcome: Outcome,
   context: Context,
-  more: { told?: string; large?: number } = {}
+  more: { told?: string; large?: number | null } = {}
 ) => ahead(runtime, { phase: 'finish', outcome, ...more }, context);
 
 async function memoryText(host: Host, place: Place, context: Context): Promise<string> {

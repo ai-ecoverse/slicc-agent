@@ -28,7 +28,7 @@ export type Last = {
 
 export type Cursor = { conversation: number; tail: number; memory: string };
 
-export type Large = { files: number; at: number };
+export type Large = { files: number | null; at: number };
 
 export type DreamsState = {
   seq: number;
@@ -108,7 +108,7 @@ export function largeOf(
   doc: Readonly<DreamsState> | undefined,
   job: Job,
   now: number
-): number | undefined {
+): number | null | undefined {
   const known = doc?.large?.[targetOf(job)];
   const recent = known && now - known.at < LARGE_DAYS * 86_400_000;
   return recent && job.by !== 'hand' ? known.files : undefined;
