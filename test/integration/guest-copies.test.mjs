@@ -2962,7 +2962,7 @@ test("a guest invited to work without asking works in their own folder at once, 
       ['read', false],
     ]
   );
-  assert.match(seen.calls[0][2], /mine\n[\s\S]*no sudo[\s\S]*can't use agent in SLICC\nno agent/);
+  assert.match(seen.calls[0][2], /mine\n[\s\S]*no sudo[\s\S]*agent: command not found\nno agent/);
   assert.match(seen.second, /joined/);
   assert.match(seen.third, /switched/);
   assert.match(seen.wrong[0], /no such guest/);

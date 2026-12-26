@@ -234,7 +234,7 @@ test("a scoop with a guest's mark works as the guest's own user, with the owner'
   const page = await chrome.page(t);
   await boot(page, {
     steps: [
-      { tool: { name: 'bash', args: { command: 'id -un > /tmp/who' } } },
+      { tool: { name: 'bash', args: { command: 'id -un > ~/who' } } },
       { answer: 'Scoop done.' },
     ],
   });
@@ -244,11 +244,15 @@ test("a scoop with a guest's mark works as the guest's own user, with the owner'
     const said = as('guest', "SLICC_AGENT=cone:cone agent --prompt 'Look.'");
     const asked = await until(r.pending, 'the review');
     await r.model.approvals.decide(asked.id, 'once');
-    const out = { asked: asked.detail.summary, said: await said, who: await root('cat /tmp/who') };
+    const out = {
+      asked: asked.detail.summary,
+      said: await said,
+      who: await root('cat /home/guest-*/who'),
+    };
     await stop();
     return out;
   });
-  assert.equal(seen.asked, 'id -un > /tmp/who');
+  assert.equal(seen.asked, 'id -un > ~/who');
   assert.equal(seen.said, 'Scoop done.');
   assert.match(seen.who, /^guest-[0-9a-f]{10}$/);
 });

@@ -30,11 +30,43 @@ export async function bootKernel(extra = {}, options = {}) {
   return createKernel({ root: await navigator.storage.getDirectory(), ...options });
 }
 
+const PROGRAMS = [
+  '/bin',
+  '/usr/bin',
+  '/node_modules',
+  '/opt/slicc',
+  '/os/runtimes',
+  '/usr/local/share/pnpm/global',
+  '/usr/share/agent-plugins',
+  '/usr/share/skills',
+  '/usr/share/zoneinfo',
+  '/var/lib/slicc/agent/prompts',
+  '/var/lib/slicc/agent/skills',
+  '/etc/group',
+  '/etc/hostname',
+  '/etc/localtime',
+  '/etc/mtab',
+  '/etc/os-release',
+  '/etc/passwd',
+  '/etc/profile',
+  '/etc/profile.d/slicc-kernel.sh',
+  '/etc/profile.d/slicc.sh',
+  '/etc/resolv.conf',
+  '/etc/ssl/certs',
+];
+
+export async function listed(kernel, { user, agentId }) {
+  if (!/^guest:[0-9a-f]{10}$/.test(agentId ?? '') || !kernel.supports('connect-folders')) return {};
+  const home = (await kernel.users.list()).find(({ name }) => name === user)?.home;
+  return home ? { folders: [home, ...PROGRAMS] } : {};
+}
+
 export const agentSource = (kernel) => ({
-  connect: (options) => {
+  connect: async (options) => {
     if (!options?.user) return kernel.connect();
     const { agentId, ...rest } = options;
-    return kernel.connect({ ...rest, tag: JSON.stringify({ kind: 'agent', agentId }) });
+    const tag = JSON.stringify({ kind: 'agent', agentId });
+    return kernel.connect({ ...rest, ...(await listed(kernel, options)), tag });
   },
   users: kernel.users,
   groups: kernel.groups,

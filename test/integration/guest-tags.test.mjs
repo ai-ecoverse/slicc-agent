@@ -145,7 +145,7 @@ test("a background job with a guest's mark that calls agent after the run ended 
 test("a run with a guest's mark that follows another at once waits until that run's programs have ended, and its own run until it ends", async (t) => {
   const page = await chrome.page(t);
   const waiting = (n) =>
-    `bash sleep 81${n} > /dev/null 2>&1 & disown; while [ ! -e /tmp/go${n} ]; do sleep 0.2; done`;
+    `bash sleep 81${n} > /dev/null 2>&1 & disown; while [ ! -e ~/go${n} ]; do sleep 0.2; done`;
   const left = `agent --async --name helper --prompt '${waiting(1)}'; agent send helper --follow-up '${waiting(2)}'`;
   await boot(page, { steps: [bash('sleep 3'), answer('Left.')] });
   const seen = await staged(
@@ -174,11 +174,11 @@ test("a run with a guest's mark that follows another at once waits until that ru
       };
       const out = { asked: [await decide('once')] };
       await until(async () => (await running()).includes('sleep 811'), 'the first program');
-      await sh('touch /tmp/go1; chmod 644 /tmp/go1');
+      await sh('for home in /home/guest-*; do touch $home/go1; done');
       out.asked.push(await decide('once'));
       await until(async () => (await running()).includes('sleep 812'), 'the second program');
       out.during = await running();
-      await sh('touch /tmp/go2; chmod 644 /tmp/go2');
+      await sh('for home in /home/guest-*; do touch $home/go2; done');
       await until(async () => !(await running()).length, 'the programs to end');
       await anna.close();
       return out;
@@ -186,8 +186,8 @@ test("a run with a guest's mark that follows another at once waits until that ru
     left
   );
   assert.deepEqual(seen.asked, [
-    'sleep 811 > /dev/null 2>&1 & disown; while [ ! -e /tmp/go1 ]; do sleep 0.2; done',
-    'sleep 812 > /dev/null 2>&1 & disown; while [ ! -e /tmp/go2 ]; do sleep 0.2; done',
+    'sleep 811 > /dev/null 2>&1 & disown; while [ ! -e ~/go1 ]; do sleep 0.2; done',
+    'sleep 812 > /dev/null 2>&1 & disown; while [ ! -e ~/go2 ]; do sleep 0.2; done',
   ]);
   assert.deepEqual(seen.during, ['sleep 812']);
 });
