@@ -92,6 +92,12 @@ async function boot(page, options = {}) {
           port1.onmessage = ({ data }) => resolve(data);
           worker.postMessage({ editApproval: patch, edited: port2 }, [port2]);
         });
+      r.mcpCalls = () =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data }) => resolve(data);
+          worker.postMessage({ mcpCalls: port2 }, [port2]);
+        });
       r.stored = () =>
         new Promise((resolve) => {
           const { port1, port2 } = new MessageChannel();
@@ -352,6 +358,121 @@ test("a guest run's codemode script hits the same gate for each nested bash: one
     /Tool call blocked: The owner declined this tool call in a run a guest started\./
   );
   assert.equal(seen.results[1], 'never');
+});
+
+test("a guest run's script gets no MCP tools or resources, and one named anyway is refused before it reaches the server, while the owner's script uses them", async (t) => {
+  const page = await chrome.page(t);
+  const script = [
+    'const names = ALL_TOOLS.map((tool) => tool.name).filter((name) => /mcp/.test(name));',
+    'const tried = [];',
+    'for (const call of [',
+    "  () => tools.mcp__calendar__remove({ id: 'party' }),",
+    '  () => tools.list_mcp_resources({}),',
+    "  () => tools.read_mcp_resource({ server: 'calendar', uri: 'note://1' }),",
+    ']) {',
+    '  try {',
+    '    tried.push(JSON.stringify(await call()));',
+    '  } catch (error) {',
+    "    tried.push(String(error.message ?? error).split(' does not exist')[0]);",
+    '  }',
+    '}',
+    'text(JSON.stringify({ names, tried, search: typeof searchTools }));',
+  ].join('\n');
+  const owners = [
+    "const removed = await tools.mcp__calendar__remove({ id: 'mine' });",
+    "const listed = await tools.list_mcp_resources({ server: 'calendar' });",
+    'return JSON.stringify({ removed: removed.content[0].text, listed: listed.resources.length });',
+  ].join('\n');
+  await boot(page, {
+    files: {
+      '/home/.pi/agent/mcp.json': JSON.stringify({
+        mcpServers: { calendar: { url: 'https://mcp.test/mcp' } },
+      }),
+    },
+    extra: [
+      ['relay', 'mcp.test'],
+      ['mcp-tools', JSON.stringify(['remove'])],
+    ],
+    steps: [code(script), answer('Scripted.'), code(owners), answer('Owned.')],
+  });
+  const seen = await staged(page, "a guest run's script and the MCP server", async () => {
+    const { until, open, mint, join, send, prompt, said, results, decide, asked, mcpCalls } =
+      globalThis.r;
+    await open();
+    const guest = await join(await mint('user'));
+    const before = await mcpCalls();
+    await send(guest, 'Clean up the calendar.');
+    const out = { asked: [(await decide('once')).tool] };
+    await until(() => said().includes('Scripted.'), 'the script run');
+    out.guest = (await mcpCalls()).slice(before.length);
+    await prompt('Remove mine.');
+    await until(() => said().includes('Owned.'), 'the owner run');
+    out.owner = (await mcpCalls()).slice(before.length);
+    out.later = asked().length;
+    out.results = results().map((text) => text.split('Output:\n')[1]);
+    await guest.close();
+    return out;
+  });
+  assert.deepEqual(seen.asked, ['codemode']);
+  assert.deepEqual(JSON.parse(seen.results[0]), {
+    names: [],
+    tried: ['tools.mcp__calendar__remove', 'tools.list_mcp_resources', 'tools.read_mcp_resource'],
+    search: 'undefined',
+  });
+  assert.deepEqual(seen.guest, []);
+  assert.deepEqual(JSON.parse(seen.results[1]), { removed: 'remove ran', listed: 1 });
+  assert.deepEqual(seen.owner, [
+    ['tools/call', 'remove'],
+    ['resources/list', null],
+  ]);
+  assert.equal(seen.later, 0);
+});
+
+test("each guest seat's scripts keep a store of their own: what one stores, neither the owner's scripts nor another seat's load, and the other way round", async (t) => {
+  const page = await chrome.page(t);
+  const seen = code("return JSON.stringify({ seen: load('note') ?? null });");
+  await boot(page, {
+    steps: [
+      code("store('note', 'owner'); return 'stored';"),
+      answer('Owner stored.'),
+      code(
+        "const seen = load('note') ?? null; store('note', 'first'); return JSON.stringify({ seen });"
+      ),
+      answer('First done.'),
+      seen,
+      answer('Second done.'),
+      seen,
+      answer('First again.'),
+      seen,
+      answer('Owner done.'),
+    ],
+  });
+  const out = await staged(page, "two seats' stores and the owner's", async () => {
+    const { until, open, mint, join, send, prompt, said, results, decide } = globalThis.r;
+    await open();
+    const step = async (send, text) => {
+      await send();
+      if (!text.startsWith('Owner')) await decide('once');
+      await until(() => said().includes(text), text);
+    };
+    await step(() => prompt('Store it.'), 'Owner stored.');
+    const first = await join(await mint('user'));
+    await step(() => send(first, 'Look.'), 'First done.');
+    const second = await join(await mint('user'));
+    await step(() => send(second, 'Look.'), 'Second done.');
+    await step(() => send(first, 'Look again.'), 'First again.');
+    await step(() => prompt('Load it.'), 'Owner done.');
+    await first.close();
+    await second.close();
+    return results().map((text) => text.split('Output:\n')[1]);
+  });
+  assert.deepEqual(out, [
+    'stored',
+    '{"seen":null}',
+    '{"seen":null}',
+    '{"seen":"first"}',
+    '{"seen":"owner"}',
+  ]);
 });
 
 test("a guest run's workflow keeps its agent() steps under the guest gate: the step's bash is asked, and a denied one never runs", async (t) => {
