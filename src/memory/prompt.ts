@@ -14,7 +14,15 @@ import { scrubTexts } from '../secrets/scrub.ts';
 import { loadContextFiles, renderContextFiles, type Skipped } from './context.ts';
 import { excerpt, MAX_BYTES, MAX_LINES, type MemoryOrigin } from './format.ts';
 import { MemoryOriginDoc } from './origin.ts';
-import { GLOBAL, type MemoryFiles, type Place, placeOf, rolePlace, type Written } from './store.ts';
+import {
+  GLOBAL,
+  type MemoryFiles,
+  type Place,
+  placeOf,
+  rolePlace,
+  type WriteGuard,
+  type Written,
+} from './store.ts';
 
 export const MEMORY_WRITE = 'memory_write';
 
@@ -36,7 +44,7 @@ export type Host = {
   dreamOf?: (
     conversationId: number,
     context: Context
-  ) => Promise<{ cone: string; kind: 'memory' | 'kb' } | undefined>;
+  ) => Promise<{ cone: string; kind: 'memory' | 'kb'; guard: WriteGuard } | undefined>;
 };
 
 export type Who =
@@ -82,20 +90,27 @@ async function renderBlock(
   block: Block,
   context: Context,
   whole = false
-): Promise<string> {
+): Promise<{ shown: string; text: string | null }> {
   const read = await files.read(block.place.file, context);
+  const text = read?.text ?? '';
   const access = block.writable ? 'read-write' : 'read-only';
   if (!read?.text.trim())
-    return `<memory_file scope="${block.place.scope}" access="${access}">(empty)</memory_file>`;
+    return {
+      shown: `<memory_file scope="${block.place.scope}" access="${access}">(empty)</memory_file>`,
+      text,
+    };
   const mark = await trust.file(block.place.file, new TextEncoder().encode(read.text), context);
   if (mark)
-    return `<memory_file scope="${block.place.scope}" access="${access}">(left out: ${whyText(mark)}, and SLICC told the user)</memory_file>`;
+    return {
+      shown: `<memory_file scope="${block.place.scope}" access="${access}">(left out: ${whyText(mark)}, and SLICC told the user)</memory_file>`,
+      text: null,
+    };
   const head = `<memory_file scope="${block.place.scope}" path="${block.place.file}" access="${access}">`;
   const cut = whole ? { text: read.text.trimEnd(), capped: false } : excerpt(read.text.trimEnd());
   const note = cut.capped
     ? `\n(first ${MAX_LINES} lines or ${MAX_BYTES} bytes; read the file for the rest)`
     : '';
-  return `${head}\n${cut.text}${note}\n</memory_file>`;
+  return { shown: `${head}\n${cut.text}${note}\n</memory_file>`, text };
 }
 
 export function contextSection(ready: Promise<Host>) {
@@ -155,12 +170,11 @@ async function blocksFor(
   return { blocks: [...blocks, { place: mine, writable: writes }], notes: [] };
 }
 
-export async function dreamFile(host: Host, cone: string, context: Context): Promise<string> {
+export async function dreamFile(host: Host, cone: string, context: Context) {
   const place = placeOf(host.home, cone) as Place;
-  const [rendered = ''] = await scrubTexts([
-    await renderBlock(host, { place, writable: true }, context, true),
-  ]);
-  return rendered;
+  const { shown, text } = await renderBlock(host, { place, writable: true }, context, true);
+  const [clean = ''] = await scrubTexts([shown]);
+  return { shown: clean, text };
 }
 
 export function memorySection(ready: Promise<Host>) {
@@ -177,7 +191,9 @@ export function memorySection(ready: Promise<Host>) {
       context
     );
     const rendered = await scrubTexts(
-      await Promise.all(blocks.map((block) => renderBlock(host, block, context)))
+      await Promise.all(
+        blocks.map(async (block) => (await renderBlock(host, block, context)).shown)
+      )
     );
     return [
       PREFACE,
@@ -203,6 +219,8 @@ type Args = {
 };
 
 export function writeAnswer(args: Args, place: Place, written: Written): string {
+  if (written.kept)
+    return 'Not written: somebody else changed the memory file, so it is no longer as you were shown it. It stays as it is, with their changes, and nothing is lost. Make no more changes; the next dream starts from the new text.';
   const room = `${written.file} now holds ${written.bytes} of ${MAX_BYTES} bytes.`;
   if (args.remove)
     return written.found
@@ -281,7 +299,8 @@ export function memoryWriteTool(ready: Promise<Host>): ToolRegistration {
                 tag: args.tag ?? null,
                 origin,
               },
-          context
+          context,
+          dream ? { guard: dream.guard } : {}
         );
         await host.changed(context).catch(() => undefined);
         return {

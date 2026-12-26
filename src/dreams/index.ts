@@ -23,6 +23,7 @@ import { McpAllowDoc } from '../mcp/allow.ts';
 import type { Host } from '../memory/prompt.ts';
 import { dreamFile, whoIs } from '../memory/prompt.ts';
 import { USAGE } from '../memory/runtime.ts';
+import type { WriteGuard } from '../memory/store.ts';
 import { allowOf, mcpAllowOf, toolAllowed } from './allow.ts';
 import { DREAM_ENV, dreamWraps } from './env.ts';
 import { dreamFiles } from './files.ts';
@@ -33,6 +34,7 @@ import { enqueuer } from './queue.ts';
 import { dreamRunner } from './runner.ts';
 import { savedRows } from './saved.ts';
 import { DEFAULT_DREAM_IDLE_MINUTES, dreamSettings } from './settings.ts';
+import { begin, guardOf } from './start.ts';
 import {
   CONE_CALLER,
   type DreamAttach,
@@ -51,7 +53,7 @@ export const KB_TURNS = 150;
 export const SWEEP_MS = 5 * 60_000;
 export const CODING = ['bash', 'read', 'write', 'edit'];
 
-export type DreamOf = { cone: string; kind: DreamKind };
+export type DreamOf = { cone: string; kind: DreamKind; guard: WriteGuard };
 
 type Input = DreamInput & JsonObject;
 
@@ -91,10 +93,17 @@ export function mcpAllowFor(input: DreamInput): string[] {
   return input.kind === 'kb' ? mcpAllowOf(input.allow ?? allowOf(undefined)) : [];
 }
 
+const dreamed = (harness: Harness, { cone, kind, id }: Input, context: Context): DreamOf => ({
+  cone,
+  kind,
+  guard: guardOf(harness, id, context),
+});
+
 async function firstMessage(host: Host, input: Input, context: Context): Promise<string> {
-  return input.kind === 'memory'
-    ? memoryPrompt(input, await dreamFile(host, input.cone, context))
-    : kbPrompt(input);
+  if (input.kind === 'kb') return kbPrompt(input);
+  const { shown, text } = await dreamFile(host, input.cone, context);
+  await begin(host.harness, input.id, text, context);
+  return memoryPrompt(input, shown);
 }
 
 export function setupDreams(
@@ -195,7 +204,7 @@ export function setupDreams(
   ): Promise<DreamOf | undefined> => {
     const host = await ready;
     const found = await dreaming.of(host.harness, conversationId as ConversationId, context);
-    return found ? { cone: found.input.cone, kind: found.input.kind } : undefined;
+    return found && dreamed(host.harness, found.input, context);
   };
 
   const route =

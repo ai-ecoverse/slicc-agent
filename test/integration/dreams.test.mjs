@@ -144,6 +144,72 @@ test('dreams: a memory dream sees the file as it was when it began until it ends
   assert.match(results[2], /^Added "Tea" in Preferences /);
 });
 
+test('dreams: what somebody else changes, adds or deletes in the memory while a dream works stays, and the dream then removes nothing', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const write = (title, args) => ({
+    name: 'memory_write',
+    args: { section: 'Preferences', title, ...args },
+  });
+  const steps = [
+    { tools: [write('Tea', { body: 'Green tea.' })] },
+    {
+      gate: 'late',
+      tools: [
+        write('Colour', { body: 'Teal is the favourite colour.' }),
+        write('Tea', { body: 'Green tea, in the morning.' }),
+        write('Favourite colour', { remove: true }),
+        write('Colour', { remove: true }),
+        write('Music', { remove: true }),
+      ],
+    },
+    { answer: 'Stopped.' },
+  ];
+  const seen = await staged(
+    page,
+    'the memory changed during the dream',
+    async (given) => {
+      const file = '/home/.pi/agent/memory/cone/MEMORY.md';
+      await window.write(
+        '/home/.pi/agent/settings.json',
+        JSON.stringify({ ...given.quiet, dream: { idleMinutes: 0 } })
+      );
+      await window.write(file, given.memory);
+      await window.boot(given.steps);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/in')).status === 0,
+        'the agent command'
+      );
+      await window.sh('memory dream');
+      await when(
+        [every(100)],
+        async () => (await window.read(file)).includes('Green tea.'),
+        'the first write'
+      );
+      const changed = (await window.read(file))
+        .replace('The user likes teal.', 'The user likes red now.')
+        .replace(/### Tea\n\nGreen tea\.\n/, '### Music\n\nJazz.\n');
+      await window.write(file, changed);
+      window.worker.postMessage({ gate: 'late' });
+      await window.dreamt('^done\tcone\tmemory\t');
+      const after = await window.read(file);
+      const [results] = await window.dreamResults();
+      await window.owner.release();
+      return { changed, after, results };
+    },
+    { steps, memory: MEMORY, quiet: QUIET }
+  );
+  assert.match(seen.changed, /likes red now\.[\s\S]*### Music/);
+  assert.doesNotMatch(seen.changed, /### Tea/);
+  assert.equal(seen.after, seen.changed);
+  assert.match(seen.results[0], /^Added "Tea" in Preferences /);
+  assert.equal(seen.results.length, 6);
+  for (const result of seen.results.slice(1))
+    assert.match(result, /^Not written: somebody else changed the memory file.* nothing is lost\./);
+});
+
 test("dreams: without users: 'enforce' a cone with a knowledge base is told once why its knowledge-base dreams don't run, and its memory dream still runs", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
