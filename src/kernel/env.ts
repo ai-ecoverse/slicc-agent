@@ -165,6 +165,10 @@ export class SliccKernelEnv implements ExecutionEnv {
     return this.#client.fs;
   }
 
+  get files(): KernelClient['fs'] {
+    return this.#client.fs;
+  }
+
   async absolutePath(path: string): FileResult<string> {
     return ok(this.#path(path));
   }

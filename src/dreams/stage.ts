@@ -164,7 +164,8 @@ export async function stageBundle(
       const files = await filesIn(kernel.root, from.live, context);
       if (files === null || files > large * FEWER) throw new TooLarge(from.live, files, false);
     }
-    const copy = await makeCopy(kernel.root, bundle, from, context);
+    const reader = from.owner === job.cone ? await kernel.coneEnv(job.cone) : undefined;
+    const copy = await makeCopy(kernel.root, bundle, from, context, reader);
     const staged = await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);
     const waiting: string[] = [];
     for (const { saved, other } of left)

@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { UsersMode } from '../kernel/accounts.ts';
-import type { KernelClient } from '../kernel/client.ts';
+import type { KernelClient, KernelFs } from '../kernel/client.ts';
 import { type EnvRoute, quote, SliccKernelEnv } from '../kernel/env.ts';
 import type { UserClients } from '../kernel/users.ts';
 import { textHash } from '../memory/origin.ts';
@@ -16,7 +16,9 @@ export const EVERYONE = 'users';
 
 export type Bundle = { root: string; key: string; user: string; home: string; agentId: string };
 
-export type Shell = Pick<ExecutionEnv, 'exec' | 'readBinaryFile'>;
+export type Files = Pick<KernelFs, 'readdir' | 'lstat' | 'readFile' | 'writeFile' | 'mkdir'>;
+
+export type Shell = Pick<ExecutionEnv, 'exec' | 'readBinaryFile'> & { readonly files?: Files };
 
 export type Ran = { code: number; out: string; err: string; late: boolean };
 
