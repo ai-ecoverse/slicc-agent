@@ -206,8 +206,8 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
     this.#guests = guests;
     this.#storage = storage;
     this.#folders = folders;
-    folders?.subscribe(() => this.emit('notices', this.list()));
     this.#put = putAway(storage?.getItem(LEFTOVERS_KEY));
+    folders?.subscribe(() => this.emit('notices', this.list()));
     guests?.subscribe((seats) => {
       for (const { id, paused } of seats) if (paused === undefined) this.#seen.delete(id);
       this.emit('notices', this.list());

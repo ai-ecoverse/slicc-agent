@@ -214,6 +214,7 @@ test("after the update, SLICC ends what earlier guests' runs left running, turns
   assert.deepEqual(seen.dismissed, []);
   assert.deepEqual(seen.again, { programs: [1003, 1004, 1005], notices: [] });
   assert.doesNotMatch(seen.kept, /#/);
+  assert.deepEqual(page.errors, []);
 });
 
 test('a table that fails to be read or written keeps no other table from being cleaned up, and the next start tries again', async (t) => {
