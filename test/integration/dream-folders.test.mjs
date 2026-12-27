@@ -825,6 +825,63 @@ test('dreams: when notes or their folder are swapped for links to a folder outsi
   ]);
 });
 
+const LATE_CHMOD = [
+  '#!/bin/bash',
+  'if [[ "$*" == "700 "*"/new-"* ]] && [ ! -e /tmp/at-late ]; then',
+  '  : > /tmp/at-late; cat /tmp/late; /usr/bin/chmod "$@"; : > /tmp/late-over; exit',
+  'fi',
+  'exec /usr/bin/chmod "$@"',
+].join('\n');
+
+test("dreams: when SLICC stops while it copies a folder, a command of that copy that ends later changes nothing in the next dream's copy", async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the command that ends late',
+    async (given) => {
+      await window.bootFolder(given);
+      await window.sh(
+        `mkdir -p /usr/local/bin && printf '%s' '${given.chmod}' > /usr/local/bin/chmod && /usr/bin/chmod 755 /usr/local/bin/chmod`
+      );
+      await window.sh(
+        `mkdir -p ${given.kb} && cd ${given.kb} && echo a > a.md && ln -s a.md link`,
+        'cone'
+      );
+      for (const gate of ['late', 'looked']) await window.closeGate(gate);
+      await window.sh('memory dream', 'cone');
+      await window.atWork('ls /tmp/at-late', '/tmp/at-late\n', 'the held command');
+      await window.owner.restart();
+      const at = '/var/lib/slicc/agent/dreams/*';
+      await window.atWork(`[ -e ${at}/ready ] && echo there`, 'there\n', 'the next copy');
+      const before = (await window.sh(`cd ${at}/bundle/.. && stat -c "%a %n" . *`)).stdout;
+      await window.openGate('late');
+      await window.atWork('ls /tmp/late-over', '/tmp/late-over\n', 'the end of the command');
+      const after = (await window.sh(`cd ${at}/bundle/.. && stat -c "%a %n" . *`)).stdout;
+      await window.openGate('looked');
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
+      const notes = (await window.sh(`cd ${given.kb} && cat a.md new.md`)).stdout;
+      await window.owner.release();
+      return { before, after, notes };
+    },
+    {
+      kb: '/home/cone/kb',
+      chmod: LATE_CHMOD,
+      steps: [
+        tool('bash', { command: 'cat /tmp/looked' }),
+        tool('bash', { command: 'cat a.md > new.md' }),
+        { answer: 'Filed.' },
+      ],
+      prepare: folderSettings([], '/home/cone/kb'),
+      extra: [['persist', '/.slicc/test-dream-late']],
+    }
+  );
+  assert.equal(seen.before, '710 .\n700 base\n750 bundle\n600 ready\n');
+  assert.equal(seen.after, seen.before);
+  assert.equal(seen.notes, 'a\na\n');
+});
+
 test("dreams: when a dream's copy is removed while it is being made, the dream fails and the notes stay as they are", async (t) => {
   const page = await chrome.page(t);
   for (const init of [helpers, folders, copying]) await page.init(init);

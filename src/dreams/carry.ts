@@ -6,7 +6,7 @@ import { quote } from '../kernel/env.ts';
 import type { Bundle } from './kernel.ts';
 import { CommandFailed, type Files, type Shell, TimedOut } from './kernel.ts';
 import { byParent } from './saved.ts';
-import { batched, COPY_SECONDS, packed, parentOf, quoted, rooted } from './script.ts';
+import { batched, COPY_SECONDS, packed, quoted, rooted } from './script.ts';
 
 const LARGE = 1 << 20;
 
@@ -101,7 +101,6 @@ function bothScripts({ base, dir }: Fresh, command: string, entries: readonly En
 function restScripts({ live, owner }: Carried, fresh: Fresh, rest: readonly string[]): string[] {
   if (!rest.length) return [];
   const [at, to, base, dir] = [fresh.at, `${fresh.at}/rest`, fresh.base, fresh.dir].map(quote);
-  const above = quote(parentOf(fresh.at));
   const copy = [
     'umask 077',
     `live=${quote(live)}`,
@@ -115,7 +114,7 @@ function restScripts({ live, owner }: Carried, fresh: Fresh, rest: readonly stri
   );
   const theirs = (script: string) => `sudo -u ${quote(owner)} -- bash -c ${quote(script)}`;
   return [
-    `set -e\numask 077\nmkdir -- ${to}\nchown -- ${quote(owner)} ${to}\nchmod 711 ${at} ${above}`,
+    `set -e\numask 077\nmkdir -- ${to}\nchown -- ${quote(owner)} ${to}\nchmod 711 ${at}`,
     ...joined(some).map((few) => theirs(`${copy}\n${few}`)),
     [
       'set -e',
@@ -128,7 +127,7 @@ function restScripts({ live, owner }: Carried, fresh: Fresh, rest: readonly stri
           `for path in **/*; do [ -L "$path" ] || [ -w ${quote(live)}/"$path" ] || chmod -f a-w -- "$path" || :; done`,
         ].join('\n')
       ),
-      `chmod 700 ${at} ${above}`,
+      `chmod 700 ${at}`,
       `chown -hR -- root:root ${to}`,
       `cp -RP -- ${to}/. ${base}/`,
       `cp -RP -- ${to}/. ${dir}/`,

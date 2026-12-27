@@ -138,11 +138,13 @@ const beginScript = (bundle: Bundle, copy: From & Places, fresh: Fresh): string 
   [
     ...emptied(bundle, copy),
     `mkdir -- ${[parentOf(copy.dir), fresh.at, fresh.dir, fresh.base].map(quote).join(' ')}`,
+    `chmod 711 ${quote(parentOf(copy.dir))}`,
   ].join('\n');
 
 const endScript = (bundle: Bundle, copy: From & Places, fresh: Fresh): string =>
   [
     ...locked(copy),
+    'umask 077',
     `mv -T -- ${quote(fresh.dir)} ${quote(copy.dir)}`,
     `mv -T -- ${quote(fresh.base)} ${quote(copy.base)}`,
     `rmdir -- ${quote(fresh.at)}`,
