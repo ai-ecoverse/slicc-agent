@@ -24,6 +24,7 @@ import {
   type DreamAttach,
   DreamsDoc,
   type DreamsState,
+  type Last,
   landLick,
   largeOf,
   marked,
@@ -38,12 +39,13 @@ import {
   waitLick,
   wasTold,
 } from './state.ts';
+import { stopwatch, type Took } from './watch.ts';
 
 export const DREAM_RUN = 'slicc.dream-run';
 
 export type RunState =
   | { phase: 'prepare' }
-  | { phase: 'dream'; input: DreamInput; owner?: string; memory?: string }
+  | { phase: 'dream'; input: DreamInput; owner?: string; memory?: string; took?: Took }
   | {
       phase: 'finish';
       outcome: Outcome;
@@ -53,6 +55,7 @@ export type RunState =
       again?: true;
       told?: string;
       large?: number | null;
+      took?: Took;
     };
 
 type Runtime = TaskRuntime<Job, RunState, Outcome, object>;
@@ -79,7 +82,7 @@ const ending = (
   runtime: Runtime,
   outcome: Outcome,
   context: Context,
-  more: { told?: string; large?: number | null } = {}
+  more: { told?: string; large?: number | null; took?: Took } = {}
 ) => ahead(runtime, { phase: 'finish', outcome, ...more }, context);
 
 async function memoryText(host: Host, place: Place, context: Context): Promise<string> {
@@ -122,6 +125,7 @@ async function prepareKb(
   context: Context
 ) {
   const { job, hash, memory } = staging;
+  const watch = stopwatch();
   const attached = await deps.attached();
   const off = offReason(attached.kernel);
   if (off)
@@ -141,7 +145,7 @@ async function prepareKb(
     return ending(runtime, { state: 'skipped', note: 'nothing new since its last dream' }, context);
   const staged = await stageBundle(
     attached.kernel as NonNullable<DreamAttach['kernel']>,
-    { ...staging, from, lines, ...(large === undefined ? {} : { large }) },
+    { ...staging, from, lines, watch, ...(large === undefined ? {} : { large }) },
     context
   ).catch((error: Error) => ({ problem: error.message, kind: kindOf(error), error }));
   if ('error' in staged && staged.error instanceof Unavailable)
@@ -155,6 +159,7 @@ async function prepareKb(
     const state = tooLarge && !tooLarge.copied ? 'skipped' : 'failed';
     return ending(runtime, { state, note: staged.problem }, context, {
       told: staged.kind,
+      ...(state === 'failed' ? { took: watch.took() } : {}),
       ...(tooLarge?.copied ? { large: tooLarge.files } : {}),
     });
   }
@@ -166,6 +171,7 @@ async function prepareKb(
       input: { ...staged.input, ...(left ? { left } : {}) },
       owner: staged.owner,
       memory: hash,
+      took: watch.took(),
     },
     context
   );
@@ -237,6 +243,13 @@ async function dream(
   return ahead(runtime, { ...checkpoint, phase: 'finish', outcome }, context);
 }
 
+const lastOf = ({ id }: Job, at: number, outcome: Outcome, took: Took | undefined): Last => ({
+  id,
+  at,
+  ...outcome,
+  ...(took ? { took } : {}),
+});
+
 async function finish(
   deps: RunnerDeps,
   task: { id: TaskId; input: Job; checkpoint: Extract<RunState, { phase: 'finish' }> },
@@ -246,7 +259,7 @@ async function finish(
 ) {
   const host = await deps.ready;
   const job = task.input;
-  const { input, owner, memory, again, told, large } = task.checkpoint;
+  const { input, owner, memory, again, told, large, took } = task.checkpoint;
   const kernel = (await deps.attached()).kernel;
   await restoreBundle(kernel, input, owner);
   const { outcome, kept, problem, left } = await landCopy(kernel, input, task.checkpoint.outcome);
@@ -259,9 +272,7 @@ async function finish(
     const doc = await tx.doc(DreamsDoc);
     if (doc.running?.task === Number(task.id)) doc.running = null;
     doc.last[targetOf(job)] = {
-      id: job.id,
-      at: runtime.now(),
-      ...outcome,
+      ...lastOf(job, runtime.now(), outcome, took),
       ...(again ? { again: job.by } : {}),
     };
     if (again) noteTold(doc, job, UNAVAILABLE);
@@ -318,6 +329,7 @@ export function dreamRunner(deps: RunnerDeps) {
     },
     abort: async (task, runtime, context) => {
       const checkpoint = task.state.checkpoint;
+      const took = checkpoint.phase === 'prepare' ? undefined : checkpoint.took;
       let outcome: Outcome = { state: 'aborted', note: null };
       if (checkpoint.phase !== 'prepare') {
         const kernel = (await deps.attached()).kernel;
@@ -327,11 +339,7 @@ export function dreamRunner(deps: RunnerDeps) {
       await runtime.commit(async (tx) => {
         const doc = await tx.doc(DreamsDoc);
         if (doc.running?.task === Number(task.id)) doc.running = null;
-        doc.last[targetOf(task.input)] = {
-          id: task.input.id,
-          at: runtime.now(),
-          ...outcome,
-        };
+        doc.last[targetOf(task.input)] = lastOf(task.input, runtime.now(), outcome, took);
         await next(tx, doc);
         return { status: 'terminal', outcome: { status: 'aborted' } };
       }, context);

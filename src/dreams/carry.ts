@@ -7,6 +7,7 @@ import type { Bundle } from './kernel.ts';
 import { CommandFailed, type Files, type Shell, TimedOut } from './kernel.ts';
 import { byParent } from './saved.ts';
 import { batched, COPY_SECONDS, packed, quoted, rooted } from './script.ts';
+import type { Step, Watch } from './watch.ts';
 
 const LARGE = 1 << 20;
 
@@ -151,7 +152,8 @@ export async function carried(
   way: Way,
   job: Carried,
   fresh: Fresh,
-  context: Context
+  context: Context,
+  watch?: Watch
 ): Promise<void> {
   const { live } = job;
   const failed = `${live} couldn't be copied`;
@@ -161,6 +163,10 @@ export async function carried(
     if (stopped) throw stopped;
     context.abortSignal?.throwIfAborted();
   };
+  const step = (name: Step) => {
+    go();
+    watch?.step(name);
+  };
   const all = async (scripts: readonly string[]) => {
     for (const script of scripts) {
       go();
@@ -169,10 +175,12 @@ export async function carried(
     }
   };
   const work = async () => {
+    step('notes');
     const [found, who] = await Promise.all([
       listed(way.theirs, live, go),
       whoIs(way, live, context),
     ]);
+    watch?.files(found.files.length + found.rest.length);
     await all(bothScripts(fresh, 'mkdir', found.dirs));
     const written: Entry[] = [];
     await each(found.files, async ([path, seen]) => {
@@ -188,10 +196,15 @@ export async function carried(
     });
     const shut = ([, stat]: Entry) => job.readonly || !writable(stat, who);
     const runs = ([, { mode = 0 }]: Entry) => (mode & 0o100) !== 0;
+    step('modes');
     await all([
       ...bothScripts(fresh, 'chmod u+x', written.filter(runs)),
       ...bothScripts(fresh, 'chmod a-w', written.filter(shut)),
-      ...restScripts(job, fresh, found.rest),
+    ]);
+    step('notes');
+    await all(restScripts(job, fresh, found.rest));
+    step('modes');
+    await all([
       closeScript(job.bundle, fresh),
       ...bothScripts(fresh, 'chmod a-w', found.dirs.filter(shut)),
     ]);
@@ -210,5 +223,6 @@ export async function carried(
     throw error instanceof CommandFailed ? error : new CommandFailed(failed, stopped.message);
   } finally {
     cancel();
+    watch?.step();
   }
 }

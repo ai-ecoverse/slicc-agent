@@ -5,6 +5,7 @@ import { type Bundle, run, type Shell, TimedOut } from './kernel.ts';
 import { COPIES } from './saved.ts';
 import { COPY_SECONDS, claim, parentOf, rooted } from './script.ts';
 import { LARGE_DAYS } from './settings.ts';
+import type { Watch } from './watch.ts';
 
 export const MOUNTED = new Set(['fsa', 'hostfs']);
 const WITHOUT_FILES = new Set(['nomedium', 'pending', 'failed']);
@@ -240,11 +241,13 @@ async function copied(
   bundle: Bundle,
   copy: From & Places,
   context: Context,
-  reader: Shell | undefined
+  reader: Shell | undefined,
+  watch: Watch | undefined
 ): Promise<void> {
   const failed = `${copy.live} couldn't be copied`;
   if (!shell.files || !reader?.files) {
-    await rooted(shell, copyScript(bundle, copy), failed, context);
+    watch?.step('copy');
+    await rooted(shell, copyScript(bundle, copy), failed, context).finally(() => watch?.step());
     return;
   }
   const { live, owner } = copy;
@@ -252,7 +255,7 @@ async function copied(
   const fresh = freshIn(parentOf(copy.dir));
   const readonly = (await mounted(shell, live, context))?.readonly === true;
   await rooted(shell, beginScript(bundle, copy, fresh), failed, context);
-  await carried(way, { live, owner, bundle, readonly }, fresh, context);
+  await carried(way, { live, owner, bundle, readonly }, fresh, context, watch);
   await rooted(shell, endScript(bundle, copy, fresh), failed, context);
 }
 
@@ -261,11 +264,12 @@ export async function makeCopy(
   bundle: Bundle,
   from: From,
   context: Context,
-  reader?: Shell
+  reader?: Shell,
+  watch?: Watch
 ): Promise<Copy> {
   const copy = copyOf(bundle, from);
   try {
-    await copied(shell, bundle, copy, context, reader);
+    await copied(shell, bundle, copy, context, reader, watch);
   } catch (error) {
     if (!(error instanceof TimedOut)) throw error;
     throw new TooLarge(from.live, await filesIn(shell, from.live, context), true);

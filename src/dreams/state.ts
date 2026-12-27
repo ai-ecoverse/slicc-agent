@@ -11,6 +11,7 @@ import type { LickEvent } from '../licks/licks.ts';
 import { type DreamKernel, UNAVAILABLE } from './kernel.ts';
 import type { DreamKind, Job } from './prompts.ts';
 import { LARGE_DAYS } from './settings.ts';
+import { type Took, tookText } from './watch.ts';
 import type { Kept } from './write.ts';
 
 export type Outcome = {
@@ -24,6 +25,7 @@ export type Last = {
   state: Outcome['state'];
   note: string | null;
   again?: Job['by'];
+  took?: Took;
 };
 
 export type Cursor = { conversation: number; tail: number; memory: string };
@@ -240,6 +242,7 @@ function lastRow(target: string, last: Last): string {
     shownTarget({ kind: kind as DreamKind, ...(root ? { root } : {}) }),
     new Date(last.at).toISOString(),
     (last.note ?? '').replace(/\s+/g, ' ').trim(),
+    ...(last.took ? [tookText(last.took)] : []),
   ].join('\t');
 }
 
