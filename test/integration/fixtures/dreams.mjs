@@ -107,7 +107,9 @@ export const helpers = () => {
       channel.port1.onmessage = ({ data }) => resolve(data.map((text) => JSON.parse(text)));
       window.worker.postMessage({ requests: channel.port2 }, [channel.port2]);
     });
-  window.dreams = async () => (await window.sh('memory dreams')).stdout;
+  window.dreamRows = async () => (await window.sh('memory dreams')).stdout;
+  const untimed = (rows) => rows.replace(/\tstart \d[^\t\n]*$/gm, '');
+  window.dreams = async () => untimed(await window.dreamRows());
   const STATE = [
     'memory dreams',
     'shopt -s globstar nullglob',
@@ -122,7 +124,7 @@ export const helpers = () => {
     return when(
       [every(200)],
       async () => {
-        const state = (await window.sh(STATE)).stdout;
+        const state = untimed((await window.sh(STATE)).stdout);
         if (await reached(state)) return true;
         if (!idle && !/^(running|queued)\t/m.test(state)) throw new Error(`no ${what}:\n${state}`);
         if (state !== seen) stage(`${what}\n${state}`);

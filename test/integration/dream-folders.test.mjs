@@ -1039,7 +1039,9 @@ const slowly = () => {
         window.reading.copies += 1;
         if (window.reading.hang) return;
       }
-      port.postMessage(window.counted?.(data) ?? data, ports);
+      const ask = () => port.postMessage(window.counted?.(data) ?? data, ports);
+      if (lists && window.reading.wait) setTimeout(ask, window.reading.wait);
+      else ask();
     };
     port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
     return port2;
@@ -1118,6 +1120,56 @@ test('dreams: a folder that takes too long to copy is named with its number of f
   assert.ok(seen.byHand);
   assert.ok(seen.copies > 1);
   assert.deepEqual(seen.licks, ["A knowledge-base dream can't run: /mnt/kb/wiki"]);
+});
+
+test('dreams: memory dreams shows how long the start of a knowledge-base dream took and where the time went, also for one that was given up', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, slowly]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the times',
+    async (given) => {
+      await window.slowCopies(given);
+      const row = async (state) => {
+        await window.dreamt(`^${state}\tcone\tkb /mnt/kb/wiki\t`);
+        return (await window.dreamRows()).split('\n')[0].split('\t').slice(4);
+      };
+      await window.sh('memory dream', 'cone');
+      await window.outOfTime(1);
+      const givenUp = await row('failed');
+      await when(
+        [changed, every(200)],
+        () => JSON.stringify(window.agent.messages()).includes('Noted.'),
+        'the answer to the notice'
+      );
+      window.reading = { ...window.reading, hang: false, wait: 1000 };
+      await window.sh(given.slow);
+      await window.sh('memory dream', 'cone');
+      const done = await row('done');
+      await window.owner.release();
+      return { givenUp, done };
+    },
+    {
+      ...tooLarge,
+      steps: [{ answer: 'Noted.' }, { answer: 'Filed.' }],
+      prepare: folderSettings([]),
+      slow: `mkdir -p /usr/local/bin && printf '%s\\n' '#!/bin/bash' 'sleep 1' 'exec /usr/bin/chmod "$@"' > /usr/local/bin/chmod && /usr/bin/chmod 755 /usr/local/bin/chmod`,
+    }
+  );
+  assert.equal(seen.givenUp.length, 2);
+  assert.match(seen.givenUp[0], / It has 12 files\. /);
+  assert.match(seen.givenUp[1], /^start \d+\.\d s: notes \d+\.\d, other \d+\.\d$/);
+  assert.equal(seen.done.length, 2);
+  assert.equal(seen.done[0], 'Filed.');
+  const times =
+    /^start (\d+\.\d) s: notes (\d+\.\d), modes (\d+\.\d), other (\d+\.\d) \(12 notes\)$/.exec(
+      seen.done[1]
+    );
+  assert.ok(times, seen.done[1]);
+  const [total, ...steps] = times.slice(1).map(Number);
+  for (const step of steps) assert.ok(step >= 0.9, seen.done[1]);
+  assert.ok(Math.abs(steps.reduce((sum, step) => sum + step) - total) < 0.25, seen.done[1]);
 });
 
 test('dreams: a folder that took too long to copy is tried again once it has clearly fewer files, and if that takes too long as well, its new number of files counts', async (t) => {

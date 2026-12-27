@@ -40,6 +40,7 @@ import { textIf } from './script.ts';
 import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
 import type { Outcome } from './state.ts';
 import { inTurn, sweepKey } from './sweep.ts';
+import type { Watch } from './watch.ts';
 import { dropCopy, type Kept, writeBack } from './write.ts';
 
 type Wrote = { ok: true } | { ok: false; error: { message: string } };
@@ -61,6 +62,7 @@ export type Staging = {
   from: number;
   lines: readonly Line[];
   large?: number | null;
+  watch?: Watch;
 };
 
 export async function linesSince(
@@ -158,14 +160,14 @@ export async function stageBundle(
         : untidy(from.live, why, hidden, saved);
       throw Object.assign(new Error(said), { code: 'not back' });
     }
-    const { large } = staging;
+    const { large, watch } = staging;
     if (large === null) throw new TooLarge(from.live, null, false);
     if (large !== undefined) {
       const files = await filesIn(kernel.root, from.live, context);
       if (files === null || files > large * FEWER) throw new TooLarge(from.live, files, false);
     }
     const reader = from.owner === job.cone ? await kernel.coneEnv(job.cone) : undefined;
-    const copy = await makeCopy(kernel.root, bundle, from, context, reader);
+    const copy = await makeCopy(kernel.root, bundle, from, context, reader, watch);
     const staged = await stageSources(staging, { bundle, env, owner: from.owner, copy }, context);
     const waiting: string[] = [];
     for (const { saved, other } of left)

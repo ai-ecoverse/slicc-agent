@@ -925,7 +925,7 @@ test("what a command said about a dream's folder stays out of the message to the
   );
   assert.equal(seen.failed, 0);
   assert.equal(seen.moved, 1);
-  assert.match(seen.failedListed, /\/home\/cone\/kb couldn't be copied: mv: SAID-BY-MV$/m);
+  assert.match(seen.failedListed, /\/home\/cone\/kb couldn't be copied: mv: SAID-BY-MV\t/m);
   assert.match(
     seen.movedListed,
     /^failed\tcone\tkb \/home\/cone\/kb\t\S+\t\/srv is a home or a top folder/m
