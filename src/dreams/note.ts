@@ -30,7 +30,7 @@ export const untidy = (live: string, why: string, hidden: string, saved: string)
   `${why}. SLICC still has to tidy up in ${live} after the last dream ${untidyText(hidden, saved)}`;
 
 export function landedNote(live: string, result: Landed): string {
-  const { left, lost, gone, beside, pending, saved, stopped } = result;
+  const { left, lost, gone, emptied, unchecked, beside, pending, saved, stopped } = result;
   const notes: string[] = [];
   if (stopped)
     notes.push(
@@ -40,6 +40,10 @@ export function landedNote(live: string, result: Landed): string {
     const paths = left.filter((one) => one.why === why).map(({ path }) => path);
     if (paths.length) notes.push(`${text(live)}: ${named(paths)}.`);
   }
+  if (emptied.length)
+    notes.push(`These notes in ${live} had text and are empty now: ${named(emptied)}.`);
+  if (unchecked)
+    notes.push(`SLICC couldn't check the dream's notes in ${live} afterwards: ${unchecked}.`);
   if (lost.length) notes.push(`Missing or changed in ${live} afterwards: ${named(lost)}.`);
   if (gone.length)
     notes.push(
@@ -47,8 +51,9 @@ export function landedNote(live: string, result: Landed): string {
     );
   if (beside.length) notes.push(`Put back beside newer files: ${named(beside)}.`);
   if (pending) notes.push(notBack(live, pending));
-  if (saved && (stopped || lost.length || left.length))
+  const bad = stopped || lost.length || emptied.length || unchecked || left.length;
+  if (saved && bad)
     notes.push(`The files as they were before are in ${saved} for ${SAVED_DAYS} days.`);
-  if (stopped || lost.length || gone.length || left.length) notes.push(AGAIN);
+  if (bad || gone.length) notes.push(AGAIN);
   return notes.join(' ');
 }

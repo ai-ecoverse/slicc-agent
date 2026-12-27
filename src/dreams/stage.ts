@@ -41,7 +41,7 @@ import { cleaned, originsMarked, transcriptOf, turnsOf } from './sources.ts';
 import type { Outcome } from './state.ts';
 import { inTurn, sweepKey } from './sweep.ts';
 import type { Watch } from './watch.ts';
-import { dropCopy, type Kept, writeBack } from './write.ts';
+import { dropCopy, type Kept, type Landed, writeBack } from './write.ts';
 
 type Wrote = { ok: true } | { ok: false; error: { message: string } };
 
@@ -314,6 +314,9 @@ function unlanded(copy: Copy, error: Error): Settled {
     : { outcome: noted('failed', note), kept: true, problem: 'writing' };
 }
 
+const failedIn = ({ stopped, lost, gone, emptied, unchecked }: Landed): boolean =>
+  Boolean(stopped || lost.length || gone.length || emptied.length || unchecked);
+
 async function landed(shell: Shell, copy: Copy, outcome: Outcome): Promise<Settled> {
   try {
     if (outcome.state !== 'done') {
@@ -322,8 +325,7 @@ async function landed(shell: Shell, copy: Copy, outcome: Outcome): Promise<Settl
     }
     const result = await writeBack(shell, copy, BACKGROUND_CONTEXT);
     const note = landedNote(copy.live, result);
-    if (result.stopped || result.lost.length || result.gone.length)
-      return { outcome: noted('failed', note), kept: true, problem: 'writing' };
+    if (failedIn(result)) return { outcome: noted('failed', note), kept: true, problem: 'writing' };
     const { left } = result;
     return {
       outcome: noted('done', outcome.note, note),
