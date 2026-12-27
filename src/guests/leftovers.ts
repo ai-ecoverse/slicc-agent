@@ -36,6 +36,7 @@ export type Leftovers = {
   programs: string[];
   off: LeftoverJob[];
   unknown: LeftoverJob[];
+  refused?: LeftoverJob[];
   reload?: true;
 };
 
@@ -100,48 +101,71 @@ const ours = ({ id, command }: ListedJob): boolean => {
 
 type Note = (found: Partial<Found>) => Promise<unknown>;
 
+const REFUSED = new Set<unknown>(['EACCES', 'EPERM']);
+
 async function systemTable({ fs }: LeftoversOptions['client'], note: Note, context: Context) {
   const table = await missing(fs.readText(SYSTEM_TABLE), '');
   const jobs = listedJobs(table, SYSTEM_TABLE, null);
-  if (!jobs.length) return;
+  const lines = jobs.map(({ user, schedule, command }) => ({
+    where: SYSTEM_TABLE,
+    line: `${schedule} ${user} ${shortCommand(command)}`,
+  }));
   context.abortSignal?.throwIfAborted();
-  await fs.writeFile(SYSTEM_TABLE, turnedOff(table, jobs));
+  const refused =
+    jobs.length > 0 &&
+    (await fs.writeFile(SYSTEM_TABLE, turnedOff(table, jobs)).then(
+      () => false,
+      (error: { code?: unknown }) => {
+        if (REFUSED.has(error.code)) return true;
+        throw error;
+      }
+    ));
+  await note(refused ? { refused: lines } : { off: lines, refused: [] });
+}
+
+async function userTable(
+  { client, env }: LeftoversOptions,
+  user: string,
+  tags: Tags,
+  note: Note,
+  context: Context
+) {
+  const path = `${TABLES}/${user}`;
+  const table = await client.fs.readText(path);
+  const jobs = listedJobs(table, path, user);
+  const marks = (job: ListedJob) => tags[path]?.[job.id]?.tags ?? [];
+  const guests = jobs.filter((job) => marked(marks(job)));
+  const unknown = jobs.filter((job) => !guests.includes(job) && !known(marks(job)));
+  const settings = unknown.length === jobs.length ? settingsIn(table) : [];
+  if (guests.length) {
+    context.abortSignal?.throwIfAborted();
+    const ran = await writeTable(env, user, turnedOff(table, guests), context);
+    if (ran.code !== 0) throw new Error(`crontab -u ${user}: ${ran.err.trim()}`);
+  }
   await note({
-    off: jobs.map(({ user, schedule, command }) => ({
-      where: SYSTEM_TABLE,
-      line: `${schedule} ${user} ${shortCommand(command)}`,
-    })),
+    off: shownJobs(guests),
+    unknown: [
+      ...settings.map((line) => ({ where: user, line: shortCommand(line) })),
+      ...shownJobs(unknown.filter((job) => !ours(job))),
+    ],
   });
 }
 
-async function tables({ client, env }: LeftoversOptions, note: Note, context: Context) {
-  const { fs } = client;
-  await systemTable(client, note, context);
-  const tags = JSON.parse(await missing(fs.readText(TAGS), '{}')) as Tags;
-  const users = (await missing(fs.readdir(TABLES), [])).filter(
-    (name) => !name.startsWith('.') && !isGuest(name)
-  );
-  for (const user of users) {
-    const path = `${TABLES}/${user}`;
-    const table = await fs.readText(path);
-    const jobs = listedJobs(table, path, user);
-    const marks = (job: ListedJob) => tags[path]?.[job.id]?.tags ?? [];
-    const guests = jobs.filter((job) => marked(marks(job)));
-    const unknown = jobs.filter((job) => !guests.includes(job) && !known(marks(job)));
-    const settings = unknown.length === jobs.length ? settingsIn(table) : [];
-    if (guests.length) {
-      context.abortSignal?.throwIfAborted();
-      const ran = await writeTable(env, user, turnedOff(table, guests), context);
-      if (ran.code !== 0) throw new Error(`crontab -u ${user}: ${ran.err.trim()}`);
-    }
-    await note({
-      off: shownJobs(guests),
-      unknown: [
-        ...settings.map((line) => ({ where: user, line: shortCommand(line) })),
-        ...shownJobs(unknown.filter((job) => !ours(job))),
-      ],
-    });
-  }
+async function tables(options: LeftoversOptions, note: Note, context: Context) {
+  const { fs } = options.client;
+  const failed: unknown[] = [];
+  const apart = async (work: () => Promise<unknown>) => {
+    context.abortSignal?.throwIfAborted();
+    await work().catch((error: unknown) => failed.push(error));
+  };
+  await apart(() => systemTable(options.client, note, context));
+  await apart(async () => {
+    const tags = JSON.parse(await missing(fs.readText(TAGS), '{}')) as Tags;
+    const names = await missing(fs.readdir(TABLES), []);
+    for (const user of names.filter((name) => !name.startsWith('.') && !isGuest(name)))
+      await apart(() => userTable(options, user, tags, note, context));
+  });
+  if (failed.length) throw new Error(failed.map((error) => (error as Error).message).join('; '));
 }
 
 async function programs({ client }: LeftoversOptions, fresh: boolean, context: Context) {
@@ -175,14 +199,17 @@ async function clear(options: LeftoversOptions, context: Context): Promise<void>
     return harness.commit(async (tx) => {
       const doc = await tx.doc(LeftoversDoc);
       if (done) doc.by = version;
-      const { programs: ran = [], off = [], unknown = [], boot: reload } = found;
-      if (![ran, off, unknown].some((list) => list.length) && !reload) return;
+      const { programs: ran = [], off = [], unknown = [], refused, boot: reload } = found;
       const old = doc.found;
+      const still = refused ?? old?.refused ?? [];
+      const same = JSON.stringify(still) === JSON.stringify(old?.refused ?? []);
+      if (![ran, off, unknown].some((list) => list.length) && !reload && same) return;
       doc.found = {
         at: now(),
         programs: joined(old?.programs ?? [], ran),
         off: joined(old?.off ?? [], off),
         unknown: joined(old?.unknown ?? [], unknown),
+        ...(still.length ? { refused: still } : {}),
         ...(reload ? { boot: reload } : {}),
       };
     }, context);
