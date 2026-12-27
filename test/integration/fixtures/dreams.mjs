@@ -65,6 +65,7 @@ export const helpers = () => {
         user ? { user, tag: JSON.stringify({ kind: 'user', where: 'terminal:1' }) } : {}
       );
     if (prepare) await window.sh(prepare);
+    await window.beforeStart?.();
     const params = new URLSearchParams([
       ...steps.map((step) => ['step', JSON.stringify(step)]),
       ...extra,

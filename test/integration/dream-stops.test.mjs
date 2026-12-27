@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { launch, staged } from './chrome.mjs';
 import { folderSettings } from './fixtures/dreams.mjs';
-import { KB, MIXED, opening } from './fixtures/write-back.mjs';
+import { KB, MIXED, opening, SAVED } from './fixtures/write-back.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -56,3 +56,108 @@ for (const [what, at, how] of STOPS)
     );
     assert.deepEqual(seen, { row: ['done', 'Filed.'], folder: MIXED.after, saved: MIXED.files });
   });
+
+const picking = () => {
+  const { promise, resolve } = Promise.withResolvers();
+  new BroadcastChannel('stopped-folder').onmessage = ({ data }) => resolve(data);
+  let folder;
+  Object.defineProperty(window, 'folder', {
+    get: () => folder,
+    set: (one) => {
+      const url = `/stopped-folder-kernel-worker.js?${window.stopAt}`;
+      folder = window.stopAt ? { ...one, worker: new URL(url, location.href) } : one;
+    },
+  });
+  const insert = async () => {
+    await when([every(50)], () => window.pending.length, 'the question for the folder');
+    await window.pending[0].insert();
+  };
+  window.untilStop = async (given) => {
+    window.kb = given.kb;
+    window.stopAt = given.stop;
+    await window.bootFolder(given);
+    await insert();
+    await window.fill(given.files);
+    await window.sh('memory dream', 'cone');
+    await promise;
+  };
+  window.nextStart = async (given) => {
+    window.kb = given.kb;
+    window.beforeStart = async () => {
+      await window.kernel.users.add({ name: 'cone' });
+      await window.mountFolder({ source: given.next });
+    };
+    const picked = await (await navigator.storage.getDirectory()).getDirectoryHandle('picked');
+    window.pending = [];
+    window.folder = {
+      requestDirectory: async () => picked,
+      onMountPending: (medium) => window.pending.push(medium),
+    };
+    await window.boot(given.steps, 'enforce', given.prepare, given.extra);
+    await window.ended();
+    if (given.next !== given.source) await insert();
+    const tidy = async () => {
+      window.worker.postMessage({ over: 300_000 });
+      return !(await window.sh(`ls -A ${given.kb}`)).stdout.includes('.slicc');
+    };
+    await when([every(200)], tidy, 'the folder without leftovers');
+    const out = {
+      row: await window.row(),
+      folder: await window.inFolder(),
+      saved: await window.inSaved(),
+    };
+    await window.owner.release();
+    return out;
+  };
+};
+
+async function stoppedPicked(t, stop, more = {}) {
+  const page = await opened(t, picking);
+  const given = {
+    ...MIXED,
+    kb: KB,
+    source: 'fsa:one',
+    next: 'fsa:one',
+    stop: new URLSearchParams(stop).toString(),
+    prepare: folderSettings([]),
+    extra: [
+      ['persist', '/.slicc/test-dream-picked'],
+      ['waits', '1'],
+    ],
+    ...more,
+  };
+  await staged(page, 'the dream until the stop', (given) => window.untilStop(given), given);
+  await page.goto('/');
+  return staged(page, 'the next start', (given) => window.nextStart(given), given);
+}
+
+for (const [what, at, how] of [
+  ['an edited note is replaced', '^move .*/new/old\\.md to wiki/old\\.md$', 'after'],
+  ['a removed note goes', '^move wiki/gone\\.md to ', 'before'],
+])
+  test(`dreams: a write-back into a picked folder whose page goes while ${what} is finished after the next start and loses nothing`, async (t) => {
+    const seen = await stoppedPicked(t, { at, how });
+    assert.deepEqual(seen, { row: ['done', 'Filed.'], folder: MIXED.after, saved: MIXED.files });
+  });
+
+test('dreams: when a picked folder is only opened a while after the start, and as another source, the old notes of a write-back whose page went are back, and what was already written stays', async (t) => {
+  const stop = { at: '^move wiki/gone\\.md to ', how: 'before' };
+  const seen = await stoppedPicked(t, stop, { next: 'fsa:two' });
+  assert.equal(seen.row[0], 'failed');
+  assert.match(seen.row[1], /: the folder isn't open\. /);
+  assert.deepEqual(seen.folder, { ...MIXED.after, ...MIXED.files });
+  assert.deepEqual(seen.saved, MIXED.files);
+});
+
+test("dreams: where the browser can't move files in a picked folder and the page goes while a removed note is copied, the dream isn't done, and the note that is empty now is named", async (t) => {
+  const seen = await stoppedPicked(t, {
+    at: '^write wiki/.*/old/gone\\.md$',
+    how: 'before',
+    moves: 'no',
+  });
+  assert.deepEqual(seen, {
+    row: ['failed', `These notes in ${KB} had text and are empty now: gone.md. ${SAVED}`],
+    folder: { ...MIXED.after, 'gone.md': '' },
+    saved: MIXED.files,
+  });
+});

@@ -43,6 +43,8 @@ export type Landed = {
   left: Kept[];
   lost: string[];
   gone: string[];
+  emptied: string[];
+  unchecked: string;
   beside: string[];
   pending: string;
   saved: string;
@@ -225,7 +227,7 @@ type Notes = {
 
 function endOf(text: string): Landed | undefined {
   const [landed] = entriesOf(text) ?? [];
-  return landed ? (JSON.parse(landed) as Landed) : undefined;
+  return landed ? { ...NOTHING, ...(JSON.parse(landed) as Partial<Landed>) } : undefined;
 }
 
 async function notesOf(shell: Shell, copy: Copy, context: Context): Promise<Notes> {
@@ -267,24 +269,40 @@ async function firstLook(shell: Shell, copy: Copy, notes: Notes, context: Contex
 const unseenOf = ({ base, made }: Pick<Trees, 'base' | 'made'>): Kept[] =>
   unseenIn(base, made).map((path) => ({ path, why: 'unseen' }));
 
+type Known = ReadonlyMap<string, Why> | undefined;
+
+const EMPTY = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+function leftOf(
+  { base, made }: Pick<Trees, 'base' | 'made'>,
+  after: Tree,
+  known: Known
+): Pick<Landed, 'left' | 'emptied'> {
+  const left: Kept[] = [];
+  const emptied: string[] = [];
+  for (const path of changedBy(base, made)) {
+    const [was, now, there] = [base, made, after].map((one) => one.files.get(path));
+    if (now === there) continue;
+    const text = [was, now].some((hash) => hash !== undefined && hash !== EMPTY);
+    if (there === EMPTY && text) emptied.push(path);
+    else left.push({ path, why: known?.get(path) ?? (there === was ? 'waits' : 'changed') });
+  }
+  return { left: [...left, ...unseenOf({ base, made })], emptied };
+}
+
 function checked(
   { base, made, before }: Trees,
   after: Tree,
   saved: Tree,
   plan: Plan | undefined
-): Pick<Landed, 'left' | 'lost'> {
+): Pick<Landed, 'left' | 'lost' | 'emptied'> {
   const ours = new Set([...base.files.values(), ...made.files.values()]);
   const lost = [...before.files].flatMap(([path, hash]) => {
     const now = after.files.get(path);
     const kept = now === hash || saved.files.get(path) === hash;
     return kept || (now !== undefined && !ours.has(now)) ? [] : [path];
   });
-  const left = changedBy(base, made).flatMap((path): Kept[] => {
-    const [was, now, there] = [base, made, after].map((one) => one.files.get(path));
-    if (now === there) return [];
-    return [{ path, why: plan?.left.get(path) ?? (there === was ? 'waits' : 'changed') }];
-  });
-  return { left: [...left, ...unseenOf({ base, made })], lost };
+  return { ...leftOf({ base, made }, after, plan?.left), lost };
 }
 
 async function finished(
@@ -293,7 +311,7 @@ async function finished(
   trees: Trees,
   { plan, saved }: { plan: Plan | undefined; saved: string },
   context: Context
-): Promise<Pick<Landed, 'left' | 'lost' | 'gone'>> {
+): Promise<Pick<Landed, 'left' | 'lost' | 'gone' | 'emptied'>> {
   const after = await tree(shell, copy.live, context);
   const result = checked(trees, after, await savedIn(shell, saved, context), plan);
   const { base, before } = trees;
@@ -460,6 +478,40 @@ async function unsureOf(shell: Shell, copy: Copy, context: Context): Promise<Kep
   return base && made ? changedBy(base, made).map((path) => ({ path, why: 'unsure' })) : [];
 }
 
+type Checkable = Pick<Landed, 'saved' | 'left' | 'emptied'> & { trees?: Trees };
+
+async function nowIn(
+  shell: Shell,
+  copy: Copy,
+  { saved, left, emptied, trees }: Checkable,
+  context: Context
+): Promise<Pick<Landed, 'left' | 'emptied'>> {
+  if (!(await isOpen(shell, copy, context))) {
+    const all = await hiddenPlaces(shell, copy, saved, context);
+    if (all.some(({ settled }) => !settled)) throw new Error(CLOSED);
+    return { left, emptied };
+  }
+  const base = trees?.base ?? (await wholeTree(shell, copy.base, context));
+  const made = trees?.made ?? (await wholeTree(shell, copy.dir, context));
+  const paths = changedBy(base, made);
+  const now = await look(shell, copy.live, paths, false, context);
+  const known = new Map(left.map(({ path, why }) => [path, why]));
+  const unread = paths.find((path) => now.files.get(path) === 'unread' && !known.has(path));
+  if (unread) throw new Error(`${unread} can't be read`);
+  return leftOf({ base, made }, now, known);
+}
+
+const rechecked = (
+  shell: Shell,
+  copy: Copy,
+  landed: Checkable,
+  context: Context
+): Promise<Pick<Landed, 'left' | 'emptied' | 'unchecked'>> =>
+  nowIn(shell, copy, landed, context).then(
+    (now) => ({ ...now, unchecked: '' }),
+    ({ message }: Error) => ({ left: landed.left, emptied: landed.emptied, unchecked: message })
+  );
+
 async function endedBefore(
   shell: Shell,
   copy: Copy,
@@ -470,7 +522,9 @@ async function endedBefore(
   if (done) await record(shell, undoing(copy, saved), 'settled', context);
   const open = await isOpen(shell, copy, context).catch(() => false);
   const end = open ? await cleared(shell, copy, { saved, done: true }, context) : {};
-  if (done) return { ...done, ...end };
+  if (done) {
+    return { ...done, ...end, ...(await rechecked(shell, copy, { ...done, saved }, context)) };
+  }
   const left = await unsureOf(shell, copy, context);
   return { ...NOTHING, left, saved, stopped: STOPPED, ...end };
 }
@@ -501,6 +555,8 @@ const NOTHING: Landed = {
   left: [],
   lost: [],
   gone: [],
+  emptied: [],
+  unchecked: '',
   beside: [],
   pending: '',
   saved: '',
@@ -524,7 +580,8 @@ async function safely(
   } catch (error) {
     const { saved, begun, undone, done } = await notesOf(shell, copy, context);
     if (!saved || !begun) throw error;
-    if (done && (await settledNow(shell, undoing(copy, saved), context))) return done;
+    if (done && (await settledNow(shell, undoing(copy, saved), context)))
+      return { ...done, ...(await rechecked(shell, copy, { ...done, saved }, context)) };
     const { message } = error as Error;
     const left = await unsureOf(shell, copy, context);
     if (undone) return { ...NOTHING, left, saved, stopped: message };
@@ -561,11 +618,19 @@ export async function writeBack(shell: Shell, copy: Copy, context: Context): Pro
       const done = whole && !open;
       const end = await cleared(shell, copy, { saved, done }, context);
       const after = done
-        ? first
+        ? { ...first, ...(await rechecked(shell, copy, { ...first, saved, trees }, context)) }
         : await finished(shell, copy, trees, { plan: undefined, saved }, context);
       const { lost, gone } = plan ? first : after;
       const some = size + end.beside.length + lost.length > 0;
-      return { ...after, lost, gone, ...end, saved: some ? saved : '', stopped: stopped || open };
+      return {
+        ...NOTHING,
+        ...after,
+        lost,
+        gone,
+        ...end,
+        saved: some ? saved : '',
+        stopped: stopped || open,
+      };
     },
     context
   );
@@ -585,7 +650,7 @@ async function givenUp(shell: Shell, copy: Copy, context: Context): Promise<Land
       const trees = await opened(shell, copy, notes, context);
       const end = await cleared(shell, copy, { saved, done: false }, context);
       const result = await finished(shell, copy, trees, { plan: undefined, saved }, context);
-      return { ...result, ...end, saved, stopped: STOPPED };
+      return { ...NOTHING, ...result, ...end, saved, stopped: STOPPED };
     },
     context
   );
