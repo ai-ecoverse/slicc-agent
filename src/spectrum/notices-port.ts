@@ -97,7 +97,13 @@ function some(all: readonly string[]): string {
 const jobs = (all: readonly LeftoverJob[]) =>
   some(all.map(({ where, line }) => `${line} (${where})`));
 
-export function leftoverNotices({ programs, off, unknown, reload }: Leftovers): Notice[] {
+export function leftoverNotices({
+  programs,
+  off,
+  unknown,
+  refused = [],
+  reload,
+}: Leftovers): Notice[] {
   const system = off.filter(({ where }) => where === SYSTEM);
   const own = off.filter(({ where }) => where !== SYSTEM);
   const notice = (id: string, tone: 'info' | 'warning', title: string, body: string): Notice => ({
@@ -135,6 +141,16 @@ export function leftoverNotices({ programs, off, unknown, reload }: Leftovers): 
             'warning',
             `SLICC turned off the scheduled jobs in ${SYSTEM}.`,
             `There is no record of who set them up, and programs can't change that file any more: ${some(system.map(({ line }) => line))} To use one again, put it into your own table with crontab, without the user name after the time, or ask Sliccy to.`
+          ),
+        ]
+      : []),
+    ...(refused.length
+      ? [
+          notice(
+            'refused',
+            'warning',
+            `Scheduled jobs in ${SYSTEM} are still on.`,
+            `There is no record of who set them up, and SLICC isn't allowed to change that file: ${some(refused.map(({ line }) => line))} They still run. To turn one off, open ${SYSTEM} in Files, choose Edit, put a # in front of its line, and choose Save.`
           ),
         ]
       : []),
@@ -190,8 +206,8 @@ export class NoticesAdapter extends Emitter<{ notices: readonly Notice[] }> impl
     this.#guests = guests;
     this.#storage = storage;
     this.#folders = folders;
-    folders?.subscribe(() => this.emit('notices', this.list()));
     this.#put = putAway(storage?.getItem(LEFTOVERS_KEY));
+    folders?.subscribe(() => this.emit('notices', this.list()));
     guests?.subscribe((seats) => {
       for (const { id, paused } of seats) if (paused === undefined) this.#seen.delete(id);
       this.emit('notices', this.list());

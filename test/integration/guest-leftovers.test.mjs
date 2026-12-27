@@ -73,10 +73,17 @@ async function boot(page, { guests = true, system, steps = [] } = {}) {
           .filter(({ argv, state }) => state !== 'Z' && argv[0] === 'sleep')
           .map(({ argv }) => Number(argv[1]))
           .sort();
+      r.failing = {};
       const stalling = (port) => {
         const { port1: near, port2: far } = new MessageChannel();
-        near.onmessage = ({ data, ports }) => {
-          if (!r.stalled || data.op !== 'ps') port.postMessage(data, [...ports]);
+        near.onmessage = async ({ data, ports }) => {
+          const { id, op, method, args } = data;
+          const code = op === 'fs' && r.failing[`${method} ${args[0]}`];
+          if (code) near.postMessage({ id, error: `${code}: ${args[0]}`, code });
+          else if (op === 'fs' && method === 'writeFile' && args[0] === '/etc/crontab') {
+            await plain.fs.writeFile(...args);
+            near.postMessage({ id, result: true });
+          } else if (!r.stalled || op !== 'ps') port.postMessage(data, [...ports]);
         };
         port.onmessage = ({ data, ports }) => near.postMessage(data, [...ports]);
         return far;
@@ -153,7 +160,7 @@ const LEAVE = [
   ['owner', 'sleep 1004 > /dev/null 2>&1 & disown'],
 ];
 
-test("after the update, SLICC ends what earlier guests' runs left running, turns off their scheduled jobs and those in /etc/crontab, and asks the owner about lines nobody is on record for", async (t) => {
+test("after the update, SLICC ends what earlier guests' runs left running, turns off their scheduled jobs, says that those in /etc/crontab it may not change are still on, and asks the owner about lines nobody is on record for", async (t) => {
   const page = await chrome.page(t);
   await boot(page, { system: '8 0 30 2 * root echo system\n' });
   const seen = await staged(
@@ -164,6 +171,7 @@ test("after the update, SLICC ends what earlier guests' runs left running, turns
       for (const [who, command] of leave) await as(who, command);
       await until(async () => (await programs()).length === 4, 'all programs');
       await root('echo PATH=/tmp/bin | crontab -');
+      r.failing = { 'writeFile /etc/crontab': 'EACCES' };
       const out = { before: await programs() };
       await start();
       await until(() => notices().length, 'the notices');
@@ -195,17 +203,70 @@ test("after the update, SLICC ends what earlier guests' runs left running, turns
     '6 0 30 2 * echo later',
     '7 0 30 2 * echo whose',
   ]);
-  assert.equal(seen.system, '# 8 0 30 2 * root echo system');
-  const { programs, off, system, unknown, ...others } = seen.notices;
+  assert.equal(seen.system, '8 0 30 2 * root echo system');
+  const { programs, off, refused, unknown, ...others } = seen.notices;
   assert.deepEqual(others, {});
   assert.match(programs, /: sleep 1001; sleep 1002\. /);
   assert.match(off, /: 5 0 30 2 \* echo mine \(cone\); 4 0 30 2 \* sleep 77 \(cone\)\. /);
-  assert.match(system, /: 8 0 30 2 \* root echo system\. /);
+  assert.match(
+    refused,
+    /: 8 0 30 2 \* root echo system\. They still run\. To turn one off, open \/etc\/crontab in Files, choose Edit, put a # in front of its line, and choose Save\.$/
+  );
   assert.match(unknown, /: 7 0 30 2 \* echo whose \(cone\); PATH=\/tmp\/bin \(root\)\. /);
   assert.doesNotMatch(seen.shared, /sleep|echo|crontab/);
   assert.deepEqual(seen.dismissed, []);
   assert.deepEqual(seen.again, { programs: [1003, 1004, 1005], notices: [] });
   assert.doesNotMatch(seen.kept, /#/);
+  assert.deepEqual(page.errors, []);
+});
+
+test('a table that fails to be read or written keeps no other table from being cleaned up, and the next start tries again', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, { system: '8 0 30 2 * root echo system\n' });
+  const seen = await staged(page, 'two tables that fail once', async () => {
+    const { root, as, programs, start, stop, until, notices } = r;
+    await as('guest', 'echo "4 0 30 2 * sleep 77" | crontab -');
+    await as('guest', 'echo "5 0 30 2 * sleep 78" | crontab -', 'root');
+    await as('guest', 'sleep 1001 > /dev/null 2>&1 & disown');
+    await until(async () => (await programs()).length === 1, 'the program');
+    const state = async () => ({
+      programs: await programs(),
+      cone: await root('crontab -l -u cone'),
+      root: await root('crontab -l'),
+      system: await root('cat /etc/crontab'),
+      notices: notices()
+        .map(([id]) => id)
+        .sort(),
+    });
+    r.failing = {
+      'writeFile /etc/crontab': 'EIO',
+      'readFile /var/spool/cron/crontabs/cone': 'EIO',
+    };
+    await start();
+    await until(() => notices().length, 'the notices');
+    const first = await state();
+    await stop();
+    r.failing = {};
+    await start();
+    await until(() => notices().some(([id]) => id === 'system'), 'the notice on the system table');
+    const second = await state();
+    await stop();
+    return { first, second };
+  });
+  assert.deepEqual(seen.first, {
+    programs: [],
+    cone: '4 0 30 2 * sleep 77',
+    root: '# 5 0 30 2 * sleep 78',
+    system: '8 0 30 2 * root echo system',
+    notices: ['off', 'programs'],
+  });
+  assert.deepEqual(seen.second, {
+    programs: [],
+    cone: '# 4 0 30 2 * sleep 77',
+    root: '# 5 0 30 2 * sleep 78',
+    system: '# 8 0 30 2 * root echo system',
+    notices: ['off', 'programs', 'system'],
+  });
 });
 
 test('where there never was a guest, the update ends no program, changes no scheduled job and says nothing', async (t) => {
