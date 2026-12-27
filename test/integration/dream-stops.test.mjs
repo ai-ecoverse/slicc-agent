@@ -72,8 +72,21 @@ const picking = () => {
     await when([every(50)], () => window.pending.length, 'the question for the folder');
     await window.pending[0].insert();
   };
+  const lastLook = (port) => {
+    const { port1, port2 } = new MessageChannel();
+    let ended = false;
+    port1.onmessage = ({ data, ports }) => {
+      const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+      if (script.includes('/done.part')) ended = true;
+      if (ended && script.includes('doubtful=()')) resolve();
+      else port.postMessage(data, ports);
+    };
+    port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+    return port2;
+  };
   window.untilStop = async (given) => {
     window.kb = given.kb;
+    if (!given.stop) window.guard = lastLook;
     window.stopAt = given.stop;
     await window.bootFolder(given);
     await insert();
@@ -83,6 +96,7 @@ const picking = () => {
   };
   window.nextStart = async (given) => {
     window.kb = given.kb;
+    if (given.emptied) await window.write(`picked/wiki/${given.emptied}`, '');
     window.beforeStart = async () => {
       await window.kernel.users.add({ name: 'cone' });
       await window.mountFolder({ source: given.next });
@@ -148,6 +162,20 @@ test('dreams: when a picked folder is only opened a while after the start, and a
   assert.deepEqual(seen.folder, { ...MIXED.after, ...MIXED.files });
   assert.deepEqual(seen.saved, MIXED.files);
 });
+
+for (const [what, emptied, row] of [
+  ['is done after the next start', undefined, ['done', 'Filed.']],
+  [
+    "isn't done after the next start if a removed note is back empty by then",
+    'gone.md',
+    ['failed', `These notes in ${KB} had text and are empty now: gone.md. ${SAVED}`],
+  ],
+])
+  test(`dreams: a dream whose page goes while it looks at its notes a last time ${what}`, async (t) => {
+    const seen = await stoppedPicked(t, {}, { emptied });
+    const folder = { ...MIXED.after, ...(emptied ? { [emptied]: '' } : {}) };
+    assert.deepEqual(seen, { row, folder, saved: MIXED.files });
+  });
 
 test("dreams: where the browser can't move files in a picked folder and the page goes while a removed note is copied, the dream isn't done, and the note that is empty now is named", async (t) => {
   const seen = await stoppedPicked(t, {
