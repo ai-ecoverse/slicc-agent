@@ -1,5 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { quote } from '../kernel/env.ts';
+import { carried, type Fresh, freshIn } from './carry.ts';
 import { type Bundle, run, type Shell, TimedOut } from './kernel.ts';
 import { COPIES } from './saved.ts';
 import { COPY_SECONDS, claim, parentOf, rooted } from './script.ts';
@@ -14,7 +15,7 @@ type Places = { dir: string; base: string; ready: string };
 
 export type Copy = Omit<From, 'owner'> & { owner?: string } & Places;
 
-export type Mount = { type: string; source: string; empty: boolean };
+export type Mount = { type: string; source: string; empty: boolean; readonly: boolean };
 
 export function mountsIn(mounts: string): (Mount & { point: string })[] {
   return mounts.split('\n').flatMap((line) => {
@@ -24,7 +25,13 @@ export function mountsIn(mounts: string): (Mount & { point: string })[] {
       String.fromCharCode(Number.parseInt(code, 8))
     );
     return [
-      { point, type, source, empty: options.split(',').some((one) => WITHOUT_FILES.has(one)) },
+      {
+        point,
+        type,
+        source,
+        empty: options.split(',').some((one) => WITHOUT_FILES.has(one)),
+        readonly: options.split(',').includes('ro'),
+      },
     ];
   });
 }
@@ -103,27 +110,57 @@ function fillScript(copy: From & Places): string {
   ].join('\n');
 }
 
-export function copyScript(bundle: Bundle, copy: From & Places): string {
-  const [dir, base, at] = [copy.dir, copy.base, parentOf(copy.dir)].map(quote);
+const locked = (copy: From & Places) => [
+  'set -e',
+  'shopt -s dotglob nullglob',
+  ...waited(copy),
+  `(umask 022 && mkdir -p -- ${quote(COPIES)})`,
+  claim('"$lock"'),
+];
+
+function emptied(bundle: Bundle, copy: From & Places): string[] {
   const [live, user] = [copy.live, bundle.user].map(quote);
   return [
-    'set -e',
-    'shopt -s dotglob nullglob',
-    ...waited(copy),
-    `(umask 022 && mkdir -p -- ${quote(COPIES)})`,
-    claim('"$lock"'),
+    ...locked(copy),
     `[ "$(stat -c %G -- ${live})" != ${user} ] || chown -hR --from=:${user} -- ":$(id -gn -- ${quote(copy.owner)})" ${live}`,
     `rm -f -- ${quote(resultAt(copy))}`,
     dropped(copy),
     'umask 077',
+  ];
+}
+
+function opened(bundle: Bundle, copy: Places): string[] {
+  const at = quote(parentOf(copy.dir));
+  return [`: > ${quote(copy.ready)}`, `chgrp -- ${quote(bundle.user)} ${at}`, `chmod 710 ${at}`];
+}
+
+const beginScript = (bundle: Bundle, copy: From & Places, fresh: Fresh): string =>
+  [
+    ...emptied(bundle, copy),
+    `mkdir -- ${[parentOf(copy.dir), fresh.at, fresh.dir, fresh.base].map(quote).join(' ')}`,
+    `chmod 711 ${quote(parentOf(copy.dir))}`,
+  ].join('\n');
+
+const endScript = (bundle: Bundle, copy: From & Places, fresh: Fresh): string =>
+  [
+    ...locked(copy),
+    'umask 077',
+    `mv -T -- ${quote(fresh.dir)} ${quote(copy.dir)}`,
+    `mv -T -- ${quote(fresh.base)} ${quote(copy.base)}`,
+    `rmdir -- ${quote(fresh.at)}`,
+    ...opened(bundle, copy),
+  ].join('\n');
+
+export function copyScript(bundle: Bundle, copy: From & Places): string {
+  const [dir, base, at] = [copy.dir, copy.base, parentOf(copy.dir)].map(quote);
+  return [
+    ...emptied(bundle, copy),
     `mkdir -- ${at} ${dir} ${base}`,
     fillScript(copy),
     `cp -R -- ${base}/. ${dir}/`,
     `chmod -R g+rX,g-w,o-rwx -- ${dir}`,
     `chown -hR -- ${quote(`${bundle.user}:${bundle.user}`)} ${dir}`,
-    `: > ${quote(copy.ready)}`,
-    `chgrp -- ${quote(bundle.user)} ${at}`,
-    `chmod 710 ${at}`,
+    ...opened(bundle, copy),
   ].join('\n');
 }
 
@@ -198,15 +235,37 @@ export async function filesIn(
   }
 }
 
+async function copied(
+  shell: Shell,
+  bundle: Bundle,
+  copy: From & Places,
+  context: Context,
+  reader: Shell | undefined
+): Promise<void> {
+  const failed = `${copy.live} couldn't be copied`;
+  if (!shell.files || !reader?.files) {
+    await rooted(shell, copyScript(bundle, copy), failed, context);
+    return;
+  }
+  const { live, owner } = copy;
+  const way = { shell, ours: shell.files, reader, theirs: reader.files };
+  const fresh = freshIn(parentOf(copy.dir));
+  const readonly = (await mounted(shell, live, context))?.readonly === true;
+  await rooted(shell, beginScript(bundle, copy, fresh), failed, context);
+  await carried(way, { live, owner, bundle, readonly }, fresh, context);
+  await rooted(shell, endScript(bundle, copy, fresh), failed, context);
+}
+
 export async function makeCopy(
   shell: Shell,
   bundle: Bundle,
   from: From,
-  context: Context
+  context: Context,
+  reader?: Shell
 ): Promise<Copy> {
   const copy = copyOf(bundle, from);
   try {
-    await rooted(shell, copyScript(bundle, copy), `${from.live} couldn't be copied`, context);
+    await copied(shell, bundle, copy, context, reader);
   } catch (error) {
     if (!(error instanceof TimedOut)) throw error;
     throw new TooLarge(from.live, await filesIn(shell, from.live, context), true);

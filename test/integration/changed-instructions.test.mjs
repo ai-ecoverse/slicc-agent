@@ -890,10 +890,10 @@ test("what a command said about a dream's folder stays out of the message to the
     ],
     'mkdir ~/kb'
   );
-  const cp = [
+  const mv = [
     '#!/bin/bash',
-    '[[ "$*" != *"/base/. "* ]] || { echo "cp: SAID-BY-CP" >&2; exit 1; }',
-    'PATH=/usr/bin exec cp "$@"',
+    '[[ "$*" != *"/new-"* ]] || { echo "mv: SAID-BY-MV" >&2; exit 1; }',
+    'PATH=/usr/bin exec mv "$@"',
   ].join('\n');
   const seen = await staged(
     page,
@@ -920,19 +920,19 @@ test("what a command said about a dream's folder stays out of the message to the
       return out;
     },
     {
-      setup: `${dreamSettings({ bundles: ['/home/cone/kb'] })} && mkdir -p /srv /usr/local/bin && printf '%s' '${cp}' > /usr/local/bin/cp && chmod 755 /usr/local/bin/cp`,
+      setup: `${dreamSettings({ bundles: ['/home/cone/kb'] })} && mkdir -p /srv /usr/local/bin && printf '%s' '${mv}' > /usr/local/bin/mv && chmod 755 /usr/local/bin/mv`,
     }
   );
   assert.equal(seen.failed, 0);
   assert.equal(seen.moved, 1);
-  assert.match(seen.failedListed, /\/home\/cone\/kb couldn't be copied: cp: SAID-BY-CP$/m);
+  assert.match(seen.failedListed, /\/home\/cone\/kb couldn't be copied: mv: SAID-BY-MV$/m);
   assert.match(
     seen.movedListed,
     /^failed\tcone\tkb \/home\/cone\/kb\t\S+\t\/srv is a home or a top folder/m
   );
   assert.match(seen.licks, /\/home\/cone\/kb couldn't be copied"/);
   assert.match(seen.licks, /`memory dreams` shows what the command said/);
-  assert.doesNotMatch(seen.licks, /SAID-BY-CP/);
+  assert.doesNotMatch(seen.licks, /SAID-BY-MV/);
 });
 
 const OFF = [

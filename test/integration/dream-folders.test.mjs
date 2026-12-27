@@ -400,7 +400,6 @@ const HELD = [
   'PATH=/usr/bin',
   'case "$0 $*" in',
   '  */sleep*) by=$(tr "\\0" " " < /proc/$PPID/cmdline); [[ "$by" != *lock=*/agent/dreams/* ]] || at=waits ;;',
-  '  *"/base/") at=copy ;;',
   '  *"-t /mnt/kb/wiki"*) at=write ;;',
   'esac',
   'if [ "$at" = waits ]; then : > /tmp/waits',
@@ -409,10 +408,10 @@ const HELD = [
 ].join('\n');
 
 for (const [at, what] of [
-  ['copy', 'the folder is copied'],
-  ['write', 'the changes are written back'],
+  ['copy', 'the folder is copied starts over'],
+  ['write', 'the changes are written back waits for what the earlier worker started'],
 ])
-  test(`dreams: a dream over a mounted folder whose worker restarts while ${what} waits for what the earlier worker started and still writes every change`, async (t) => {
+  test(`dreams: a dream over a mounted folder whose worker restarts while ${what} and still writes every change`, async (t) => {
     const page = await chrome.page(t);
     await page.init(helpers);
     await page.init(folders);
@@ -425,6 +424,17 @@ for (const [at, what] of [
       page,
       `the restart while ${what}`,
       async (given) => {
+        let held;
+        window.guard = (port, agentId) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data, ports }) => {
+            const copies = data?.method === 'writeFile' && /\/new-.*\/3\.md$/.test(data.args[0]);
+            if (given.at === 'copy' && !held && copies) held = () => port.postMessage(data, ports);
+            else port.postMessage(data, ports);
+          };
+          port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+          return port2;
+        };
         await window.bootFolder(given);
         await window.pending[0].insert();
         await window.sh(
@@ -436,13 +446,17 @@ for (const [at, what] of [
         );
         await window.closeGate(given.at);
         await window.sh('memory dream', 'cone');
-        await window.atWork(`ls /tmp/at-${given.at}`, `/tmp/at-${given.at}\n`, 'the held step');
+        if (given.at === 'copy') await when([every(100)], () => held, 'the held copy');
+        else await window.atWork('ls /tmp/at-write', '/tmp/at-write\n', 'the held step');
         const ready = (await window.sh('ls /var/lib/slicc/agent/dreams/*/ready')).status;
         const early = await window.dreams();
         await window.sh('rm -f /tmp/waits');
         await window.owner.restart();
-        await window.atWork('ls /tmp/waits', '/tmp/waits\n', 'the wait for the earlier worker');
-        await window.openGate(given.at);
+        if (given.at === 'copy') held();
+        else {
+          await window.atWork('ls /tmp/waits', '/tmp/waits\n', 'the wait for the earlier worker');
+          await window.openGate('write');
+        }
         await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
         const listed = await window.dreams();
         const after = (
@@ -608,16 +622,16 @@ test("dreams: a dream for a bundle in the cone's home changes no owner, group or
 
 const COUNTING_CP = [
   '#!/bin/bash',
-  'PATH=/usr/bin; echo x >> /tmp/cps',
-  'last=; for at in "$@"; do if [ "$at" = "$(< /tmp/bad)" ]; then last=yes; fi; done',
-  'cp "$@" || exit; [ -z "$last" ] || { rm -f -- "${@: -1}/$(< /tmp/bad)"; exit 1; }',
+  'PATH=/usr/bin; echo "$*" >> /tmp/cps',
+  '[[ "$*" != *"- 21.md"* ]] || exit 1',
+  'exec cp "$@"',
 ].join('\n');
 
 for (const [where, kb, host] of [
   ["in the cone's home", '/home/cone/kb', false],
   ['in a linked folder', '/mnt/kb/wiki', true],
 ])
-  test(`dreams: a knowledge base ${where} with many notes is copied with a few commands, and a note that can't be copied takes no other one along`, async (t) => {
+  test(`dreams: a knowledge base ${where} with many notes is copied with a few commands, and a note that can't be read takes no other one along`, async (t) => {
     const page = await chrome.page(t);
     for (const init of [helpers, folders]) await page.init(init);
     await page.goto('/');
@@ -625,9 +639,20 @@ for (const [where, kb, host] of [
       page,
       'the many notes',
       async (given) => {
+        window.guard = (port, agentId) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = ({ data, ports }) => {
+            const bad = data?.method === 'readFile' && /\/- 2[15]\.md$/.test(data.args[0]);
+            if (agentId === 'cone:cone' && bad)
+              port1.postMessage({ id: data.id, error: 'EIO: no answer', code: 'EIO' });
+            else port.postMessage(data, ports);
+          };
+          port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+          return port2;
+        };
         await window.bootFolder(given);
         await window.sh(
-          `mkdir -p /usr/local/bin ${given.kb}; chown cone:cone ${given.kb}; : > /tmp/cps; chmod 666 /tmp/cps; printf %s '- 21.md' > /tmp/bad; printf '%s' '${given.cp}' > /usr/local/bin/cp; chmod 755 /usr/local/bin/cp`
+          `mkdir -p /usr/local/bin ${given.kb}; chown cone:cone ${given.kb}; : > /tmp/cps; chmod 666 /tmp/cps; printf '%s' '${given.cp}' > /usr/local/bin/cp; chmod 755 /usr/local/bin/cp`
         );
         await window.sh(
           `cd ${given.kb} && for n in {1..40}; do echo $n > "- $n.md"; done; echo two > $'two\\nlines.md'`,
@@ -642,7 +667,7 @@ for (const [where, kb, host] of [
           'the copy'
         );
         const { stdout } = await window.sh(
-          `cd ${base} && set -- *; echo $#; cat -- "- 20.md" "- 22.md" $'two\\nlines.md'; ls -- "- 21.md" 2>/dev/null; wc -l < /tmp/cps`
+          `cd ${base} && set -- *; echo $#; cat -- "- 20.md" "- 22.md" "- 25.md" $'two\\nlines.md'; ls -- "- 21.md" 2>/dev/null; wc -l < /tmp/cps`
         );
         await window.openGate('looked');
         await window.owner.release();
@@ -657,9 +682,301 @@ for (const [where, kb, host] of [
       }
     );
     const calls = Number(seen.pop());
-    assert.deepEqual(seen, ['40', '20', '22', 'two']);
+    assert.deepEqual(seen, ['40', '20', '22', '25', 'two']);
     assert.ok(calls < 20, `${calls} commands`);
   });
+
+const copying = () => {
+  window.onCopy = (method, act) => {
+    window.guard = (port, agentId) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = async ({ data, ports }) => {
+        const asked = agentId === 'cone:cone' && data?.op === 'fs' && data.method === method;
+        const code = asked ? await act(data.args[0]) : undefined;
+        if (code) port1.postMessage({ id: data.id, error: `${code}: no answer`, code });
+        else port.postMessage(data, ports);
+      };
+      port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+      return port2;
+    };
+  };
+  window.whileCopied = async (command) => {
+    const at = '/var/lib/slicc/agent/dreams/*';
+    await window.closeGate('looked');
+    await window.sh('memory dream', 'cone');
+    await when(
+      [every(200)],
+      async () => (await window.sh(`[ -e ${at}/ready ]`)).status === 0,
+      'the copy'
+    );
+    const { stdout } = await window.sh(`cd ${at}/bundle/.. && ${command}`);
+    await window.openGate('looked');
+    return stdout.trim().split('\n');
+  };
+  window.outside = async () =>
+    (await window.sh('cd /srv/out && stat -c "%a %n" . .hidden run shut sub sub/x.md')).stdout;
+};
+
+const LOOKING = [tool('bash', { command: 'cat /tmp/looked' }), { answer: 'Filed.' }];
+const OUTSIDE =
+  'mkdir -p /srv/out/sub && cd /srv/out && for name in .hidden run shut x.md sub/x.md; do echo out > $name; done';
+
+test('dreams: a dream over a read-only linked folder with links to a folder outside copies the links and changes nothing there', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, copying]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the links out of a read-only folder',
+    async (given) => {
+      await window.bootFolder(given);
+      await window.sh(given.outside);
+      await window.sh(
+        `mkdir -p ${given.kb}/sub && cd ${given.kb} && echo a > a.md && ln -s /srv/out link && ln -s /srv/out sub/link && ln -s /srv/out/run file`,
+        'cone'
+      );
+      const [uid, gid] = (await window.sh('id -u cone; id -g cone')).stdout.trim().split('\n');
+      await window.kernel.umount('/mnt/kb');
+      await window.kernel.mount({
+        type: 'hostfs',
+        source: 'device/kb',
+        target: '/mnt/kb',
+        options: { uid, gid, ro: '' },
+      });
+      const before = await window.outside();
+      const copied = await window.whileCopied(
+        'stat -c "%a %n" bundle bundle/a.md bundle/sub base/a.md && readlink bundle/link base/sub/link bundle/file'
+      );
+      await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
+      const listed = await window.dreams();
+      const after = await window.outside();
+      await window.owner.release();
+      return { before, copied, listed, after };
+    },
+    {
+      kb: '/mnt/kb/wiki',
+      host: true,
+      outside: OUTSIDE,
+      steps: LOOKING,
+      prepare: folderSettings([]),
+    }
+  );
+  assert.match(seen.before, /^755 \.\n644 \.hidden\n644 run\n/);
+  assert.equal(seen.after, seen.before);
+  assert.deepEqual(seen.copied, [
+    '750 bundle',
+    '440 bundle/a.md',
+    '550 bundle/sub',
+    '400 base/a.md',
+    '/srv/out',
+    '/srv/out',
+    '/srv/out/run',
+  ]);
+  assert.match(seen.listed, /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\.$/m);
+});
+
+test('dreams: when notes or their folder are swapped for links to a folder outside while a dream copies them, nothing there is changed or copied', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, copying]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the notes that become links',
+    async (given) => {
+      const swaps = {
+        'a.md': 'rm -f big.md && ln -s /srv/out/shut big.md',
+        'run.sh': 'rm run.sh && ln -s /srv/out/run run.sh',
+        'shut.md': 'rm -f shut.md && ln -s /srv/out/shut shut.md',
+        'sub/x.md': 'rm -r sub && ln -s /srv/out sub',
+      };
+      window.onCopy('readFile', async (path) => {
+        const swap = swaps[path.slice(given.kb.length + 1)];
+        if (!swap) return undefined;
+        await window.sh(`cd ${given.kb} && ${swap}`, 'cone');
+        return path.endsWith('/a.md') ? undefined : 'EIO';
+      });
+      await window.bootFolder(given);
+      await window.sh(given.outside);
+      await window.sh(
+        `mkdir -p ${given.kb}/sub && cd ${given.kb} && for name in a.md run.sh shut.md sub/x.md; do echo mine > $name; done && chmod 755 run.sh && head -c 2000000 /dev/zero > big.md && chmod 444 shut.md big.md`,
+        'cone'
+      );
+      const before = await window.outside();
+      const copied = await window.whileCopied(
+        'for way in bundle base; do cat $way/a.md; readlink $way/run.sh $way/shut.md $way/big.md; ls $way/sub; done'
+      );
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
+      const after = await window.outside();
+      await window.owner.release();
+      return { before, copied, after };
+    },
+    {
+      kb: '/home/cone/kb',
+      outside: OUTSIDE,
+      steps: LOOKING,
+      prepare: folderSettings([], '/home/cone/kb'),
+    }
+  );
+  assert.match(seen.before, /^755 \.\n644 \.hidden\n644 run\n644 shut\n/);
+  assert.equal(seen.after, seen.before);
+  assert.deepEqual(seen.copied, [
+    ...['mine', '/srv/out/run', '/srv/out/shut', '/srv/out/shut'],
+    ...['mine', '/srv/out/run', '/srv/out/shut', '/srv/out/shut'],
+  ]);
+});
+
+const LATE_CHMOD = [
+  '#!/bin/bash',
+  'if [[ "$*" == "700 "*"/new-"* ]] && [ ! -e /tmp/at-late ]; then',
+  '  : > /tmp/at-late; cat /tmp/late; /usr/bin/chmod "$@"; : > /tmp/late-over; exit',
+  'fi',
+  'exec /usr/bin/chmod "$@"',
+].join('\n');
+
+test("dreams: when SLICC stops while it copies a folder, a command of that copy that ends later changes nothing in the next dream's copy", async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the command that ends late',
+    async (given) => {
+      await window.bootFolder(given);
+      await window.sh(
+        `mkdir -p /usr/local/bin && printf '%s' '${given.chmod}' > /usr/local/bin/chmod && /usr/bin/chmod 755 /usr/local/bin/chmod`
+      );
+      await window.sh(
+        `mkdir -p ${given.kb} && cd ${given.kb} && echo a > a.md && ln -s a.md link`,
+        'cone'
+      );
+      for (const gate of ['late', 'looked']) await window.closeGate(gate);
+      await window.sh('memory dream', 'cone');
+      await window.atWork('ls /tmp/at-late', '/tmp/at-late\n', 'the held command');
+      await window.owner.restart();
+      const at = '/var/lib/slicc/agent/dreams/*';
+      await window.atWork(`[ -e ${at}/ready ] && echo there`, 'there\n', 'the next copy');
+      const before = (await window.sh(`cd ${at}/bundle/.. && stat -c "%a %n" . *`)).stdout;
+      await window.openGate('late');
+      await window.atWork('ls /tmp/late-over', '/tmp/late-over\n', 'the end of the command');
+      const after = (await window.sh(`cd ${at}/bundle/.. && stat -c "%a %n" . *`)).stdout;
+      await window.openGate('looked');
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
+      const notes = (await window.sh(`cd ${given.kb} && cat a.md new.md`)).stdout;
+      await window.owner.release();
+      return { before, after, notes };
+    },
+    {
+      kb: '/home/cone/kb',
+      chmod: LATE_CHMOD,
+      steps: [
+        tool('bash', { command: 'cat /tmp/looked' }),
+        tool('bash', { command: 'cat a.md > new.md' }),
+        { answer: 'Filed.' },
+      ],
+      prepare: folderSettings([], '/home/cone/kb'),
+      extra: [['persist', '/.slicc/test-dream-late']],
+    }
+  );
+  assert.equal(seen.before, '710 .\n700 base\n750 bundle\n600 ready\n');
+  assert.equal(seen.after, seen.before);
+  assert.equal(seen.notes, 'a\na\n');
+});
+
+test("dreams: when a dream's copy is removed while it is being made, the dream fails and the notes stay as they are", async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, copying]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the copy that is removed',
+    async (given) => {
+      let removed = 0;
+      window.onCopy('readdir', async (path) => {
+        if (path !== given.kb || removed) return undefined;
+        removed += 1;
+        await window.sh(`rm -r ${given.copy}`);
+        return undefined;
+      });
+      await window.bootFolder(given);
+      await window.sh(
+        `mkdir -p ${given.kb}/sub && cd ${given.kb} && echo a > a.md && echo b > sub/b.md`,
+        'cone'
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
+      const listed = await window.dreams();
+      const notes = await window.sh(`cd ${given.kb} && cat a.md sub/b.md; ls -A`);
+      const left = await window.sh(`[ -e ${given.copy} ]`);
+      await window.owner.release();
+      return { removed, listed, notes: notes.stdout, left: left.status };
+    },
+    {
+      kb: '/home/cone/kb',
+      copy: `/var/lib/slicc/agent/dreams/${keyOf('/home/cone/kb')}`,
+      steps: [tool('bash', { command: 'echo new > new.md' }), { answer: 'Filed.' }],
+      prepare: folderSettings([], '/home/cone/kb'),
+    }
+  );
+  assert.equal(seen.removed, 1);
+  assert.match(
+    seen.listed,
+    /^failed\tcone\tkb \/home\/cone\/kb\t\S+\t\/home\/cone\/kb couldn't be copied: /m
+  );
+  assert.equal(seen.notes, 'a\nb\na.md\nsub\n');
+  assert.equal(seen.left, 1);
+});
+
+test('dreams: a dream asks a linked computer only a few times for each note it copies', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the questions to the linked computer',
+    async (given) => {
+      let asked = 0;
+      window.linked = (connect) => async () => {
+        const grant = await connect();
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data }) => {
+          asked += 1;
+          grant.port.postMessage(data);
+        };
+        grant.port.onmessage = ({ data }) => port1.postMessage(data);
+        return { ...grant, port: port2 };
+      };
+      await window.bootFolder(given);
+      await window.sh(
+        `mkdir -p ${given.kb}/{a..e} && cd ${given.kb} && for n in {1..40}; do for sub in {a..e}; do echo $n > $sub/$n.md; done; done`,
+        'cone'
+      );
+      await window.closeGate('looked');
+      const before = asked;
+      await window.sh('memory dream', 'cone');
+      const at = '/var/lib/slicc/agent/dreams/*';
+      await when(
+        [every(200)],
+        async () => (await window.sh(`[ -e ${at}/ready ]`)).status === 0,
+        'the copy'
+      );
+      const during = asked - before;
+      const notes = await window.sh(
+        `shopt -s globstar; for way in bundle base; do set -- ${at}/$way/**/*.md; echo $#; done; cat ${at}/base/e/40.md`
+      );
+      await window.openGate('looked');
+      await window.owner.release();
+      return { during, notes: notes.stdout };
+    },
+    {
+      kb: '/mnt/kb/wiki',
+      host: true,
+      steps: [tool('bash', { command: 'cat /tmp/looked' }), { answer: 'Filed.' }],
+      prepare: folderSettings([]),
+    }
+  );
+  assert.equal(seen.notes, '200\n200\n40\n');
+  assert.ok(seen.during < 200 * 8, `asked ${seen.during} times`);
+});
 
 const longPaths = (page, count, until) =>
   staged(
@@ -712,27 +1029,31 @@ test('dreams: a dream files notes whose paths are about as long as a path can be
   assert.deepEqual(seen, { saved: '1\n', folder: 'kept.md\nnew.md\n' });
 });
 
-const SLOW_CP = [
-  '#!/bin/bash',
-  'PATH=/usr/bin; echo x >> /tmp/cps',
-  '[ ! -e /tmp/slow ] || sleep 600',
-  'exec cp "$@"',
-].join('\n');
-
 const slowly = () => {
+  window.reading = { hang: true, copies: 0 };
+  window.guard = (port, agentId) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data, ports }) => {
+      const lists = data?.op === 'fs' && data.method === 'readdir' && data.args[0] === window.kb;
+      if (agentId === 'cone:cone' && lists) {
+        window.reading.copies += 1;
+        if (window.reading.hang) return;
+      }
+      port.postMessage(window.counted?.(data) ?? data, ports);
+    };
+    port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+    return port2;
+  };
   window.slowCopies = async (given) => {
+    window.kb = given.kb;
     await window.bootFolder(given);
-    await window.sh(
-      `mkdir -p /usr/local/bin; : > /tmp/cps; : > /tmp/slow; chmod 666 /tmp/cps; printf '%s' '${given.cp}' > /usr/local/bin/cp; chmod 755 /usr/local/bin/cp`
-    );
     await window.sh(
       `mkdir -p ${given.kb}/sub/deep && cd ${given.kb} && touch {1..5}.md sub/{1..4}.md sub/deep/{1..3}.md .hidden`,
       'cone'
     );
   };
-  window.copies = async () => Number((await window.sh('wc -l < /tmp/cps')).stdout);
   window.outOfTime = async (n) => {
-    await when([every(200)], async () => (await window.copies()) === n, `copy ${n}`);
+    await when([every(200)], async () => window.reading.copies === n, `copy ${n}`);
     window.worker.postMessage({ over: 900_000 });
   };
   window.ended = async (what, matches) => {
@@ -747,17 +1068,16 @@ const slowly = () => {
     await window.connection.prompt('Go on.');
     await when(
       [every(200)],
-      async () => (await last()) !== before || (await window.copies()) > n,
+      async () => (await last()) !== before || window.reading.copies > n,
       'the next dream'
     );
-    return { row: await last(), copies: await window.copies() };
+    return { row: await last(), copies: window.reading.copies };
   };
 };
 
 const tooLarge = {
   kb: '/mnt/kb/wiki',
   host: true,
-  cp: SLOW_CP,
   steps: Array(8).fill({ answer: 'Noted.' }),
   prepare: `mkdir -p /etc/slicc/agent /mnt/kb && printf '%s' '${JSON.stringify({
     ...QUIET,
@@ -780,10 +1100,10 @@ test('dreams: a folder that takes too long to copy is named with its number of f
       const first = await window.ended('the first dream', / It has 12 files\. /);
       const next = await window.nextDream(1);
       const licks = window.licks();
-      await window.sh('rm /tmp/slow');
+      window.reading.hang = false;
       await window.sh('memory dream', 'cone');
       const byHand = await window.ended('the one by hand', /^done\t|\tnothing new since its last/);
-      const copies = await window.copies();
+      const copies = window.reading.copies;
       await window.owner.release();
       return { first, next, licks, byHand, copies };
     },
@@ -828,18 +1148,11 @@ test('dreams: a folder that took too long to copy is tried again once it has cle
 
 const uncounted = () => {
   window.counts = { hang: true, hung: 0 };
-  window.guard = (port) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = ({ data, ports }) => {
-      const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
-      if (!window.counts.hang || !script.includes('all=(**/*) dirs=(**/)'))
-        return port.postMessage(data, ports);
-      window.counts.hung += 1;
-      const argv = [...data.argv.slice(0, -1), `sleep 600; ${script}`];
-      port.postMessage({ ...data, argv }, ports);
-    };
-    port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
-    return port2;
+  window.counted = (data) => {
+    const script = data?.op === 'spawn' ? data.argv.at(-1) : '';
+    if (!window.counts.hang || !script.includes('all=(**/*) dirs=(**/)')) return undefined;
+    window.counts.hung += 1;
+    return { ...data, argv: [...data.argv.slice(0, -1), `sleep 600; ${script}`] };
   };
   window.uncounted = async (what) => {
     const row = async () =>
@@ -901,7 +1214,7 @@ test('dreams: when a folder known as too large to copy takes too long to count b
       window.counts.hang = true;
       await window.connection.prompt('Go on.');
       const row = await window.uncounted('the dream that is not counted');
-      const copies = await window.copies();
+      const copies = window.reading.copies;
       await window.owner.release();
       return { row, copies };
     },
