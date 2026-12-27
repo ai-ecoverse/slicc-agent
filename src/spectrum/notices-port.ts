@@ -150,7 +150,7 @@ export function leftoverNotices({
             'refused',
             'warning',
             `Scheduled jobs in ${SYSTEM} are still on.`,
-            `There is no record of who set them up, and SLICC isn't allowed to change that file: ${some(refused.map(({ line }) => line))} They still run.`
+            `There is no record of who set them up, and SLICC isn't allowed to change that file: ${some(refused.map(({ line }) => line))} They still run. To turn one off, open ${SYSTEM} in Files, choose Edit, put a # in front of its line, and choose Save.`
           ),
         ]
       : []),

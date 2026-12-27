@@ -208,7 +208,10 @@ test("after the update, SLICC ends what earlier guests' runs left running, turns
   assert.deepEqual(others, {});
   assert.match(programs, /: sleep 1001; sleep 1002\. /);
   assert.match(off, /: 5 0 30 2 \* echo mine \(cone\); 4 0 30 2 \* sleep 77 \(cone\)\. /);
-  assert.match(refused, /: 8 0 30 2 \* root echo system\. They still run\./);
+  assert.match(
+    refused,
+    /: 8 0 30 2 \* root echo system\. They still run\. To turn one off, open \/etc\/crontab in Files, choose Edit, put a # in front of its line, and choose Save\.$/
+  );
   assert.match(unknown, /: 7 0 30 2 \* echo whose \(cone\); PATH=\/tmp\/bin \(root\)\. /);
   assert.doesNotMatch(seen.shared, /sleep|echo|crontab/);
   assert.deepEqual(seen.dismissed, []);
