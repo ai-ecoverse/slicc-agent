@@ -686,6 +686,189 @@ for (const [where, kb, host] of [
     assert.ok(calls < 20, `${calls} commands`);
   });
 
+const copying = () => {
+  window.onCopy = (method, act) => {
+    window.guard = (port, agentId) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = async ({ data, ports }) => {
+        const asked = agentId === 'cone:cone' && data?.op === 'fs' && data.method === method;
+        const code = asked ? await act(data.args[0]) : undefined;
+        if (code) port1.postMessage({ id: data.id, error: `${code}: no answer`, code });
+        else port.postMessage(data, ports);
+      };
+      port.onmessage = ({ data, ports }) => port1.postMessage(data, ports);
+      return port2;
+    };
+  };
+  window.whileCopied = async (command) => {
+    const at = '/var/lib/slicc/agent/dreams/*';
+    await window.closeGate('looked');
+    await window.sh('memory dream', 'cone');
+    await when(
+      [every(200)],
+      async () => (await window.sh(`[ -e ${at}/ready ]`)).status === 0,
+      'the copy'
+    );
+    const { stdout } = await window.sh(`cd ${at}/bundle/.. && ${command}`);
+    await window.openGate('looked');
+    return stdout.trim().split('\n');
+  };
+  window.outside = async () =>
+    (await window.sh('cd /srv/out && stat -c "%a %n" . .hidden run shut sub sub/x.md')).stdout;
+};
+
+const LOOKING = [tool('bash', { command: 'cat /tmp/looked' }), { answer: 'Filed.' }];
+const OUTSIDE =
+  'mkdir -p /srv/out/sub && cd /srv/out && for name in .hidden run shut x.md sub/x.md; do echo out > $name; done';
+
+test('dreams: a dream over a read-only linked folder with links to a folder outside copies the links and changes nothing there', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, copying]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the links out of a read-only folder',
+    async (given) => {
+      await window.bootFolder(given);
+      await window.sh(given.outside);
+      await window.sh(
+        `mkdir -p ${given.kb}/sub && cd ${given.kb} && echo a > a.md && ln -s /srv/out link && ln -s /srv/out sub/link && ln -s /srv/out/run file`,
+        'cone'
+      );
+      const [uid, gid] = (await window.sh('id -u cone; id -g cone')).stdout.trim().split('\n');
+      await window.kernel.umount('/mnt/kb');
+      await window.kernel.mount({
+        type: 'hostfs',
+        source: 'device/kb',
+        target: '/mnt/kb',
+        options: { uid, gid, ro: '' },
+      });
+      const before = await window.outside();
+      const copied = await window.whileCopied(
+        'stat -c "%a %n" bundle bundle/a.md bundle/sub base/a.md && readlink bundle/link base/sub/link bundle/file'
+      );
+      await window.dreamt('^(done|failed)\tcone\tkb /mnt/kb/wiki\t');
+      const listed = await window.dreams();
+      const after = await window.outside();
+      await window.owner.release();
+      return { before, copied, listed, after };
+    },
+    {
+      kb: '/mnt/kb/wiki',
+      host: true,
+      outside: OUTSIDE,
+      steps: LOOKING,
+      prepare: folderSettings([]),
+    }
+  );
+  assert.match(seen.before, /^755 \.\n644 \.hidden\n644 run\n/);
+  assert.equal(seen.after, seen.before);
+  assert.deepEqual(seen.copied, [
+    '750 bundle',
+    '440 bundle/a.md',
+    '550 bundle/sub',
+    '400 base/a.md',
+    '/srv/out',
+    '/srv/out',
+    '/srv/out/run',
+  ]);
+  assert.match(seen.listed, /^done\tcone\tkb \/mnt\/kb\/wiki\t\S+\tFiled\.$/m);
+});
+
+test('dreams: when notes or their folder are swapped for links to a folder outside while a dream copies them, nothing there is changed or copied', async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, copying]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the notes that become links',
+    async (given) => {
+      const swaps = {
+        'a.md': 'rm -f big.md && ln -s /srv/out/shut big.md',
+        'run.sh': 'rm run.sh && ln -s /srv/out/run run.sh',
+        'shut.md': 'rm -f shut.md && ln -s /srv/out/shut shut.md',
+        'sub/x.md': 'rm -r sub && ln -s /srv/out sub',
+      };
+      window.onCopy('readFile', async (path) => {
+        const swap = swaps[path.slice(given.kb.length + 1)];
+        if (!swap) return undefined;
+        await window.sh(`cd ${given.kb} && ${swap}`, 'cone');
+        return path.endsWith('/a.md') ? undefined : 'EIO';
+      });
+      await window.bootFolder(given);
+      await window.sh(given.outside);
+      await window.sh(
+        `mkdir -p ${given.kb}/sub && cd ${given.kb} && for name in a.md run.sh shut.md sub/x.md; do echo mine > $name; done && chmod 755 run.sh && head -c 2000000 /dev/zero > big.md && chmod 444 shut.md big.md`,
+        'cone'
+      );
+      const before = await window.outside();
+      const copied = await window.whileCopied(
+        'for way in bundle base; do cat $way/a.md; readlink $way/run.sh $way/shut.md $way/big.md; ls $way/sub; done'
+      );
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
+      const after = await window.outside();
+      await window.owner.release();
+      return { before, copied, after };
+    },
+    {
+      kb: '/home/cone/kb',
+      outside: OUTSIDE,
+      steps: LOOKING,
+      prepare: folderSettings([], '/home/cone/kb'),
+    }
+  );
+  assert.match(seen.before, /^755 \.\n644 \.hidden\n644 run\n644 shut\n/);
+  assert.equal(seen.after, seen.before);
+  assert.deepEqual(seen.copied, [
+    ...['mine', '/srv/out/run', '/srv/out/shut', '/srv/out/shut'],
+    ...['mine', '/srv/out/run', '/srv/out/shut', '/srv/out/shut'],
+  ]);
+});
+
+test("dreams: when a dream's copy is removed while it is being made, the dream fails and the notes stay as they are", async (t) => {
+  const page = await chrome.page(t);
+  for (const init of [helpers, folders, copying]) await page.init(init);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the copy that is removed',
+    async (given) => {
+      let removed = 0;
+      window.onCopy('readdir', async (path) => {
+        if (path !== given.kb || removed) return undefined;
+        removed += 1;
+        await window.sh(`rm -r ${given.copy}`);
+        return undefined;
+      });
+      await window.bootFolder(given);
+      await window.sh(
+        `mkdir -p ${given.kb}/sub && cd ${given.kb} && echo a > a.md && echo b > sub/b.md`,
+        'cone'
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^(done|failed)\tcone\tkb /home/cone/kb\t');
+      const listed = await window.dreams();
+      const notes = await window.sh(`cd ${given.kb} && cat a.md sub/b.md; ls -A`);
+      const left = await window.sh(`[ -e ${given.copy} ]`);
+      await window.owner.release();
+      return { removed, listed, notes: notes.stdout, left: left.status };
+    },
+    {
+      kb: '/home/cone/kb',
+      copy: `/var/lib/slicc/agent/dreams/${keyOf('/home/cone/kb')}`,
+      steps: [tool('bash', { command: 'echo new > new.md' }), { answer: 'Filed.' }],
+      prepare: folderSettings([], '/home/cone/kb'),
+    }
+  );
+  assert.equal(seen.removed, 1);
+  assert.match(
+    seen.listed,
+    /^failed\tcone\tkb \/home\/cone\/kb\t\S+\t\/home\/cone\/kb couldn't be copied: /m
+  );
+  assert.equal(seen.notes, 'a\nb\na.md\nsub\n');
+  assert.equal(seen.left, 1);
+});
+
 test('dreams: a dream asks a linked computer only a few times for each note it copies', async (t) => {
   const page = await chrome.page(t);
   for (const init of [helpers, folders]) await page.init(init);

@@ -16,7 +16,7 @@ export const EVERYONE = 'users';
 
 export type Bundle = { root: string; key: string; user: string; home: string; agentId: string };
 
-export type Files = Pick<KernelFs, 'readdir' | 'lstat' | 'readFile' | 'writeFile' | 'mkdir'>;
+export type Files = Pick<KernelFs, 'readdir' | 'lstat' | 'readFile' | 'writeFile'>;
 
 export type Shell = Pick<ExecutionEnv, 'exec' | 'readBinaryFile'> & { readonly files?: Files };
 

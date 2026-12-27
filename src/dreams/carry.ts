@@ -14,12 +14,9 @@ export type Way = { shell: Shell; ours: Files; reader: Shell; theirs: Files };
 
 export type Fresh = { at: string; dir: string; base: string };
 
-type Found = {
-  dirs: [path: string, stat: KernelStat][];
-  files: [path: string, stat: KernelStat][];
-  others: [path: string, stat: KernelStat][];
-  rest: string[];
-};
+type Entry = [path: string, stat: KernelStat];
+
+type Found = { dirs: Entry[]; files: Entry[]; rest: string[] };
 
 type Who = { uid: number; gids: ReadonlySet<number> };
 
@@ -34,7 +31,7 @@ const under = (root: string, paths: readonly string[]) =>
   quoted(paths.map((path) => `${root}${path}`));
 
 async function listed(files: Files, live: string, go: Go): Promise<Found> {
-  const found: Found = { dirs: [], files: [], others: [], rest: [] };
+  const found: Found = { dirs: [], files: [], rest: [] };
   let level = [''];
   while (level.length) {
     const paths: string[] = [];
@@ -55,10 +52,7 @@ async function listed(files: Files, live: string, go: Go): Promise<Found> {
         found.dirs.push([path, stat]);
         next.push(path);
       } else if (stat?.isFile && stat.size <= LARGE) found.files.push([path, stat]);
-      else {
-        found.rest.push(path);
-        if (stat && !stat.isSymbolicLink) found.others.push([path, stat]);
-      }
+      else found.rest.push(path);
     });
     level = next;
   }
@@ -95,30 +89,47 @@ type Carried = { live: string; owner: string; bundle: Bundle; readonly: boolean 
 
 const joined = (lines: readonly string[]) => packed(lines, '\n');
 
+const pathsOf = (entries: readonly Entry[]) => entries.map(([path]) => path);
+
+function bothScripts({ base, dir }: Fresh, command: string, entries: readonly Entry[]): string[] {
+  const lines = [base, dir].flatMap((root) =>
+    batched(under(root, pathsOf(entries)), (some) => `${command} -- ${some}`)
+  );
+  return joined(lines).map((some) => `set -e\numask 077\n${some}`);
+}
+
 function restScripts({ live, owner }: Carried, fresh: Fresh, rest: readonly string[]): string[] {
   if (!rest.length) return [];
   const [at, to, base, dir] = [fresh.at, `${fresh.at}/rest`, fresh.base, fresh.dir].map(quote);
   const above = quote(parentOf(fresh.at));
   const copy = [
     'umask 077',
-    `cd -- ${quote(live)} || exit`,
-    `copy() { local at to=${to}/$1; shift; mkdir -p -- "$to"; cp -RP -- "$@" "$to"/ 2>/dev/null || for at in "$@"; do cp -RP -- "$at" "$to"/ 2>/dev/null || :; done; }`,
+    `live=${quote(live)}`,
+    `copy() { local at=$live\${1:+/$1} to=${to}/$1; shift; cd -- "$at" 2>/dev/null || return 0; while [ "$at" != "$live" ]; do [ ! -L "$at" ] || return 0; at=\${at%/*}; done; mkdir -p -- "$to"; cp -RP -- "$@" "$to"/ 2>/dev/null || for at in "$@"; do cp -RP -- "$at" "$to"/ 2>/dev/null || :; done; }`,
   ].join('\n');
   const some = byParent(rest.map((path) => path.slice(1))).flatMap(([dir, paths]) =>
-    batched(quoted(paths.map((path) => `./${path}`)), (few) => `copy ${quote(dir)} ${few}`)
+    batched(
+      quoted(paths.map((path) => `./${path.slice(dir ? dir.length + 1 : 0)}`)),
+      (few) => `copy ${quote(dir)} ${few}`
+    )
   );
   const theirs = (script: string) => `sudo -u ${quote(owner)} -- bash -c ${quote(script)}`;
   return [
-    `set -e\nmkdir -- ${to}\nchown -- ${quote(owner)} ${to}\nchmod 711 ${at} ${above}`,
+    `set -e\numask 077\nmkdir -- ${to}\nchown -- ${quote(owner)} ${to}\nchmod 711 ${at} ${above}`,
     ...joined(some).map((few) => theirs(`${copy}\n${few}`)),
     [
       'set -e',
-      theirs(`chmod -R u+rwX -- ${to}`),
+      theirs(
+        [
+          `cd -- ${to} || exit`,
+          'shopt -s globstar nullglob',
+          'chmod -R u+rwX -- .',
+          'for path in **/.*; do rm -rf -- "$path"; done',
+          `for path in **/*; do [ -L "$path" ] || [ -w ${quote(live)}/"$path" ] || chmod -f a-w -- "$path" || :; done`,
+        ].join('\n')
+      ),
       `chmod 700 ${at} ${above}`,
       `chown -hR -- root:root ${to}`,
-      `cd -- ${to}`,
-      'shopt -s globstar nullglob',
-      'for path in **/.*; do rm -rf -- "$path"; done',
       `cp -RP -- ${to}/. ${base}/`,
       `cp -RP -- ${to}/. ${dir}/`,
       `rm -rf -- ${to}`,
@@ -126,34 +137,15 @@ function restScripts({ live, owner }: Carried, fresh: Fresh, rest: readonly stri
   ];
 }
 
-function modeScripts(
-  { bundle, readonly }: Carried,
-  { base, dir }: Fresh,
-  runs: readonly string[],
-  closed: readonly string[]
-): string[] {
-  const both = (paths: readonly string[], mode: string) =>
-    [base, dir].flatMap((root) =>
-      batched(under(root, paths), (some) => `chmod -f ${mode} -- ${some} || :`)
-    );
+function closeScript({ user }: Bundle, fresh: Fresh): string {
+  const [base, dir] = [fresh.base, fresh.dir].map(quote);
   return [
-    ...joined(both(runs, 'u+x')),
-    [
-      'set -e',
-      `chmod -R u=rwX,go= -- ${quote(base)} & other=$!`,
-      `chmod -R u=rwX,g=rX,o= -- ${quote(dir)}`,
-      `chown -hR -- ${quote(`${bundle.user}:${bundle.user}`)} ${quote(dir)}`,
-      'wait "$other"',
-    ].join('\n'),
-    ...joined(
-      readonly
-        ? [base, dir].map(
-            (root) =>
-              `shopt -s nullglob; set -- ${quote(root)}/*; [ $# = 0 ] || chmod -R a-w -- "$@"`
-          )
-        : both(closed, 'a-w')
-    ),
-  ];
+    'set -e',
+    `chmod -R go= -- ${base} & other=$!`,
+    `chmod -R g=rX,o= -- ${dir}`,
+    `chown -hR -- ${quote(`${user}:${user}`)} ${dir}`,
+    'wait "$other"',
+  ].join('\n');
 }
 
 export async function carried(
@@ -182,22 +174,28 @@ export async function carried(
       listed(way.theirs, live, go),
       whoIs(way, live, context),
     ]);
-    for (const root of [fresh.base, fresh.dir])
-      for (const [path] of found.dirs) await way.ours.mkdir(`${root}${path}`);
+    await all(bothScripts(fresh, 'mkdir', found.dirs));
+    const written: Entry[] = [];
     await each(found.files, async ([path, seen]) => {
       go();
       const bytes = await readWhole(way.theirs, `${live}${path}`, seen);
       go();
-      if (!bytes) found.rest.push(path);
-      else for (const root of [fresh.base, fresh.dir]) await put(way.ours, `${root}${path}`, bytes);
+      if (!bytes) {
+        found.rest.push(path);
+        return;
+      }
+      for (const root of [fresh.base, fresh.dir]) await put(way.ours, `${root}${path}`, bytes);
+      written.push([path, seen]);
     });
-    const runs = found.files.filter(([, { mode = 0 }]) => mode & 0o100);
-    const closed = [...found.dirs, ...found.files, ...found.others].filter(
-      ([, stat]) => !writable(stat, who)
-    );
-    await all(restScripts(job, fresh, found.rest));
-    const [run, shut] = [runs, closed].map((some) => some.map(([path]) => path));
-    await all(modeScripts(job, fresh, run as string[], shut as string[]));
+    const shut = ([, stat]: Entry) => job.readonly || !writable(stat, who);
+    const runs = ([, { mode = 0 }]: Entry) => (mode & 0o100) !== 0;
+    await all([
+      ...bothScripts(fresh, 'chmod u+x', written.filter(runs)),
+      ...bothScripts(fresh, 'chmod a-w', written.filter(shut)),
+      ...restScripts(job, fresh, found.rest),
+      closeScript(job.bundle, fresh),
+      ...bothScripts(fresh, 'chmod a-w', found.dirs.filter(shut)),
+    ]);
   };
   let cancel = () => undefined as void;
   const late = new Promise<never>((_, reject) => {
