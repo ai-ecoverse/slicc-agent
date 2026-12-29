@@ -23,7 +23,7 @@ const WHOLE = [
 ].join('\n');
 
 export const topScript = (homes: readonly string[]): string =>
-  [TOP, ...homes.map((home) => `top ${quote(home)} || exit 1`)].join('\n');
+  [TOP, 'open=0', ...homes.map((home) => `top ${quote(home)} || open=1`)].join('\n');
 
 export const closeScript = (home: string, note: string): string =>
   [

@@ -69,7 +69,7 @@ export function leftoverScript(users: readonly Leaving[]): string {
       `crontab -r -u ${quote(name)} 2>/dev/null`,
       `rm -rf -- ${quote(`${home}/tmp`)}`,
     ]),
-    'exit 0',
+    'exit "$open"',
   ].join('\n');
 }
 
