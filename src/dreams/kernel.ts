@@ -144,8 +144,9 @@ export async function listedProblem(
     (name) => name !== owner
   );
   if (!other) return null;
-  const leads = root === listed ? listed : `${listed} leads to ${root}, which`;
-  return `${leads} belongs to ${owner}, not to ${other}: list a folder of ${other}'s own in dream.bundles, or the folder itself if you want dreams there`;
+  if (root === listed)
+    return `${listed} belongs to ${owner}, not to ${other}: give the folder to ${other}, or list a folder of ${other}'s own in dream.bundles`;
+  return `${listed} leads to ${root}, which belongs to ${owner}, not to ${other}: list a folder of ${other}'s own in dream.bundles, or ${root} itself if you want dreams there`;
 }
 
 export function restoreScript(bundle: Bundle, root: string, owner: string): string {
