@@ -2,6 +2,7 @@ import { awaitWithContext, type Context, withCancel } from '@earendil-works/chor
 import type { KernelClient } from '../kernel/client.ts';
 import { quote } from '../kernel/env.ts';
 import type { KernelUser } from '../kernel/users.ts';
+import { topScript } from './closing.ts';
 
 export const STOP_MS = 10_000;
 export const START_MS = 4_000;
@@ -54,6 +55,7 @@ export const ownedBy = (users: readonly Pick<KernelUser, 'uid'>[]) => {
 
 export function leftoverScript(users: readonly Leaving[]): string {
   return [
+    topScript(users.map(({ home }) => home)),
     'shopt -s dotglob nullglob',
     `declare -A gone=(${users.map(({ uid }) => `[${uid}]=1`).join(' ')})`,
     'for dir in /tmp /var/tmp /dev/shm; do',

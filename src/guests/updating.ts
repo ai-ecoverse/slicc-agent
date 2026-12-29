@@ -34,12 +34,12 @@ export const plain = ({ path, sha, size, executable, secret }: Approved): Approv
   ...(secret ? { secret } : {}),
 });
 
-export function guestsAt({ to: { fs, uid }, root }: Pick<Pair, 'to' | 'root'>) {
+export function guestsAt({ to: { fs, uid, kept }, root }: Pick<Pair, 'to' | 'root'>) {
   const spot = landing(fs, root);
   return async (path: string): Promise<There> => {
     const at = await spot(path);
     if (at === 'free') return null;
-    const file = at === 'file' ? await readGuests({ fs, home: root, uid }, path) : null;
+    const file = at === 'file' ? await readGuests({ fs, home: root, uid, kept }, path) : null;
     if (!file || !('blocked' in file)) return file ?? 'other';
     if (file.blocked === 'unreadable') throw new Refusal(UNREAD);
     return 'other';

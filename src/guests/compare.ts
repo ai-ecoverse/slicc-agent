@@ -22,7 +22,7 @@ export type Blocked =
   | 'owner-changed'
   | 'not-copied';
 
-export type Source = { fs: KernelFs; home: string; uid: number; stored?: true };
+export type Source = { fs: KernelFs; home: string; uid: number; stored?: true; kept?: boolean };
 
 export type FileSeen = {
   sha: string;
@@ -100,10 +100,10 @@ async function seen(bytes: Uint8Array, stat: KernelStat): Promise<Read> {
 
 const kindOf = (
   stat: KernelStat,
-  { uid, stored }: Pick<Source, 'uid' | 'stored'>
+  { uid, stored, kept }: Pick<Source, 'uid' | 'stored' | 'kept'>
 ): Blocked | undefined => {
   if (stat.isSymbolicLink) return 'link';
-  const owned = stat.uid === uid || (stored && stat.uid === 0);
+  const owned = stat.uid === uid || ((stored || kept) && stat.uid === 0);
   if (!stat.isFile || !owned) return 'special';
   return stat.size > MAX_FILE ? 'large' : undefined;
 };

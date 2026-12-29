@@ -7,6 +7,7 @@ import type { GuestAccounts } from './accounts.ts';
 import { carried, finish, folders, fullNote, isFull, type Pair, started } from './carrying.ts';
 import { chunked } from './checking.ts';
 import { within } from './clean-up.ts';
+import { takeScript } from './closing.ts';
 import { each, landing } from './compare.ts';
 import { type CopyRecord, GONE, LOST, Refusal, said } from './folder-types.ts';
 import type { OwnerSide } from './into.ts';
@@ -14,7 +15,7 @@ import { type KeepingOptions, keep } from './keeping.ts';
 import { type Origin, Relinked, stillLinked } from './links.ts';
 import { folded } from './names.ts';
 import type { Opened } from './opening.ts';
-import { type Approved, nextOf, type Plan, type Plans } from './plans.ts';
+import { type Approved, nextOf, type Plan, type Plans, takenOf } from './plans.ts';
 import { freeSpace, unlocked } from './previews.ts';
 import type { Recogniser } from './recognising.ts';
 import { renewing } from './renewing.ts';
@@ -37,7 +38,7 @@ export interface CopyingOptions {
   owner: Pick<OwnerSide, 'picked'>;
   accounts: Pick<
     GuestAccounts,
-    'files' | 'around' | 'onWork' | 'aside' | 'inside' | 'quiet' | 'rooted'
+    'files' | 'around' | 'onWork' | 'aside' | 'inside' | 'kept' | 'quiet' | 'rooted'
   >;
   root: KeepingOptions['root'];
   agents: Pick<Agents, 'state' | 'onChange'>;
@@ -54,7 +55,7 @@ export interface CopyingOptions {
   retryMs?: number;
 }
 
-const there = (fs: KernelFs, path: string): Promise<boolean> =>
+const there = (fs: Pick<KernelFs, 'lstat'>, path: string): Promise<boolean> =>
   fs.lstat(path).then(
     () => true,
     () => false
@@ -94,16 +95,30 @@ export const unfinished = ({ done, total, failed, taken }: CopyRecord): boolean 
   failed === undefined && taken === undefined && done < total;
 
 async function taking(
-  accounts: Pick<GuestAccounts, 'files' | 'rooted'>,
+  accounts: Pick<GuestAccounts, 'files' | 'kept' | 'rooted'>,
   copy: CopyRecord,
-  seat: SeatRecord | undefined,
+  { live, cancelled }: { live: SeatRecord | undefined; cancelled: SeatRecord | undefined },
   context: Context
 ): Promise<Opened | null> {
-  const from = seat
-    ? await accounts.files(seat, context)
-    : await accounts.rooted({ id: copy.seat });
+  const seat = { id: copy.seat };
+  const from = cancelled
+    ? await accounts.files(cancelled, context)
+    : await (live ? accounts.rooted(seat) : accounts.kept(seat));
   if (from && 'why' in from) throw new Refusal(from.why);
   return from;
+}
+
+async function takenAt(
+  copy: CopyRecord,
+  { home }: Opened,
+  root: KeepingOptions['root'],
+  live: boolean,
+  context: Context
+): Promise<string> {
+  const from = `${home}/${copy.name}`;
+  const to = takenOf(copy.id);
+  if (live || (await there(root.fs, to))) await root.run(takeScript(from, to), context);
+  return (await there(root.fs, to)) ? to : from;
 }
 
 export function copying(options: CopyingOptions) {
@@ -197,15 +212,15 @@ export function copying(options: CopyingOptions) {
     const cancelled = live && copy.done < copy.total ? live : undefined;
     await options.settled();
     const work = async () => {
-      const from = await taking(accounts, copy, cancelled, life);
+      const from = await taking(accounts, copy, { live, cancelled }, life);
       const { root, free = freeSpace } = options;
       const given = { plans, root, start: started, free };
       const any = await within(STEP_MS, life, async (using) => {
         if (!from) return false;
-        const root = `${from.home}/${copy.name}`;
-        if (copy.updating) await stop(copy, { to: from, root }, {}, using);
+        const at = await takenAt(copy, from, root, live !== undefined && !cancelled, using);
+        if (copy.updating) await stop(copy, { to: from, root: at }, {}, using);
         const now = (await copies()).find(({ id }) => id === copy.id) ?? copy;
-        return keep(now, from, given, using);
+        return keep(now, from, at, given, using);
       });
       if (any) {
         await plans.forget(nextOf(copy.id), life);

@@ -23,6 +23,7 @@ import {
   READS,
   readSeat,
   rooted,
+  SEATS_DIR,
   specOf,
   takenText,
   toolsText,
@@ -30,6 +31,7 @@ import {
   writeSeat,
 } from './account.ts';
 import { leftBehind, ownedBy, START_MS, stopPrograms, within } from './clean-up.ts';
+import { closeScript } from './closing.ts';
 import {
   type Asked,
   isLinked,
@@ -359,6 +361,12 @@ async function mountTable(
     .join('\n');
 }
 
+const rootSide = (client: Pick<KernelClient, 'mounts'>, root: SliccKernelEnv) => ({
+  mounts: (context: Context) => mountTable(client, root, context),
+  close: (home: string, key: string) =>
+    rooted(root, closeScript(home, `${SEATS_DIR}/${key}.closed`), BACKGROUND_CONTEXT),
+});
+
 interface ReadingOptions extends Pick<Opening, 'around'> {
   homeOf(seat: Seat): Promise<string>;
   reads(seat: Seat, context: Context): Promise<Connected>;
@@ -415,7 +423,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const rests = new Map<string, Promise<unknown>>();
   const { paused, pause, why: whyNot, halt, resume, goOn } = pausing();
   const has = (name: string) => users.supports(name).catch(() => false);
-  const mounts = (context: Context) => mountTable(client, root, context);
+  const asRoot = rootSide(client, root);
   const prepare = preparing(root, users, { has, pause, now });
   const prepared = async (seat: Seat): Promise<Homed> => {
     await begun();
@@ -453,7 +461,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
   const named = async ({ user }: Account) =>
     (await users.users.list()).filter(({ name }) => name === user);
   const { countMs } = options;
-  const watching = watched({ users, client, mounts, named, halt, countMs });
+  const watching = watched({ users, client, mounts: asRoot.mounts, named, halt, countMs });
   const { programs, inGeneral } = watching;
   const { swept, ...apart } = settingAside(rests, closed, async (account) => {
     const own = await named(account);
@@ -471,7 +479,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     active,
     root: client,
     users,
-    mounts,
+    ...asRoot,
     ended: (seat, key) => gone.has(key) || over(seat, now()),
     work: async (seat, context) => (await work(seat, context)).client,
     why({ id }, error, context) {
@@ -531,7 +539,7 @@ export function guestAccounts(options: GuestAccountsOptions): GuestAccounts {
     ...reading({
       homeOf,
       reads,
-      mounts,
+      mounts: asRoot.mounts,
       whyNot,
       seatsIn,
       now,
