@@ -4,6 +4,8 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search';
 import { CODEMODE } from '../codemode/index.ts';
 import { mcpTool } from '../dreams/allow.ts';
+import { within as inside } from '../dreams/paths.ts';
+import { opens } from '../files/opens.ts';
 import type { UsersMode } from '../kernel/accounts.ts';
 import type { KernelClient } from '../kernel/client.ts';
 import { type EnvRoute, type EnvTargetLike, SliccKernelEnv } from '../kernel/env.ts';
@@ -373,10 +375,14 @@ function reading(options: ReadingOptions): Pick<GuestAccounts, 'asked' | 'file'>
     async asked(seat, raw, context) {
       try {
         const home = await homeOf(seat);
-        const path = placed(raw, home);
-        if (isLinked(path, await mounts(context))) return { why: LINKED };
-        if (!isOwners(path, home)) return undefined;
+        const given = placed(raw, home);
+        const table = await mounts(context);
+        if (isLinked(given, table)) return { why: LINKED };
+        if (inside(given, home)) return undefined;
         const { client: reader } = await reads(seat, context);
+        const path = await opens('read', given, new SliccKernelEnv(reader, { cwd: home }), context);
+        if (isLinked(path, table)) return { why: LINKED };
+        if (!isOwners(path, home)) return undefined;
         return { path, real: await realOf(reader.fs, path) };
       } catch (error) {
         return { why: whyNot(seat.id, error, context) };

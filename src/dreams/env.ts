@@ -7,6 +7,7 @@ import {
   wrapTool,
 } from '@earendil-works/pi-durable';
 import { type ExecutionEnv, err, FileError, type Result } from '@earendil-works/pi-durable/env';
+import { openedAt, opens } from '../files/opens.ts';
 import { replaced, withExec } from '../kernel/with-exec.ts';
 import { allowOf, refusedIn } from './allow.ts';
 import { within } from './paths.ts';
@@ -114,7 +115,15 @@ export function dreamWraps(deps: EnvDeps, tools: readonly ToolRegistration[]): W
       const target = typeof path === 'string' ? fileTarget(path, place.root) : place.root;
       const own = within(target, place.root) || within(target, place.home);
       const reads = own ? undefined : await deps.reads(api.conversationId, place.root, context);
-      return inner.execute(args, using(api, reads ? regularFiles(reads) : api.env), context);
+      if (!reads) return inner.execute(args, api, context);
+      const env = regularFiles(reads);
+      const found = typeof path === 'string' ? await opens('read', path, env, context) : path;
+      const result = await inner.execute(
+        { ...(args as object), path: found },
+        using(api, env),
+        context
+      );
+      return found === path ? result : openedAt(result, String(found));
     },
   }));
   return [bash, read];

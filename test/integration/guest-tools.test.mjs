@@ -582,6 +582,71 @@ test('an owner steer into a guest run still leaves the run gated', async (t) => 
   assert.deepEqual(seen.results, ['first', 'after-steer']);
 });
 
+const file = (name, args) => ({ tool: { name, args } });
+
+test('a guest tool call is asked with the path of the file it opens, whatever spelling the model used', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    files: { '/home/Anna\u2019s.txt': 'curly', '/home/at.txt': 'plain' },
+    steps: [
+      file('read', { path: "/home/Anna's.txt" }),
+      file('read', { path: '@/home/at.txt' }),
+      file('write', { path: '/home/two\u3000words.txt', content: 'written' }),
+      file('read', { path: 'at.txt' }),
+      bash('cat "/home/two words.txt"'),
+      answer('Done.'),
+    ],
+  });
+  const seen = await staged(page, 'the paths asked', async () => {
+    const { owner, open, until, mint, join, send, decide, said, results } = globalThis.r;
+    await open();
+    await send(await join(await mint('user')), 'Go.');
+    const asked = [];
+    for (let count = 0; count < 5; count++) asked.push((await decide('once')).summary);
+    await until(() => said().includes('Done.'), 'the end');
+    const out = { asked, results: results() };
+    await owner.release();
+    return out;
+  });
+  assert.deepEqual(seen.asked.slice(0, 2), ['/home/Anna\u2019s.txt', '/home/at.txt']);
+  assert.equal(JSON.parse(seen.asked[2]).path, '/home/two words.txt');
+  assert.equal(seen.asked[3], 'at.txt');
+  assert.deepEqual(
+    seen.results.filter((_, at) => at !== 2),
+    ['curly', 'plain', 'plain', 'written']
+  );
+});
+
+test('a file call that waits over a reload opens the file it was asked for, and fails if that is gone', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    persist: `/.slicc/guest-paths-${Date.now()}`,
+    files: { "/home/Anna's.txt": 'straight' },
+    steps: [file('read', { path: "/home/Anna's.txt" })],
+    later: [answer('Reloaded.')],
+  });
+  const seen = await staged(page, 'a reload while a file call waits', async () => {
+    const { owner, open, until, mint, join, send, decide, asked, said, results } = globalThis.r;
+    await open();
+    await send(await join(await mint('user')), 'Go.');
+    await until(() => asked().length, 'the call to be asked');
+    await globalThis.r.local.close();
+    await window.write('/home/Anna\u2019s.txt', 'curly');
+    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
+    await home.removeEntry("Anna's.txt");
+    await owner.restart();
+    await open();
+    const { summary } = await decide('once');
+    await until(() => said().includes('Reloaded.'), 'the run after the reload');
+    const out = { summary, results: results() };
+    await owner.release();
+    return out;
+  });
+  assert.equal(seen.summary, "/home/Anna's.txt");
+  assert.equal(seen.results.length, 1);
+  assert.match(seen.results[0], /ENOENT: \/home\/Anna's\.txt/);
+});
+
 test('a reload while a guest tool call waits rejoins the same review: it is asked once, and runs once approved', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {

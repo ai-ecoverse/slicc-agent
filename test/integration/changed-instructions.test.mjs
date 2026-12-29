@@ -375,6 +375,7 @@ test('a skill that is a link, or has one inside, is checked again when the promp
       bash('touch /tmp/linked; until [ -e ~/linked.done ]; do sleep 0.2; done'),
       { tool: { name: 'read', args: { path: '/home/cone/.pi/agent/skills/work/SKILL.md' } } },
       { tool: { name: 'read', args: { path: '/home/cone/.pi/agent/skills/near/SKILL.md' } } },
+      { tool: { name: 'read', args: { path: '@/home/cone/.pi/agent/skills/work/SKILL.md' } } },
       answer('Second done.'),
       ...Array(8).fill(answer('Noted.')),
     ],
@@ -403,7 +404,7 @@ test('a skill that is a link, or has one inside, is checked again when the promp
       out.changed = prompt(words);
       out.reads = local.views.value.cone.entries
         .filter(({ kind }) => kind === 'pi.tool-result')
-        .slice(-2)
+        .slice(-3)
         .map(({ model }) => JSON.stringify(model[0].content));
       const told = () =>
         licks()
@@ -433,6 +434,7 @@ test('a skill that is a link, or has one inside, is checked again when the promp
     seen.reads[0],
     /CHANGED-SKILL.*belongs to the skill work, which isn't used any more: it was changed while a guest's program \(Anna\) was running/
   );
+  assert.equal(seen.reads[2], seen.reads[0]);
   assert.match(seen.reads[1], /NEAR-SKILL/);
   assert.doesNotMatch(seen.reads[1], /belongs to the skill/);
   assert.deepEqual(seen.saved, ['DEEP-SKILL', 'NEAR-SKILL', 'SAVED-SKILL']);

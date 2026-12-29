@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Models } from '@earendil-works/pi-ai/models';
 import {
+  AgentDoc,
   AssistantEntry,
   type Conversation,
   type ConversationId,
@@ -20,6 +21,7 @@ import { type SudoRuns, sudoRuns } from './approvals/run.ts';
 import type { Clock } from './clock.ts';
 import type { Cones } from './cone.ts';
 import { DREAM_FILES } from './dreams/files.ts';
+import { type FilePaths, filePaths } from './files/opens.ts';
 import { type GuestToolGate, guestToolGate } from './guests/guard.ts';
 import { type GuestReviews, guestReviews } from './guests/review.ts';
 import { type ScoopReviews, scoopReviews } from './guests/scoop.ts';
@@ -37,6 +39,7 @@ export interface AgentOptions {
   context?: Context;
   beforeResume?: (harness: Harness, context: Context) => Promise<unknown>;
   clock?: Clock;
+  paths?: FilePaths;
 }
 
 export interface Agent extends Cones {
@@ -99,10 +102,19 @@ function settingsOf(settings: HarnessOptions['settings'], registry: Registry) {
   return { ...given, extensions: given?.extensions ?? everybody(registry) };
 }
 
+const envIn =
+  (harness: Harness, env: HarnessOptions['env']): Parameters<FilePaths['bind']>[0] =>
+  async (conversationId, context) => {
+    const cwd = (await harness.snapshot(AgentDoc, conversationId, context))?.cwd;
+    return env?.({ conversationId, ...(cwd === undefined ? {} : { cwd }), read: harness }, context);
+  };
+
 export async function openAgent(options: AgentOptions): Promise<Agent> {
   const context = options.context ?? BACKGROUND_CONTEXT;
   const registry = options.registry ?? createRegistry();
   let opened: Harness | undefined;
+  const paths = options.paths ?? filePaths();
+  if (!options.paths) registry.install(paths.extension);
   const gate = guestToolGate(() => opened);
   registry.install(gate.extension);
   const ownerGate = ownerToolGate(() => opened);
@@ -133,6 +145,7 @@ export async function openAgent(options: AgentOptions): Promise<Agent> {
     context
   );
   opened = harness;
+  paths.bind(envIn(harness, options.env));
   const root = await harness.root(context, { agent: { model: options.model } });
   const agents = await openAgents(harness, root, context, (note) =>
     reports.record({

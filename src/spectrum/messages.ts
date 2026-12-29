@@ -71,7 +71,7 @@ interface ModelMessage {
   };
   toolCallId?: string;
   isError?: boolean;
-  details?: { patch?: unknown; ran?: unknown };
+  details?: { patch?: unknown; ran?: unknown; path?: unknown };
 }
 
 interface Slot {
@@ -548,6 +548,14 @@ function traced(call: Card, ran: Ran, said: Said | undefined): void {
   if (title) call.title = shownTitle(title);
 }
 
+const FILE_TOOLS = new Set(['read', 'write', 'edit']);
+
+function openedFile(call: ToolCall, path: string): void {
+  call.input = path;
+  call.paths = [path];
+  call.title = toolTitle(call.name, { path });
+}
+
 function settle(
   calls: Map<string, ToolCall>,
   result: ModelMessage,
@@ -562,6 +570,8 @@ function settle(
   const code = split.diagnostics.map(exitedWith).find((item) => item !== undefined);
   const notes = split.diagnostics.filter((item) => exitedWith(item) === undefined);
   if (notes.length) call.notes = ranked(notes.map((item) => note(item, output)));
+  const at = result.details?.path;
+  if (typeof at === 'string' && FILE_TOOLS.has(call.name)) openedFile(call, at);
   const bash = call.name === 'bash';
   const ran = bash ? ranOf(result.details) : undefined;
   if (ran) traced(call, ran, said?.get(call.id));
