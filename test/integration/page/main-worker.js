@@ -709,6 +709,8 @@ const answered = (context, ...rest) => {
     return scoopSteps.shift()(context, ...rest);
   const step = queued.shift();
   if (!step) throw new Error('No more faux responses queued');
+  if (rest[0]?.maxTokens < Number(params.get('thinks')))
+    return fauxAssistantMessage('', { stopReason: 'length' });
   return step(context, ...rest);
 };
 faux.setResponses(Array.from({ length: 2000 }, () => dispatch));

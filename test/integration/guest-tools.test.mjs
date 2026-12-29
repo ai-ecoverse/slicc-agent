@@ -587,13 +587,17 @@ const file = (name, args) => ({ tool: { name, args } });
 test('a guest tool call is asked with the path of the file it opens, whatever spelling the model used', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
-    files: { '/home/Anna\u2019s.txt': 'curly', '/home/at.txt': 'plain' },
+    files: {
+      '/home/Anna\u2019s.txt': 'curly',
+      '/home/at.txt': 'plain',
+      '/home/@types/at.txt': 'typed',
+    },
     steps: [
       file('read', { path: "/home/Anna's.txt" }),
-      file('read', { path: '@/home/at.txt' }),
+      file('read', { path: '@types/at.txt' }),
       file('write', { path: '/home/two\u3000words.txt', content: 'written' }),
       file('read', { path: 'at.txt' }),
-      bash('cat "/home/two words.txt"'),
+      bash('cat "/home/two\u3000words.txt"'),
       answer('Done.'),
     ],
   });
@@ -608,12 +612,12 @@ test('a guest tool call is asked with the path of the file it opens, whatever sp
     await owner.release();
     return out;
   });
-  assert.deepEqual(seen.asked.slice(0, 2), ['/home/Anna\u2019s.txt', '/home/at.txt']);
-  assert.equal(JSON.parse(seen.asked[2]).path, '/home/two words.txt');
+  assert.deepEqual(seen.asked.slice(0, 2), ['/home/Anna\u2019s.txt', '@types/at.txt']);
+  assert.equal(JSON.parse(seen.asked[2]).path, '/home/two\u3000words.txt');
   assert.equal(seen.asked[3], 'at.txt');
   assert.deepEqual(
     seen.results.filter((_, at) => at !== 2),
-    ['curly', 'plain', 'plain', 'written']
+    ['curly', 'typed', 'plain', 'written']
   );
 });
 

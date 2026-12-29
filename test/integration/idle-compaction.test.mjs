@@ -163,3 +163,48 @@ test('idle watches: a cone whose chat is cleared while another cone is watched g
   assert.deepEqual(seen.again, kinds);
   assert.deepEqual(seen.others, kinds);
 });
+
+test('a long conversation whose model thinks for longer than the reserved tokens is summarised, and goes on', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const seen = await staged(page, 'a summary after long thinking', async () => {
+    const quiet = { memory: { extract: false }, compaction: { idleMinutes: 0 } };
+    await window.write('/home/.pi/agent/settings.json', JSON.stringify(quiet));
+    const { bootKernel } = await import('/kernel.js');
+    await import('/dist-test/page.js');
+    const kernel = await bootKernel();
+    const params = new URLSearchParams([
+      ['thinks', '30000'],
+      ...['Read it.', 'Read more.', 'Summary of the chat.', 'Still here.'].map((text) => [
+        'answer',
+        text,
+      ]),
+    ]);
+    const owner = await startTracked({
+      worker: () => new Worker(`/dist-test/main-worker.js?${params}`, { type: 'module' }),
+      kernel: { connect: () => kernel.connect() },
+    });
+    const connection = await owner.connect();
+    const long = `Read this. ${'Long. '.repeat(16000)}`;
+    await connection.prompt(long);
+    await connection.prompt(long);
+    await connection.control.compact(null, BACKGROUND_CONTEXT);
+    const live = () => connection.transcript.value?.docs?.['pi.live'];
+    const summary = () =>
+      connection.transcript.value?.entries.find((entry) => entry.kind === 'pi.compaction');
+    await when(
+      [connection.transcript],
+      () => summary() || live()?.compactionFailure,
+      'the end of the compaction'
+    );
+    const out = { failed: live()?.compactionFailure?.error ?? null };
+    out.summary = JSON.stringify(summary() ?? null);
+    out.answer = await connection.prompt('Are you there?');
+    await owner.release();
+    return out;
+  });
+  assert.equal(seen.failed, null);
+  assert.match(seen.summary, /Summary of the chat\./);
+  assert.equal(seen.answer, 'Still here.');
+});

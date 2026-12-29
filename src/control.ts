@@ -737,7 +737,9 @@ export function createAgentControl(
     async unqueue(agentId, id, context) {
       return withdraw(await conversationFor(agentId, context), id, context);
     },
-    abort: (context) => current().abort(context),
+    async abort(context) {
+      await current().abort(context);
+    },
     ...compactControl(current, conversationFor, shown),
     reset: async (handoff, context) => current().reset(await scrubInput(handoff, context), context),
     resolveLick: (lickId, state, context) => decide(null, lickId, state, context),
