@@ -197,12 +197,12 @@ Context files load on every request: `~/.pi/agent/AGENTS.md`, then an `AGENTS.md
 
 #### Dreams
 
-When a cone has been quiet for `dream.idleMinutes`, it dreams. A **memory dream** tidies its `MEMORY.md`. A **knowledge-base dream** files what the cone learned into your notes: its [llm-wiki](https://github.com/ai-ecoverse/skills/tree/main/skills/llm-wiki) folder, or the folders you list in `dream.bundles`. A folder of your computer counts only once you list it there. A listed folder in a home, or a link there, must lead to a folder of that home's user.
+When a cone has been quiet for `dream.idleMinutes`, it dreams. A **memory dream** tidies its `MEMORY.md`. A **knowledge-base dream** files what the cone learned into your notes: its [llm-wiki](https://github.com/ai-ecoverse/skills/tree/main/skills/llm-wiki) folder, or the folders you list in `dream.bundles`. A folder of your computer counts only once you list it there. A listed folder in a home must belong to that home's user.
 
 - **Turn it off** in `settings.json`: `"dream": { "bundles": [] }` stops the filing, `"memory": false` there the tidying, and `"idleMinutes": 0` both. `memory dream` starts one now.
 - **Your rules come first.** Say in the folder's `index.md` what it is about, and there or in a `WIKI.md` how to name, file and link notes.
-- **Old versions are kept.** What a dream changed or removed stays saved for 30 days, at most ten dreams and 100 MB per folder. A file you changed meanwhile stays as you left it.
-- **When something fails,** run `memory dreams`: it says what happened, where the old files are and how to get one back. The next dream tries again. If a folder is too large (15 minutes to copy), list a smaller one.
+- **Old versions are kept.** What a dream changed or removed stays saved for 30 days, at most ten dreams and 100 MB per folder. A file you changed meanwhile stays.
+- **When something fails,** run `memory dreams`: it says what happened and how to restore old files. The next dream tries again. If copying a folder takes over 15 minutes, list a smaller one.
 - **What it needs:** kernel users set to `enforce`, and a browser where SLICC can cut its programs off from the network. Otherwise your notes aren't touched, and the cone gets a warning.
 - **What it may do:** read what its cone can read, write only to that folder, and use simple file commands and `wiki`, without secrets. `dream.allow` (`{ "tools": [...], "commands": [...] }`, names to add or `-name` to remove) changes that. An MCP tool you add could send out what it reads. `dream.model` picks its model.
 
