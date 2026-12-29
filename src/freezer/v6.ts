@@ -13,7 +13,7 @@ import { createState, type State } from '../state.ts';
 import { TITLE_TURNS } from '../titles/extension.ts';
 import { IMPORTS_DIR } from './paths.ts';
 import { Journal, sweep, type Undoing } from './v6-journal.ts';
-import { type Notes, place, reportOf } from './v6-place.ts';
+import { handOverHomes, type Notes, place, reportOf } from './v6-place.ts';
 import {
   checkLicks,
   checkManifest,
@@ -147,7 +147,7 @@ export type Unit = {
   record: boolean;
   suffix: string;
   home: string;
-  roots: Set<string>;
+  staged: Set<string>;
   files: Map<string, string>;
 };
 
@@ -600,7 +600,7 @@ function draft(
     record: true,
     suffix: '',
     home: '',
-    roots: new Set(),
+    staged: new Set(),
     files: new Map(),
   };
 }
@@ -972,6 +972,7 @@ async function importOpened(
       parsed,
       writer,
       stage,
+      homes: `${own}/homes`,
       date,
       notes,
       show: options.show,
@@ -984,6 +985,7 @@ async function importOpened(
       if (dir) await writer.remember([...opened.sources.values()]);
       await place(run);
       await settled(opened, run.at, writer);
+      await handOverHomes(run);
       made = await commit(deps, opened, parsed.units, now, context);
     } catch (error) {
       keep = !(await writer.rollback());
@@ -1032,7 +1034,12 @@ async function sourceOf(
 }
 
 function undoing(deps: ImportDeps): Undoing {
-  return { env: deps.env, users: deps.users, state: () => deps.agents.state() };
+  return {
+    env: deps.env,
+    users: deps.users,
+    envOf: deps.envOf,
+    state: () => deps.agents.state(),
+  };
 }
 
 export interface Importer {
