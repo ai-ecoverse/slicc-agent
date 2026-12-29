@@ -11,6 +11,7 @@ import {
   copyOf,
   type From,
   filesIn,
+  isOpen,
   makeCopy,
   mounted,
   removeCopy,
@@ -24,6 +25,7 @@ import {
   coneProblem,
   type DreamKernel,
   hasWiki,
+  listedProblem,
   type Problem,
   reach,
   restoreScript,
@@ -103,7 +105,9 @@ async function siteOf(
     };
   const reached = await reach(shell, bundle.root, context);
   if ('problem' in reached) return reached;
-  const theirs = owned ? null : coneProblem(reached.root, reached.owner, job.cone);
+  const theirs = owned
+    ? await listedProblem(shell, bundle.root, reached, context)
+    : coneProblem(reached.root, reached.owner, job.cone);
   if (theirs) return { problem: theirs, kind: 'not its own' };
   const outside = await mounted(kernel.root, reached.root, context);
   if (outside && !owned)
@@ -274,6 +278,37 @@ export async function tidyCopy(
   await run(kernel.root, script, BACKGROUND_CONTEXT).catch(() => undefined);
 }
 
+async function movedFrom(
+  kernel: DreamKernel,
+  input: DreamInput,
+  copy: Copy,
+  context: Context
+): Promise<string | null> {
+  if (!(await isOpen(kernel.root, copy, context))) return null;
+  const now = await siteOf(kernel, input, context);
+  if ('problem' in now) return now.kind === 'not its own' ? now.problem : null;
+  const { live, owner } = now.from;
+  if (live === copy.live && (!copy.owner || owner === copy.owner)) return null;
+  return `${input.root} is another folder now`;
+}
+
+async function landedAt(
+  kernel: DreamKernel,
+  input: DreamInput,
+  copy: Copy,
+  outcome: Outcome
+): Promise<Settled> {
+  const moved =
+    outcome.state === 'done' ? await movedFrom(kernel, input, copy, BACKGROUND_CONTEXT) : null;
+  if (!moved) return landed(kernel.root, copy, outcome);
+  const note = `the dream's changes weren't written to ${copy.live}: ${moved}. ${AGAIN}`;
+  return {
+    ...(await landed(kernel.root, copy, { state: 'failed', note })),
+    kept: true,
+    problem: 'writing',
+  };
+}
+
 export async function landCopy(
   kernel: DreamKernel | undefined,
   input: DreamInput | undefined,
@@ -286,7 +321,7 @@ export async function landCopy(
   let settled: Settled;
   try {
     known = await resultOf(kernel.root, copy, input.id, BACKGROUND_CONTEXT);
-    settled = known ?? (await landed(kernel.root, copy, outcome));
+    settled = known ?? (await landedAt(kernel, input, copy, outcome));
   } catch (error) {
     settled = unlanded(copy, error as Error);
   }

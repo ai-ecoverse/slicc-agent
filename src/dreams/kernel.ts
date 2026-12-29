@@ -4,6 +4,7 @@ import type { UsersMode } from '../kernel/accounts.ts';
 import type { KernelClient, KernelFs } from '../kernel/client.ts';
 import { type EnvRoute, quote, SliccKernelEnv } from '../kernel/env.ts';
 import type { UserClients } from '../kernel/users.ts';
+import { ROOT_USER } from '../layout.ts';
 import { textHash } from '../memory/origin.ts';
 
 export const DREAM_USER = 'dream-';
@@ -126,6 +127,26 @@ export function coneProblem(root: string, owner: string, cone: string): string |
     return `${root} is outside cone ${cone}'s home: a bundle elsewhere must be one the owner lists in dream.bundles`;
   if (owner !== cone) return `${root} belongs to ${owner}, not to cone ${cone}`;
   return null;
+}
+
+export async function listedProblem(
+  shell: Shell,
+  listed: string,
+  { root, owner }: { root: string; owner: string },
+  context: Context
+): Promise<string | null> {
+  const paths = [...ancestors(listed), listed].map(quote).join(' ');
+  const { code, out } = await run(shell, `stat -c %U -- ${paths}`, context);
+  const names = out.split('\n').filter(Boolean);
+  if (code !== 0) return `${listed} can't be looked at`;
+  const home = /^\/home\/([^/]+)\//.exec(listed)?.[1];
+  const other = [...(home ? [home] : []), ...names.filter((name) => name !== ROOT_USER)].find(
+    (name) => name !== owner
+  );
+  if (!other) return null;
+  if (root === listed)
+    return `${listed} belongs to ${owner}, not to ${other}: give the folder to ${other}, or list a folder of ${other}'s own in dream.bundles`;
+  return `${listed} leads to ${root}, which belongs to ${owner}, not to ${other}: list a folder of ${other}'s own in dream.bundles, or ${root} itself if you want dreams there`;
 }
 
 export function restoreScript(bundle: Bundle, root: string, owner: string): string {

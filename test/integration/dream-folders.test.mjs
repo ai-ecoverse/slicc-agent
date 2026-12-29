@@ -557,6 +557,109 @@ test("dreams: a dream for a bundle in the cone's home still files into it, and t
   assert.doesNotMatch(seen.members, /dream-/);
 });
 
+test("dreams: a listed folder in a cone's home that is a link to a folder of another user or of root gets no dream, and memory dreams says why", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(folders);
+  await page.goto('/');
+  const row = '^(done|failed)\tcone\tkb /home/cone/kb\t';
+  const seen = await staged(
+    page,
+    'the links to other folders',
+    async (given) => {
+      await window.bootFolder(given);
+      const out = async (command, user) => (await window.sh(command, user)).stdout;
+      const state = () => out('cd / && stat -c "%n %U %a" home/other/notes/* srv/notes/*');
+      await window.sh('mkdir -m 700 ~/notes && echo theirs > ~/notes/old.md', 'other');
+      await window.sh('mkdir -p -m 700 /srv/notes && echo roots > /srv/notes/old.md');
+      const before = await state();
+      const rows = [];
+      for (const to of ['/home/other/notes', '/srv/notes']) {
+        await window.sh(`rm -f ~/kb && ln -s ${to} ~/kb`, 'cone');
+        await window.sh('memory dream', 'cone');
+        await window.dreamt(rows.length ? `${given.row}(?!.*/home/other/)` : given.row, {
+          idle: true,
+        });
+        rows.push((await window.dreams()).trim());
+      }
+      const asked = await window.dreamResults();
+      const after = await state();
+      await window.owner.release();
+      return { before, rows, asked, after };
+    },
+    {
+      steps: [
+        tool('bash', { command: 'cat old.md; echo new > new.md' }),
+        { answer: 'Filed.' },
+        { answer: 'Noted.' },
+        { answer: 'Noted.' },
+      ],
+      prepare: folderSettings([], '/home/cone/kb'),
+      row,
+    }
+  );
+  const [other, root] = seen.rows;
+  assert.match(
+    other,
+    /^failed\tcone\tkb \/home\/cone\/kb\t\S+\t\/home\/cone\/kb leads to \/home\/other\/notes, which belongs to other, not to cone: list a folder of cone's own in dream\.bundles/m
+  );
+  assert.match(
+    root,
+    /\t\/home\/cone\/kb leads to \/srv\/notes, which belongs to root, not to cone:/
+  );
+  assert.deepEqual(seen.asked, []);
+  assert.equal(seen.after, seen.before);
+});
+
+test("dreams: a listed link in the cone's home to a mounted folder of the same cone is dreamt over, and if it leads to another folder at the end nothing is written to either", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.init(folders);
+  await page.goto('/');
+  const seen = await staged(
+    page,
+    'the link to the mounted folder',
+    async (given) => {
+      await window.bootFolder(given);
+      await window.pending[0].insert();
+      const out = async (command) => (await window.sh(command, 'cone')).stdout;
+      const state = () => out('cd ~/next && cat * && cd /mnt/kb/wiki && cat *');
+      await out(
+        'mkdir ~/next /mnt/kb/wiki && echo next > ~/next/a.md && echo old > /mnt/kb/wiki/a.md && ln -s /mnt/kb/wiki ~/kb'
+      );
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^done\tcone\tkb /home/cone/kb\t', { idle: true });
+      const first = await state();
+      await window.closeGate('looked');
+      await window.sh('memory dream', 'cone');
+      await window.atWork('cat /var/lib/slicc/agent/dreams/*/bundle/c.md', 'c\n', 'dream at work');
+      await out('ln -sfn ~/next ~/kb');
+      await window.openGate('looked');
+      await window.dreamt('^failed\tcone\tkb /home/cone/kb\t');
+      const listed = await window.dreams();
+      const second = await state();
+      await window.owner.release();
+      return { first, listed, second };
+    },
+    {
+      steps: [
+        tool('bash', { command: 'echo b > b.md' }),
+        { answer: 'Filed.' },
+        tool('bash', { command: 'echo c > c.md; cat /tmp/looked' }),
+        { answer: 'Filed.' },
+        { answer: 'Noted.' },
+      ],
+      prepare: folderSettings([], '/home/cone/kb'),
+    }
+  );
+  assert.equal(seen.first, 'next\nold\nb\n');
+  assert.equal(seen.second, seen.first);
+  assert.match(
+    seen.listed,
+    /^failed\tcone\tkb \/home\/cone\/kb\t\S+\tthe dream's changes weren't written to \/mnt\/kb\/wiki: \/home\/cone\/kb is another folder now\. The next dream files these turns again\./m
+  );
+});
+
 test("dreams: a dream for a bundle in the cone's home changes no owner, group or mode of what was there, and no group's members, also when the worker restarts in the middle", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
