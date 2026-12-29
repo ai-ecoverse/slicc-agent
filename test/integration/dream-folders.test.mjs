@@ -854,7 +854,7 @@ test("dreams: when SLICC stops while it copies a folder, a command of that copy 
       await window.atWork('ls /tmp/at-late', '/tmp/at-late\n', 'the held command');
       await window.owner.restart();
       const at = '/var/lib/slicc/agent/dreams/*';
-      await window.atWork(`[ -e ${at}/ready ] && echo there`, 'there\n', 'the next copy');
+      await window.atWork(`stat -c %a ${at}/bundle/..`, '710\n', 'the next copy');
       const before = (await window.sh(`cd ${at}/bundle/.. && stat -c "%a %n" . *`)).stdout;
       await window.openGate('late');
       await window.atWork('ls /tmp/late-over', '/tmp/late-over\n', 'the end of the command');
