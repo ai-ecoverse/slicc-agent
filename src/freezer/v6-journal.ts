@@ -21,6 +21,7 @@ export type Header = { key: string; at: number; cones: string[]; source: string 
 export type Undoing = {
   env: ExecutionEnv;
   users?: Pick<KernelUsers, 'remove'> | undefined;
+  envOf?: ((cone: string) => Promise<ExecutionEnv | undefined>) | undefined;
   state: () => Readonly<AgentsState>;
 };
 
@@ -103,25 +104,49 @@ async function gone(env: ExecutionEnv, path: string, recursive = true): Promise<
   return removed.ok || (await exists(env, path)) === false;
 }
 
+const IN_CONE = /^\/home\/(cone(?:-\d+)?)\//;
+
+async function ownEnv(deps: Undoing, path: string): Promise<ExecutionEnv | undefined> {
+  const cone = IN_CONE.exec(path)?.[1];
+  return cone && deps.envOf ? deps.envOf(cone) : deps.env;
+}
+
+async function direct(env: ExecutionEnv, path: string): Promise<boolean> {
+  const real = await env.canonicalPath(path, BACKGROUND_CONTEXT);
+  return real.ok && real.value === path;
+}
+
 async function undoStep(deps: Undoing, step: Step, owners: Map<string, string[]>) {
   const { env } = deps;
-  if ('made' in step) return gone(env, step.made);
+  if ('made' in step) {
+    const own = await ownEnv(deps, step.made);
+    return own !== undefined && gone(own, step.made);
+  }
   if ('file' in step) {
-    if (step.backup === null) return gone(env, step.file, false);
+    const own = await ownEnv(deps, step.file);
+    if (!own) return false;
+    if (step.backup === null) return gone(own, step.file, false);
     const old = await bytesOf(env, step.backup);
-    return old !== null && done(await env.writeFile(step.file, old, BACKGROUND_CONTEXT));
+    return old !== null && done(await own.writeFile(step.file, old, BACKGROUND_CONTEXT));
   }
   if ('moved' in step) {
     const there = await exists(env, step.moved);
     const to = await exists(env, step.to);
     if (there === undefined || to === undefined) return false;
     if (!there && !to) return true;
-    const back = there || done(await env.renameFile(step.to, step.moved, BACKGROUND_CONTEXT));
+    const back =
+      there ||
+      ((await direct(env, step.to)) &&
+        done(await env.renameFile(step.to, step.moved, BACKGROUND_CONTEXT)));
     if (back && step.mode) owners.set(step.mode, [...(owners.get(step.mode) ?? []), step.moved]);
     return back;
   }
-  if (step.backup === null)
-    return done(await env.exec(`crontab -u ${quote(step.cron)} -r`, undefined, BACKGROUND_CONTEXT));
+  if (step.backup === null) {
+    const user = quote(step.cron);
+    const drop = `! id -u ${user} >/dev/null 2>&1 || crontab -u ${user} -r`;
+    const ran = await env.exec(drop, undefined, BACKGROUND_CONTEXT);
+    return ran.ok && ran.value.exitCode === 0;
+  }
   const old = await bytesOf(env, step.backup);
   return (
     old !== null &&
@@ -139,7 +164,7 @@ async function chownAll(env: ExecutionEnv, owners: Map<string, string[]>) {
         .map(quote)
         .join(' ');
       const ran = await env.exec(
-        `chown ${quote(owner)} -- ${list} && chmod ${quote(mode)} -- ${list}`,
+        `chown -h ${quote(owner)} -- ${list} && chmod ${quote(mode)} -- ${list}`,
         undefined,
         BACKGROUND_CONTEXT
       );
@@ -167,11 +192,16 @@ async function removeCone(deps: Undoing, cone: string) {
 export async function undo(deps: Undoing, header: Header, steps: readonly Step[]) {
   const owners = new Map<string, string[]>();
   let all = true;
-  for (const step of [...steps].reverse())
-    all = (await undoStep(deps, step, owners).catch(fails)) && all;
+  const back = [...steps].reverse();
+  const undone = async (list: readonly Step[]) => {
+    for (const step of list) all = (await undoStep(deps, step, owners).catch(fails)) && all;
+  };
+  await undone(back.filter((step) => 'cron' in step));
+  const cones = header.cones.filter((cone) => !named(deps.state(), cone));
+  for (const cone of cones) await deps.users?.remove(cone, { keepHome: true }).catch(fails);
+  await undone(back.filter((step) => !('cron' in step)));
   all = (await chownAll(deps.env, owners).catch(fails)) && all;
-  for (const cone of header.cones)
-    if (!named(deps.state(), cone)) all = (await removeCone(deps, cone)) && all;
+  for (const cone of cones) all = (await removeCone(deps, cone)) && all;
   return all;
 }
 

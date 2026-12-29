@@ -150,21 +150,32 @@ export class Writer {
     if (failed) throw new ImportError(`${command.split(' ')[0]}: ${failed}`);
   }
 
+  async handOver(from: string, to: string): Promise<void> {
+    this.check();
+    await this.direct(to);
+    if (await this.exists(to))
+      throw new ImportError(`${to} is already there, so the import can't put its files in place`);
+    await this.journal.log({ moved: from, to, mode: null }, this.context);
+    done(await this.env.renameFile(from, to, this.context), to);
+  }
+
   rollback(): Promise<boolean> {
     return this.journal.rollback();
   }
 }
 
-export async function ownTree(writer: Writer, user: string, home: string, roots: Iterable<string>) {
-  for (const root of roots) {
-    const parents: string[] = [];
-    for (let at = root.lastIndexOf('/'); at > home.length; at = root.lastIndexOf('/', at - 1))
-      parents.push(quote(root.slice(0, at)));
-    const owner = quote(`${user}:${user}`);
-    const lift = parents.length
-      ? `chown ${owner} ${parents.join(' ')} && chmod 700 ${parents.join(' ')} && `
-      : '';
-    await writer.sh(`${lift}chown -R ${owner} ${quote(root)} && chmod -R u=rwX,go= ${quote(root)}`);
+export async function handOver(
+  writer: Writer,
+  user: string,
+  from: string,
+  home: string,
+  names: Iterable<string>
+) {
+  const owner = quote(`${user}:${user}`);
+  for (const name of names) {
+    const staged = `${from}/${name}`;
+    await writer.sh(`chown -hR ${owner} ${quote(staged)} && chmod -R u=rwX,go= ${quote(staged)}`);
+    await writer.handOver(staged, `${home}/${name}`);
   }
 }
 
