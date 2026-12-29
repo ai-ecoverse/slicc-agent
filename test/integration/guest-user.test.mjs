@@ -685,6 +685,56 @@ test("a guest's read of one of the owner's files asks a person with the path it 
   );
 });
 
+test("a guest's read of an owner's file whose name is spelled another way asks with the file's real name and opens it, one in a linked folder is refused as linked, and the owner still opens a screenshot in a picked folder", async (t) => {
+  const page = await chrome.page(t);
+  const read = (path) => tool('read', { path });
+  await boot(page, {
+    steps: [
+      read("/home/cone/docs/Anna's.txt"),
+      read('@/home/cone/docs/at.txt'),
+      read("/mnt/Anna's/a.txt"),
+      read('/home/cone/docs/none.txt'),
+      answer('Guest done.'),
+      read('/mnt/picked/Shot 1 PM.txt'),
+      answer('Owner done.'),
+    ],
+    prepare: ["mkdir ~/docs; echo curly > ~/docs/'Anna\u2019s.txt'; echo plain > ~/docs/at.txt"],
+  });
+  const seen = await staged(page, 'other spellings', async () => {
+    const { ask, allow, said, results, allowed, root, kernel, as, media, model } = r;
+    const { uid, gid } = (await kernel.users.list()).find(({ name }) => name === 'cone');
+    const options = { uid: String(uid), gid: String(gid) };
+    const linked = '/mnt/Anna\u2019s';
+    await root(`mkdir '${linked}'`);
+    await kernel.mount({ type: 'hostfs', source: 'device/a', target: linked, options });
+    await kernel.mount({ type: 'fsa', source: 'none', target: '/mnt/picked', options });
+    for (const medium of media) await medium.insert?.(r.picked);
+    await as('cone', `echo far > '${linked}/a.txt'; echo shot > '/mnt/picked/Shot 1\u202fPM.txt'`);
+    await ask('Anna', 'Read them.');
+    for (let count = 0; count < 3; count++) await allow();
+    await said('Guest done.');
+    await model.agent.send(model.agent.active(), 'And me?');
+    await said('Owner done.');
+    const cards = model.agent
+      .messages('cone')
+      .flatMap((message) => message.parts ?? [])
+      .filter((part) => part.type === 'tool')
+      .map((part) => part.tool.input);
+    const out = { results: results(), cards, asked: allowed.map((item) => item.summary) };
+    await r.stop();
+    return out;
+  });
+  const docs = '/home/cone/docs';
+  assert.deepEqual(seen.asked, [`${docs}/Anna\u2019s.txt`, `${docs}/at.txt`, `${docs}/none.txt`]);
+  const [curly, plain, linked, none, shot] = seen.results;
+  assert.equal(curly, 'curly\n');
+  assert.equal(plain, 'plain\n');
+  assert.match(linked, /Files in a linked folder can't be read/);
+  assert.match(none, /There is no such file/);
+  assert.equal(shot, 'shot\n');
+  assert.equal(seen.cards[0], `${docs}/Anna\u2019s.txt`);
+});
+
 const help = {
   kernel: ['Reload SLICC.'],
   bios: [],

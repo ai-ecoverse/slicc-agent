@@ -169,10 +169,11 @@ function shownRan(ran: Ran, show: Show): Ran {
 
 function shownDetails(details: unknown, show: Show): Json | undefined {
   const ran = ranOf(details);
-  const patch = (details as Json | null | undefined)?.patch;
+  const { patch, path } = (details ?? {}) as Json;
   const shown = {
     ...(ran ? { [RAN_KEY]: shownRan(ran, show) } : {}),
     ...(typeof patch === 'string' ? { patch: show(patch) } : {}),
+    ...(typeof path === 'string' ? { path: show(path) } : {}),
   };
   return Object.keys(shown).length ? shown : undefined;
 }

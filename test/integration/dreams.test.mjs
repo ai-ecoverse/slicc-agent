@@ -696,6 +696,52 @@ test("dreams: for a bundle in the cone's home or elsewhere, a dream's bash runs 
   );
 });
 
+test('dreams: write and edit change only the bundle however the path is spelled, and read finds a file of the cone whose name has a curly apostrophe or a narrow space', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const steps = [
+    tool('write', { path: '@/tmp/new.md', content: 'x' }),
+    tool('edit', { path: '@/tmp/open.md', edits: [{ oldText: 'seed', newText: 'changed' }] }),
+    tool('write', { path: 'in.md', content: 'inside' }),
+    tool('edit', { path: 'in.md', edits: [{ oldText: 'inside', newText: 'edited' }] }),
+    tool('read', { path: "/home/cone/Anna's.md" }),
+    tool('read', { path: '/home/cone/Shot 1 PM.md' }),
+    { answer: 'Filed.' },
+  ];
+  const seen = await staged(
+    page,
+    'the spellings',
+    async (given) => {
+      await window.boot(given.steps, 'enforce', given.prepare);
+      await when(
+        [every(200)],
+        async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+        'the cone user'
+      );
+      await window.sh(
+        "mkdir ~/kb && echo curly > ~/'Anna\u2019s.md' && echo narrow > ~/'Shot 1\u202fPM.md'",
+        'cone'
+      );
+      await window.sh('echo seed > /tmp/open.md; chmod 666 /tmp/open.md');
+      await window.sh('memory dream', 'cone');
+      await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
+      const [results] = await window.dreamResults();
+      const files = await window.sh('cat /tmp/open.md /home/cone/kb/in.md; ls /tmp/new.md');
+      await window.owner.release();
+      return { results, files: files.stdout };
+    },
+    { steps, prepare: bundles('/home/cone/kb') }
+  );
+  const [write, edit, wrote, edited, curly, narrow] = seen.results;
+  for (const refused of [write, edit]) assert.match(refused, /This dream writes only under/);
+  assert.equal(seen.files, 'seed\nedited');
+  assert.match(wrote, /^Wrote in\.md/);
+  assert.match(edited, /^Edited in\.md/);
+  assert.equal(curly, 'curly\n');
+  assert.equal(narrow, 'narrow\n');
+});
+
 test("dreams: outside the bundle, a dream's read tool follows a link to a regular file and refuses what leads into /proc or /dev and a pipe, without hanging", async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);

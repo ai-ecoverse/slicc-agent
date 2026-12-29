@@ -42,6 +42,7 @@ import { COPILOT, COPILOT_BASES, copilotFetch } from './copilot.ts';
 import { dreamKernel } from './dreams/kernel.ts';
 import type { DreamEnv } from './dreams/state.ts';
 import { type PiExtensions, setupPiExtensions } from './extensions/index.ts';
+import { filePaths } from './files/opens.ts';
 import { createTrust, type Trust } from './files/trust.ts';
 import { attachFreezer } from './freezer/index.ts';
 import { lateGelatiere } from './gelatiere/index.ts';
@@ -275,7 +276,12 @@ type Extended = { extensions: PiExtensions };
 async function openUnfrozen(
   options: AgentWorkerOptions,
   { choosable: chosen }: { choosable: Choosable },
-  { models, registry, extensions }: Pick<AgentOptions, 'models' | 'registry'> & Extended,
+  {
+    models,
+    registry,
+    paths,
+    extensions,
+  }: Pick<AgentOptions, 'models' | 'registry' | 'paths'> & Extended,
   base: Pick<AgentOptions, 'model' | 'env'>,
   cleared: (harness: Harness) => Promise<void>
 ): Promise<Agent> {
@@ -284,6 +290,7 @@ async function openUnfrozen(
     ...base,
     models,
     registry,
+    paths,
     storage,
     conversationCreated: unfreezeCreated(chosen),
     beforeResume: async (harness, using) => {
@@ -411,9 +418,10 @@ export async function modelsOf(
   };
 }
 
-export function baseRegistry(facts: Awaited<ReturnType<typeof factsOf>>) {
+export function baseRegistry(facts: Awaited<ReturnType<typeof factsOf>>, paths = filePaths()) {
   const registry = createRegistry();
   registry.install(CodingTools);
+  registry.install(paths.extension);
   registry.install(sliccPrompt(facts));
   const read = (CodingTools.tools as readonly ToolRegistration[]).find(
     (tool) => tool.name === 'read'
@@ -464,7 +472,10 @@ async function prepare(
     transport,
     version: facts.version,
   });
-  const registry = baseRegistry(facts);
+  const paths = filePaths();
+  const registry = baseRegistry(facts, paths);
+  const extensions = await piExtensions(registry, kernel.home, options.piExtensions);
+  registry.install(paths.again);
   return {
     names,
     native,
@@ -473,7 +484,8 @@ async function prepare(
     ...made,
     reach: transportReach(kernel.client),
     registry,
-    extensions: await piExtensions(registry, kernel.home, options.piExtensions),
+    paths,
+    extensions,
   };
 }
 

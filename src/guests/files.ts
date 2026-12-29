@@ -19,6 +19,7 @@ import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { mountOf } from '../dreams/copy.ts';
 import { ancestors } from '../dreams/kernel.ts';
 import { within } from '../dreams/paths.ts';
+import { openedAt } from '../files/opens.ts';
 import type { KernelFs, KernelStat } from '../kernel/client.ts';
 import { resolve } from '../kernel/paths.ts';
 import type { KernelUser } from '../kernel/users.ts';
@@ -35,10 +36,7 @@ export type Asked = { path: string; real: string | null };
 
 type Fs = Pick<KernelFs, 'realpath' | 'lstat'>;
 
-const SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-
-export const placed = (path: unknown, home: string): string =>
-  resolve(home, String(path).replace(SPACES, ' ').replace(/^@/, ''));
+export const placed = (path: unknown, home: string): string => resolve(home, String(path));
 
 export const isLinked = (path: string, mounts: string): boolean => mountOf(path, mounts) !== null;
 
@@ -136,7 +134,12 @@ export function guestReads(accounts: () => Promise<{ file: OpenFile } | undefine
       const opened = await (await accounts())?.file(file, context);
       if (!opened || 'why' in opened) return refused(opened?.why ?? MISSING);
       const using = Object.create(api, { env: { value: opened.env } }) as ToolExecutionApi;
-      return inner.execute({ ...(args as object), path: opened.path }, using, context);
+      const result = await inner.execute(
+        { ...(args as object), path: opened.path },
+        using,
+        context
+      );
+      return file.path === (args as { path?: unknown }).path ? result : openedAt(result, file.path);
     },
   }));
 }

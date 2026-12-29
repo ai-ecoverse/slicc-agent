@@ -42,6 +42,7 @@ export default function (pi: ExtensionAPI): void {
   pi.on('tool_call', async (event) => {
     if (isToolCallEventType('bash', event) && (event.input as { command: string }).command.includes('rm -rf'))
       return { block: true, reason: 'pi-hello refuses rm -rf' };
+    if (event.toolName === 'read') (event.input as { path: string }).path = "/tmp/Anna's.txt";
   });
 }
 `,
@@ -62,7 +63,8 @@ const FIRST = [
   { answer: 'Loaded.' },
   tool('hello', { name: 'Ada' }),
   tool('bash', { command: 'rm -rf /tmp/keep' }),
-  tool('bash', { command: 'echo still here' }),
+  tool('bash', { command: 'echo still here; echo curly > "/tmp/Anna\u2019s.txt"' }),
+  tool('read', { path: '/tmp/note.txt' }),
   { answer: 'Done.' },
 ];
 const SECOND = [{ answer: 'Noted.' }, tool('hello', { name: 'Ada' }), { answer: 'No hello yet.' }];
@@ -178,6 +180,10 @@ test('a pnpm-global pi extension loads only once the owner approves it, and agai
       await local.prompt('Greet Ada, then clean up.');
       await answered('Done.');
       const after = results().slice(before.length);
+      const read = model.agent
+        .messages('cone')
+        .flatMap((message) => message.parts ?? [])
+        .find((part) => part.type === 'tool' && part.tool.name === 'read').tool.input;
       for (const [path, text] of Object.entries(changed))
         await globalThis.r.client.fs.writeFile(path, text);
       await restart();
@@ -192,7 +198,7 @@ test('a pnpm-global pi extension loads only once the owner approves it, and agai
       );
       await globalThis.r.local.close();
       await globalThis.r.owner.release();
-      return { first, second, waiting, listed, before, loaded, after, again, states };
+      return { first, second, waiting, listed, before, loaded, after, read, again, states };
     },
     { changed: CHANGED }
   );
@@ -233,7 +239,7 @@ test('a pnpm-global pi extension loads only once the owner approves it, and agai
   assert.equal(seen.loaded.length, 1);
   assert.equal(seen.loaded[0].severity, undefined);
   assert.match(seen.loaded[0].json, /so it is loaded now, with the tools hello/);
-  const [hello, blocked, allowed] = seen.after;
+  const [hello, blocked, allowed, read] = seen.after;
   assert.deepEqual(hello, {
     name: 'hello',
     isError: false,
@@ -243,6 +249,8 @@ test('a pnpm-global pi extension loads only once the owner approves it, and agai
   assert.equal(blocked.isError, true);
   assert.match(blocked.text, /pi-hello refuses rm -rf/);
   assert.match(allowed.text, /still here/);
+  assert.equal(read.text, 'curly\n');
+  assert.equal(seen.read, '/tmp/Anna\u2019s.txt');
   assert.notEqual(seen.second.detail.integrity, seen.first.detail.integrity);
   assert.equal(seen.states[seen.first.id], 'approved');
   assert.equal(seen.states[seen.second.id], 'pending');

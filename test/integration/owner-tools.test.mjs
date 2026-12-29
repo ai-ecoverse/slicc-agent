@@ -197,6 +197,60 @@ test("with owner.tools off the owner's tool calls file nothing; with user each w
   ]);
 });
 
+test('Always on a file call holds for the file it was given for: once another spelling of the name is the one there, the call asks again and shows that file', async (t) => {
+  const page = await chrome.page(t);
+  const read = (path) => ({ tool: { name: 'read', args: { path } } });
+  await boot(page, {
+    steps: [
+      bash('mkdir -p /tmp/kept; echo straight > "/tmp/kept/Anna\'s.txt"'),
+      read("/tmp/kept/Anna's.txt"),
+      answer('One.'),
+      read("/tmp/kept/Anna's.txt"),
+      bash('cd /tmp/kept; rm "Anna\'s.txt"; echo curly > "Anna\u2019s.txt"'),
+      read("/tmp/kept/Anna's.txt"),
+      read('/tmp/kept/none.txt'),
+      answer('Two.'),
+    ],
+  });
+  const seen = await staged(page, 'an Always rule on a file', async () => {
+    const { until, open, policy, prompt, said, results, decide } = globalThis.r;
+    const { model } = await open();
+    await policy('user');
+    await prompt('Read it.');
+    await decide('once');
+    const asked = [(await decide('always')).summary];
+    await until(() => said().includes('One.'), 'the first run');
+    await prompt('And again.');
+    await decide('once');
+    asked.push((await decide('once')).summary, (await decide('once')).summary);
+    await until(() => said().includes('Two.'), 'the second run');
+    const cards = model.agent
+      .messages('cone')
+      .flatMap((message) => message.parts ?? [])
+      .filter((part) => part.type === 'tool' && part.tool.name === 'read')
+      .map(({ tool: { title, input, paths } }) => ({ title, input, paths }));
+    const out = { asked, cards, results: results() };
+    await globalThis.r.owner.release();
+    return out;
+  });
+  const straight = "/tmp/kept/Anna's.txt";
+  const curly = '/tmp/kept/Anna\u2019s.txt';
+  assert.deepEqual(seen.asked, [straight, curly, '/tmp/kept/none.txt']);
+  assert.deepEqual(
+    [1, 2, 4].map((at) => seen.results[at]),
+    ['straight', 'straight', 'curly']
+  );
+  assert.match(
+    seen.results[5],
+    /^<harness>\n\[error\] ENOENT: \/tmp\/kept\/none\.txt\n<\/harness>$/
+  );
+  assert.deepEqual(
+    seen.cards.map(({ input, paths }) => [input, ...paths]),
+    [straight, straight, curly, '/tmp/kept/none.txt'].map((path) => [path, path])
+  );
+  assert.match(seen.cards[2].title, /Anna\u2019s\.txt/);
+});
+
 test('with owner.tools agent and nobody there, the judge allows a level 1 call that fits the owner’s intent and denies a level 3 one with its reason', async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
