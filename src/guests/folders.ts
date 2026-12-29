@@ -66,6 +66,7 @@ export interface GuestFoldersOptions extends OwnerSideOptions {
     | 'aside'
     | 'busy'
     | 'inside'
+    | 'kept'
     | 'quiet'
     | 'room'
     | 'rooted'

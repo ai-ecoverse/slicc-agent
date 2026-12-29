@@ -91,10 +91,11 @@ const filled = async (fs: Pick<KernelFs, 'readdir'>, dir: string): Promise<boole
 export async function keep(
   copy: CopyRecord,
   from: Opened,
+  at: string,
   { plans, root, start, free }: KeepingOptions,
   context: Context
 ): Promise<boolean> {
-  const source = { ...from, home: `${from.home}/${copy.name}` };
+  const source = { ...from, home: at };
   const store = storeOf(copy.id);
   const plan: Plan = (await plans.read(copy.id)) ?? { files: [], links: [] };
   const base = baseOf(plan, copy);

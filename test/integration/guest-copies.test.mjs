@@ -1157,6 +1157,97 @@ test('only what is known to be deleted by the guest can be deleted for the owner
   assert.equal(seen.left, 'a.md\nc.md');
 });
 
+test("once a guest's programs have ended, no other program can change what the owner looks at or keeps of theirs, also in a folder they had opened to everybody, and also for a seat that ended before an update of SLICC", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page, {
+    guests: ['Anna', 'Ben'],
+    owner:
+      'mkdir -p ~/site/docs ~/own; for f in a b; do echo $f > ~/site/docs/$f.md; echo mine > ~/own/$f.md; done',
+  });
+  const seen = await staged(page, 'folders open to everybody', async () => {
+    const { port, as, give, ready, userOf, until, copy, local, kernel } = r;
+    const path = '/home/cone/site';
+    const out = {};
+    const anna = await userOf('Anna');
+    const ben = await userOf('Ben');
+    const home = `/home/${anna}`;
+    for (const label of ['Ben', 'Anna']) await give(label, path);
+    await ready('Ben', path);
+    const { id } = await ready('Anna', path);
+    const open = 'chmod 777 ~ ~/site ~/site/docs ~/notes';
+    await as(
+      anna,
+      `mkdir ~/notes; echo hers > ~/notes/n.md; for f in a b; do echo x >> ~/site/docs/$f.md; done; ${open}`
+    );
+    const holding = kernel.run(
+      [
+        'bash',
+        '-c',
+        `cd ${home}/site; exec 9< docs 8< ${home}/notes; echo > /tmp/held; until [ -e /tmp/done ]; do sleep 0.1; done`,
+      ],
+      { user: ben }
+    );
+    await until(async () => (await as('root', 'ls /tmp')).includes('held'), 'the open folders');
+    const swap = async (method, at) => {
+      if (method !== 'rename' || !at.endsWith('/docs/a.md') || out.swapped) return undefined;
+      out.swapped = await as(
+        ben,
+        `for dir in ${home}/site ${at.slice(0, -'/docs/a.md'.length)}; do cd $dir && mv docs was && ln -s /home/cone/own docs; done; for dir in /proc/[0-9]*/fd/9; do rm -f $dir/a.md; echo late > $dir/b.md; done`
+      );
+      return undefined;
+    };
+    r.broken = swap;
+    await port.takeBack(id);
+    await until(() => {
+      const { changes, note } = copy('Anna', path) ?? {};
+      return changes?.length === 2 || /changed meanwhile/.test(note);
+    }, 'what is kept');
+    out.kept = [];
+    for (const name of ['a', 'b'])
+      out.kept.push(
+        await port.look(id, `docs/${name}.md`).then(
+          ({ after }) => after,
+          ({ message }) => message
+        )
+      );
+    out.guest = await as(anna, 'ls ~; cat ~/notes/n.md; stat -c %U ~');
+    const row = () => r.port.list().find((one) => one.seat.id === 'seat-Anna' && !one.path);
+    const looked = async () => {
+      let tried = false;
+      r.broken = async (method, at) => {
+        if (method !== 'readFile' || at !== `${home}/notes/n.md` || tried) return undefined;
+        tried = true;
+        await as(ben, `cd ${home} && mv notes was && ln -s /home/cone/own notes`);
+        await as(ben, `for dir in /proc/[0-9]*/fd/8; do echo late > $dir/n.md; done`);
+        return undefined;
+      };
+      const { after } = await r.port.look(row().id, 'notes/n.md');
+      return [tried, after, await as('root', `cat ${home}/notes/n.md`)];
+    };
+    await local.control.guestRevoke('seat-Anna', BACKGROUND_CONTEXT);
+    await until(() => row()?.state === 'kept' && row().changes.length, 'the kept folder');
+    out.ended = await looked();
+    await r.stop();
+    await as(
+      'root',
+      `touch /tmp/done; rm -f /var/lib/slicc/agent/guests/*.closed; chown -hR ${anna} ${home}; chmod -R a+rwX ${home}`
+    );
+    await holding;
+    await r.start();
+    await until(() => r.port.list().some((one) => !one.path && one.changes.length), 'the old seat');
+    out.earlier = await looked();
+    out.owners = await as('cone', 'cat ~/own/*');
+    await r.stop();
+    return out;
+  });
+  assert.ok(seen.swapped !== undefined);
+  assert.deepEqual(seen.kept, ['a\nx\n', 'b\nx\n']);
+  assert.match(seen.guest, /^notes\nhers\nguest-/);
+  assert.deepEqual(seen.ended, [true, 'hers\n', 'hers']);
+  assert.deepEqual(seen.earlier, [true, 'hers\n', 'hers']);
+  assert.equal(seen.owners, 'mine\nmine');
+});
+
 test("when the owner takes a copy back while the guest's request is running, the request goes on and is told once that the copy is gone, and a next message is told if no request was running", async (t) => {
   const page = await chrome.page(t);
   await boot(page, {
@@ -1521,7 +1612,7 @@ test("a file or folder of the guest's that can't be read for a moment is never t
       );
     }
     const once = async (label, wanted, code, change) => {
-      const site = `/home/${users[label]}/site`;
+      const site = `/var/lib/slicc/agent/copies/${ids[label]}.taken`;
       let hit = false;
       r.broken = (method, at) => {
         if (hit || !wanted(method, at, site)) return undefined;

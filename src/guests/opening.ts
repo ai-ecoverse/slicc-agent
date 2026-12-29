@@ -4,6 +4,7 @@ import type { KernelClient } from '../kernel/client.ts';
 import type { KernelUser, UserClients } from '../kernel/users.ts';
 import { accountNamed, accountOf, isGuest } from './account.ts';
 import { within } from './clean-up.ts';
+import { LEFT_OPEN } from './closing.ts';
 import type { Around, Source } from './compare.ts';
 import type { SeatRecord } from './seats.ts';
 
@@ -18,6 +19,7 @@ export type Opened = Source & { client: KernelClient; kept: boolean };
 export interface Opening {
   files(seat: Seat, context: Context, making?: boolean): Promise<Opened | { why: string } | null>;
   rooted(seat: Pick<Seat, 'id'>): Promise<Opened | null>;
+  kept(seat: Pick<Seat, 'id'>): Promise<Opened | { why: string } | null>;
   quiet(seat: Pick<Seat, 'id'>): Promise<boolean>;
   room(seat: Pick<Seat, 'id'>, context: Context): Promise<number | undefined>;
   around(context: Context): Promise<Around>;
@@ -31,14 +33,16 @@ export interface OpeningOptions {
   root: KernelClient;
   users: Pick<UserClients, 'users' | 'supports'>;
   mounts(context: Context): Promise<string>;
+  close(home: string, key: string): Promise<unknown>;
   ended(seat: Seat, key: string): boolean;
   work(seat: Seat, context: Context): Promise<KernelClient>;
   why(seat: Seat, error: unknown, context: Context): string;
 }
 
 export function openingOf(options: OpeningOptions): Opening {
-  const { active, root, mounts, ended, work, why } = options;
+  const { active, root, mounts, close, ended, work, why } = options;
   const quiet = new Set<string>();
+  const closing = new Map<string, Promise<unknown>>();
   const listeners = new Set<() => void>();
   const worked = () => {
     for (const listener of [...listeners]) listener();
@@ -51,12 +55,27 @@ export function openingOf(options: OpeningOptions): Opening {
     if (!known) return null;
     return { client: root, fs: root.fs, home: known.home, uid: known.uid, kept: true };
   };
+  const kept = async (seat: Pick<Seat, 'id'>): Promise<Opened | { why: string } | null> => {
+    const { key } = await accountOf(seat.id);
+    const opened = await rooted(seat);
+    if (!opened) return null;
+    const known = closing.get(key) ?? close(opened.home, key);
+    closing.set(key, known);
+    return known.then(
+      () => opened,
+      () => {
+        if (closing.get(key) === known) closing.delete(key);
+        return { why: LEFT_OPEN };
+      }
+    );
+  };
   const use = async (user: string) => {
     if (!(await options.users.supports('user-quota'))) return null;
     return options.users.users.quota?.(user);
   };
   return {
     rooted,
+    kept,
     async room({ id }, context) {
       const { user } = await accountOf(id);
       const room = await within(ROOM_MS, context, () => use(user)).catch(() => null);
@@ -68,7 +87,7 @@ export function openingOf(options: OpeningOptions): Opening {
       const { key, user } = await accountOf(seat.id);
       const known = await found(user);
       if (!known && !making) return null;
-      if (quiet.has(key)) return rooted(seat);
+      if (quiet.has(key)) return kept(seat);
       if (ended(seat, key)) return { why: STILL_THERE };
       return work(seat, context).then(
         async (client): Promise<Opened> => {

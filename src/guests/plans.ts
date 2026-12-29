@@ -20,6 +20,8 @@ export const COPIES_DIR = '/var/lib/slicc/agent/copies';
 
 export const storeOf = (id: string): string => `${COPIES_DIR}/${id}`;
 
+export const takenOf = (id: string): string => `${storeOf(id)}.taken`;
+
 const planIn = (text: string): Plan | null => {
   try {
     const { v, ...plan } = JSON.parse(text) as Plan & { v: unknown };
@@ -49,7 +51,7 @@ export function planStore({ fs, run }: Rooted) {
       return plan ?? null;
     },
     async forget(id: string, context: Context): Promise<void> {
-      await run(`rm -rf -- ${storeOf(id)} ${at(id)} ${at(nextOf(id))}`, context);
+      await run(`rm -rf -- ${storeOf(id)} ${takenOf(id)} ${at(id)} ${at(nextOf(id))}`, context);
       known.delete(id);
       known.delete(nextOf(id));
     },
