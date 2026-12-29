@@ -317,7 +317,7 @@ export function agentUsers(
         const home = homeOf(entry.spec.name);
         const env = await envOf(entry.agentId, home).catch(() => {
           console.warn(
-            `slicc-agent: can't resolve the environment of ${entry.spec.name}, so its watches don't run`
+            `slicc-agent: can't resolve the environment of ${entry.spec.name}, so its crontab file, watches and webhooks don't run`
           );
           return undefined;
         });
