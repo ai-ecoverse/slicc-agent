@@ -177,15 +177,11 @@ for (const [what, emptied, row] of [
     assert.deepEqual(seen, { row, folder, saved: MIXED.files });
   });
 
-test("dreams: where the browser can't move files in a picked folder and the page goes while a removed note is copied, the dream isn't done, and the note that is empty now is named", async (t) => {
+test("dreams: where the browser can't move files in a picked folder and the page goes while a removed note is copied, the write-back is finished after the next start and loses nothing", async (t) => {
   const seen = await stoppedPicked(t, {
     at: '^write wiki/.*/old/gone\\.md$',
     how: 'before',
     moves: 'no',
   });
-  assert.deepEqual(seen, {
-    row: ['failed', `These notes in ${KB} had text and are empty now: gone.md. ${SAVED}`],
-    folder: { ...MIXED.after, 'gone.md': '' },
-    saved: MIXED.files,
-  });
+  assert.deepEqual(seen, { row: ['done', 'Filed.'], folder: MIXED.after, saved: MIXED.files });
 });
