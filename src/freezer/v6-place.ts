@@ -19,8 +19,8 @@ import {
 import { lickName, skillName } from './v6-schema.ts';
 import {
   type CronLine,
+  handOver,
   installCrons,
-  ownTree,
   remember,
   same,
   userSection,
@@ -47,6 +47,7 @@ export type Run = {
   parsed: Parsed;
   writer: Writer;
   stage: string;
+  homes: string;
   date: string;
   notes: Notes;
   show: (phase: 'writing', done: number, total: number) => void;
@@ -80,6 +81,13 @@ async function envOf(run: Run, unit: Unit | null): Promise<ExecutionEnv | undefi
   return env;
 }
 
+function stagedAt(run: Run, unit: Unit, path: string): string {
+  if (!unit.fresh || !run.deps.layout.users) return path;
+  const inside = path.slice(unit.home.length + 1);
+  unit.staged.add(inside.split('/')[0] as string);
+  return `${run.homes}/${unit.cone}/${inside}`;
+}
+
 async function putIn(run: Run, unit: Unit | null, root: string, rest: string, source: Source) {
   if (unit) await prepare(run, unit);
   const env = await envOf(run, unit);
@@ -88,19 +96,14 @@ async function putIn(run: Run, unit: Unit | null, root: string, rest: string, so
     fresh = unit?.fresh || (await run.writer.tree(root, env));
     run.fresh.set(root, fresh);
   }
-  if (unit?.fresh) unit.roots.add(root);
   const path = `${root}/${rest}`;
+  const at = unit ? stagedAt(run, unit, path) : path;
   const from = 'zip' in source && !env ? run.at.get(source.zip) : undefined;
   if (from && 'zip' in source) {
-    await run.writer.move(from, path, fresh);
-    run.at.set(source.zip, path);
+    await run.writer.move(from, at, fresh);
+    run.at.set(source.zip, at);
   } else
-    await run.writer.put(
-      path,
-      'zip' in source ? await staged(run, source.zip) : source,
-      fresh,
-      env
-    );
+    await run.writer.put(at, 'zip' in source ? await staged(run, source.zip) : source, fresh, env);
   if ('zip' in source && !run.notes.placed.has(source.zip)) run.notes.placed.set(source.zip, path);
 }
 
@@ -362,8 +365,11 @@ export async function place(run: Run): Promise<void> {
   await placeLicks(run, maps);
   await placeGit(run);
   for (const [zip, rest] of later) await putIn(run, null, `${V6_ROOT}/home-user`, rest, { zip });
-  if (run.deps.layout.users)
-    for (const unit of units) await ownTree(run.writer, unit.cone, unit.home, unit.roots);
+}
+
+export async function handOverHomes(run: Run): Promise<void> {
+  for (const unit of run.parsed.units)
+    await handOver(run.writer, unit.cone, `${run.homes}/${unit.cone}`, unit.home, unit.staged);
 }
 
 const WHY: Record<string, string> = {

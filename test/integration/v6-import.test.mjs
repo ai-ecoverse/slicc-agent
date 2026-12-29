@@ -1084,6 +1084,101 @@ test('freezer import never writes memory through a symlink, and leaves its targe
   assert.doesNotMatch(seen.homes, /cone-/);
 });
 
+const ahead = (name, before, contents = files()) => {
+  const { [name]: data, ...rest } = contents;
+  return Object.fromEntries(
+    Object.entries(rest).flatMap((entry) => (entry[0] === before ? [[name, data], entry] : [entry]))
+  );
+};
+
+test("a freezer import never follows a link that a cone's own program puts in place of a folder in its home", async (t) => {
+  const page = await booted(t);
+  const contents = ahead('files/scoops/helper/out.txt', 'files/cones/research/notes.md');
+  await upload(page, '/tmp/profile.zip', profile({ contents }));
+  const seen = await staged(page, 'an import into a home with a link', async () => {
+    const out = async (command) => (await window.sh(command)).stdout;
+    const held = () => out('cd /srv/held && stat -c "%U:%G %a %n" . helper helper/*');
+    await window.sh('mkdir -p /srv/held/helper && echo keep > /srv/held/helper/kept');
+    const before = await held();
+    const users = window.kernel.users;
+    const add = users.add;
+    let linked = null;
+    users.add = async (spec) => {
+      const made = await add.call(users, spec);
+      if (spec.name === 'cone-3' && linked === null)
+        linked = (
+          await window.sh('cd && { mv scoops was || :; } 2>/dev/null; ln -s /srv/held scoops', {
+            user: 'cone-2',
+          })
+        ).status;
+      return made;
+    };
+    stage('the import with a link');
+    const ran = await window.imported('/tmp/profile.zip');
+    users.add = add;
+    stage('the state after');
+    const after = await held();
+    const homes = await out('ls /home');
+    stage('the import without a link');
+    const again = await window.imported('/tmp/profile.zip');
+    return { linked, ran, before, after, homes, again };
+  });
+  assert.equal(seen.linked, 0);
+  assert.equal(seen.after, seen.before);
+  assert.equal(seen.ran.status, 1, seen.ran.stdout);
+  assert.equal(
+    seen.ran.stderr,
+    "freezer: /home/cone-2/scoops is already there, so the import can't put its files in place\n"
+  );
+  assert.equal(seen.homes, 'cone\n');
+  assert.equal(seen.again.status, 0, seen.again.stderr);
+});
+
+test("rolling back a newer export never writes through a link that a cone's own program puts in its home", async (t) => {
+  const page = await booted(t);
+  await upload(page, '/tmp/v1.zip', await readFile(FIXTURE));
+  const contents = ahead('files/cones/research/notes.md', 'transcripts/cone.json', {
+    ...files({ grown: true }),
+    'files/cones/research/notes.md': 'Vendor B is faster.\n',
+  });
+  await upload(
+    page,
+    '/tmp/v2.zip',
+    profile({ contents, overrides: { exportId: EXPORT_ID.replace(/^6f/, '7a') } })
+  );
+  const seen = await staged(page, 'a rolled-back update', async () => {
+    const out = async (command) => (await window.sh(command)).stdout;
+    stage('the first import');
+    const first = await window.imported('/tmp/v1.zip');
+    await window.sh('mkdir -p /srv/held && echo keep > /srv/held/notes.md');
+    const users = window.kernel.users;
+    const add = users.add;
+    let linked = false;
+    users.add = async (spec) => {
+      const made = await add.call(users, spec);
+      if (spec.name === 'cone-2' && !linked)
+        linked =
+          (
+            await window.sh(
+              'cd && [[ $(cat workspace/notes.md) = "Vendor B"* ]] && mv workspace was && ln -s /srv/held workspace',
+              { user: 'cone-3' }
+            )
+          ).status === 0;
+      return made;
+    };
+    stage('the second import');
+    const second = await window.imported('/tmp/v2.zip');
+    users.add = add;
+    stage('the state after');
+    return { first, second, linked, held: await out('cat /srv/held/notes.md') };
+  });
+  assert.equal(seen.first.status, 0, seen.first.stderr);
+  assert.equal(seen.linked, true);
+  assert.equal(seen.second.status, 1, seen.second.stdout);
+  assert.match(seen.second.stderr, /couldn't write \/home\/cone-3\/workspace\/certs\/dev\.pem/);
+  assert.equal(seen.held, 'keep\n');
+});
+
 test('a newer export with changed crons replaces the earlier commented-out jobs by name and keeps their scoop target', async (t) => {
   const page = await booted(t);
   await upload(page, '/tmp/v1.zip', await readFile(FIXTURE));

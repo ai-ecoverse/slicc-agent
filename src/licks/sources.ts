@@ -53,8 +53,6 @@ export function scopedTarget(target: LickTarget, cone: string | null): LickTarge
   return cone && target === 'cone' ? (`cone:${cone}` as LickTarget) : target;
 }
 
-const watched = (place: LickDir) => place.cone === null || place.env !== undefined;
-
 export function scopedName(name: string, cone: string | null): string {
   return cone ? `${cone}:${name}` : name;
 }
@@ -249,20 +247,35 @@ function byUser(
   return users;
 }
 
+async function relick(
+  { env, cronUser }: Pick<LickSourcesOptions, 'env' | 'cronUser'>,
+  place: LickDir,
+  files: ConfigFiles,
+  context: Context
+): Promise<ConfigError[]> {
+  const file = `${place.dir}/crontab.migrated`;
+  const text = await files.read(file, context);
+  if (text === undefined) return [];
+  const errors: ConfigError[] = [];
+  for (const [user, list] of byUser(cronUser, place, legacyJobs(text).jobs))
+    for (const problem of await relickJobs(env, user, list, context))
+      errors.push({ file, ...problem });
+  return errors;
+}
+
 export function createLickSources(options: LickSourcesOptions): LickSources {
   const { harness, env, licks, home, trust } = options;
-  const files = configFiles(env, trust);
+  const envAt = (place: LickDir) => (place.cone === null ? env : place.env);
   const deliver = (event: LickEvent, context: Context) => licks.deliver(event, context);
   const boots = booting(harness, options.cone, deliver, options.jobs);
   const dirsOf = options.dirs ?? (() => [{ dir: `${home}/${SLICC_DIR}`, home, cone: null }]);
   const watching = new Map<string, Watches>();
-  const watchesOf = (place: LickDir) => {
+  const watchesOf = (place: LickDir, own: ExecutionEnv) => {
     let found = watching.get(place.dir);
     if (!found) {
       const retarget = (event: LickEvent, context: Context) =>
         deliver({ ...event, target: scopedTarget(event.target, place.cone) }, context);
-      const at = place.env ?? env;
-      found = new Watches(at, trust, retarget, place.home, options.activity);
+      found = new Watches(own, trust, retarget, place.home, options.activity);
       watching.set(place.dir, found);
     }
     return found;
@@ -287,9 +300,14 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
     const errors: { error: ConfigError; place: LickDir }[] = [];
     const hooks = new Map<string, WebhookEntry>();
     for (const place of places) {
-      const crontab = [...(await relick(place, context)), ...(await migrate(place, context))];
-      const watches = watched(place) ? watchesOf(place) : undefined;
-      const watchErrors = (await watches?.reconcile(`${place.dir}/watches`, context)) ?? [];
+      const own = envAt(place);
+      if (!own) continue;
+      const files = configFiles(own, trust);
+      const known = relicked.has(place.dir);
+      relicked.add(place.dir);
+      const crontab = known ? [] : await relick(options, place, files, context);
+      crontab.push(...(await migrate(place, own, files, context)));
+      const watchErrors = await watchesOf(place, own).reconcile(`${place.dir}/watches`, context);
       const found = await webhooksIn(files, `${place.dir}/webhooks`, context);
       for (const entry of found.entries.values()) {
         const named = scoped(entry, place.cone);
@@ -299,7 +317,7 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
         errors.push({ error, place });
     }
     for (const [dir, watches] of [...watching])
-      if (!places.some((place) => place.dir === dir && watched(place))) {
+      if (!places.some((place) => place.dir === dir && envAt(place))) {
         watching.delete(dir);
         await watches.close(context);
       }
@@ -309,20 +327,12 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
     await watchControl(places, context);
   }
 
-  async function relick(place: LickDir, context: Context): Promise<ConfigError[]> {
-    if (relicked.has(place.dir)) return [];
-    relicked.add(place.dir);
-    const file = `${place.dir}/crontab.migrated`;
-    const text = await files.read(file, context);
-    if (text === undefined) return [];
-    const errors: ConfigError[] = [];
-    for (const [user, list] of byUser(options.cronUser, place, legacyJobs(text).jobs))
-      for (const problem of await relickJobs(env, user, list, context))
-        errors.push({ file, ...problem });
-    return errors;
-  }
-
-  async function migrate(place: LickDir, context: Context): Promise<ConfigError[]> {
+  async function migrate(
+    place: LickDir,
+    own: ExecutionEnv,
+    files: ConfigFiles,
+    context: Context
+  ): Promise<ConfigError[]> {
     const file = `${place.dir}/crontab`;
     const text = await files.read(file, context);
     if (!text?.trim()) return [];
@@ -346,9 +356,9 @@ export function createLickSources(options: LickSourcesOptions): LickSources {
     if (errors.length) return errors;
     const moved = `${file}.migrated`;
     await trust.writing(moved, new TextEncoder().encode(text), CLEAN_TAG, async () => {
-      await env.writeFile(moved, text, context);
+      await own.writeFile(moved, text, context);
     });
-    await env.remove(file, { force: true }, context);
+    await own.remove(file, { force: true }, context);
     return [];
   }
 

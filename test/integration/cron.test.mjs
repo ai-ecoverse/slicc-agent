@@ -235,6 +235,40 @@ test("a scoop's line in a cone's ~/.slicc/crontab goes into the scoop user's own
   assert.deepEqual(await page.evaluate(() => window.cronLicks('cone')), []);
 });
 
+test("moving a cone's ~/.slicc/crontab into the kernel crontab never writes through a link in the cone's home", async (t) => {
+  const page = await chrome.page(t);
+  await page.init(helpers);
+  await page.goto('/');
+  const seen = await staged(page, 'a crontab next to a link', async () => {
+    await window.boot();
+    stage('the agent');
+    await window.start(true);
+    await window.kernelWait(
+      async () => (await window.sh('test -d /var/lib/slicc/agent/requests/cone/in')).status === 0,
+      'the cone control directory'
+    );
+    await window.sh('mkdir -p /srv && echo keep > /srv/kept');
+    stage('the crontab');
+    const wrote = await window.sh(
+      'cd && mkdir -p .slicc && ln -s /srv/kept .slicc/crontab.migrated && echo "0 * * * * standup Check the build" > .slicc/new && mv .slicc/new .slicc/crontab',
+      { user: 'cone' }
+    );
+    await when(
+      [every(200)],
+      async () => (await window.sh('test -e /home/cone/.slicc/crontab')).status === 1,
+      'the moved crontab'
+    );
+    return {
+      wrote,
+      kept: (await window.sh('cat /srv/kept')).stdout,
+      table: (await window.sh('crontab -u cone -l')).stdout,
+    };
+  });
+  assert.equal(seen.wrote.status, 0, seen.wrote.stderr);
+  assert.equal(seen.kept, 'keep\n');
+  assert.match(seen.table, /^# name: standup\n0 \* \* \* \* agent send cone --lick=cron/);
+});
+
 test('jobs migrated before --lick=cron are rewritten at start and fire as cron licks, while a plain agent send in a job is just a message', async (t) => {
   const page = await chrome.page(t);
   await page.init(helpers);
