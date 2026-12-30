@@ -4,12 +4,19 @@ import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/provid
 import init from '@sqlite.org/sqlite-wasm';
 import { answerText, openAgent, openOpfsSqliteStorage } from '../../../src/index.ts';
 import { cutOff } from './cut-off.js';
+import { forgetRunningTasks, indexGoneRow } from './stale-index.js';
 
 const params = new URL(self.location.href).searchParams;
 const faux = fauxProvider();
 const models = createModels();
 models.setProvider(faux.provider);
-faux.setResponses(params.getAll('answer').map((answer) => fauxAssistantMessage(answer)));
+const forgotten = [];
+faux.setResponses(
+  params.getAll('answer').map((answer) => () => {
+    if (params.get('stale') === 'running') forgotten.push(forgetRunningTasks(database));
+    return fauxAssistantMessage(answer);
+  })
+);
 const model = { provider: 'faux', modelId: 'faux-1' };
 const saving = params.has('cut') ? cutOff(params.get('cut'), params.get('how')) : undefined;
 let database;
@@ -47,6 +54,7 @@ async function session(directory, prompt) {
   const kinds = entries.map((entry) => entry.kind);
   const said = entries.map((entry) => answerText(entry.model?.[0]?.content)).filter(Boolean);
   const integrity = database.selectValues('PRAGMA integrity_check');
+  if (params.get('stale') === 'gone') indexGoneRow(database);
   if (params.has('hold')) {
     self.postMessage({ holding: true });
     return new Promise(() => {});
@@ -59,7 +67,7 @@ async function session(directory, prompt) {
     );
   }
   await agent.close();
-  return { answer, kinds, cones, said, integrity };
+  return { answer, kinds, cones, said, integrity, forgotten };
 }
 
 async function run() {

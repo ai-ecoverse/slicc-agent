@@ -7,6 +7,7 @@ import {
   type SqliteValue,
 } from '@earendil-works/pi-durable/storage/sqlite';
 import init, { type Database, type PreparedStatement } from '@sqlite.org/sqlite-wasm';
+import { healing } from './healing.ts';
 import { repairStoredIdentities } from './identities.ts';
 import { holdLock, type PoolAccess, settlePool, vfsName, writeProfile } from './opfs-pool.ts';
 import { agentVersion } from './system.ts';
@@ -37,7 +38,7 @@ class Statements {
       statement = this.#db.prepare(sql);
       this.#cache.set(sql, statement);
     }
-    statement.reset(true);
+    statement.resetNoThrow(true);
     if (params.length > 0) statement.bind([...params]);
     return statement;
   }
@@ -147,6 +148,20 @@ export class WasmSqliteDatabase extends WasmSqliteExecutor implements SqliteData
     });
   }
 
+  rebuildIndexes(): Promise<boolean> {
+    return this.#queue.run(() => {
+      this.db.exec('BEGIN IMMEDIATE');
+      let sound = false;
+      try {
+        this.db.exec('REINDEX');
+        sound = this.db.selectValue('PRAGMA integrity_check') === 'ok';
+      } finally {
+        this.db.exec(sound ? 'COMMIT' : 'ROLLBACK');
+      }
+      return sound;
+    });
+  }
+
   close(): Promise<void> {
     return this.#queue.run(() => {
       try {
@@ -207,7 +222,7 @@ export async function openOpfsSqliteStorage(options: OpfsSqliteOptions = {}): Pr
     db.exec('PRAGMA journal_mode = TRUNCATE');
     const database = new WasmSqliteDatabase(db, release);
     await repairStoredIdentities(database);
-    return await SqliteStorage.open(database);
+    return healing(await SqliteStorage.open(database), () => database.rebuildIndexes());
   } catch (error) {
     release();
     throw error;

@@ -21,6 +21,8 @@ const messageOf = (error: unknown): string =>
 export const fromStorage = (error: unknown): boolean =>
   error instanceof SessionFailed || codeOf(rootOf(error)) !== undefined;
 
+export const hasDamage = (error: unknown): boolean => codeOf(rootOf(error)) === CORRUPT;
+
 function told(root: unknown): string {
   const code = codeOf(root);
   if (code === CORRUPT || code === NOT_A_DATABASE)

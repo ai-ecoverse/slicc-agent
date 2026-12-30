@@ -7,7 +7,7 @@ export function cutOff(moment, how) {
   const proto = FileSystemFileHandle.prototype;
   const create = proto.createSyncAccessHandle;
   const open = new Set();
-  const seen = { saving: false, pages: 0, headers: 0 };
+  const seen = { saving: moment === 'start', pages: 0, headers: 0 };
   const cut = () => {
     if (how === 'close') for (const handle of open) handle.close();
     else {
@@ -38,7 +38,7 @@ export function cutOff(moment, how) {
         if (moment === 'making') cut();
       } else if (options.at >= HEADER && seen.saving && isDatabase(read)) {
         seen.pages += 1;
-        if (moment === 'page' && seen.pages === PAGES) cut();
+        if ((moment === 'page' || moment === 'start') && seen.pages === PAGES) cut();
       }
       return write(data, options);
     };

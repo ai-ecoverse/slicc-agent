@@ -294,6 +294,37 @@ test('a first start whose worker ends while it makes its files leaves nothing th
   assert.deepEqual(next.said, ['Hi', 'Hello.']);
 });
 
+test('a database whose index points at a row that is gone is repaired when SQLite trips over it, also after the first repair was cut off: the conversation is complete and goes on', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const directory = 'directory=/.slicc/test-stale';
+  const first = await page.evaluate(start, `${directory}&prompt=Hi&answer=Hello.&stale=gone`);
+  assert.equal(first.error, undefined);
+  assert.deepEqual(first.said, ['Hi', 'Hello.']);
+  const cut = await page.evaluate(start, `${directory}&cut=start&how=end`);
+  assert.deepEqual(cut, { stopped: true });
+  const next = await page.evaluate(start, `${directory}&prompt=Still%20there%3F&answer=Yes.`);
+  assert.equal(next.error, undefined);
+  assert.deepEqual(next.said, ['Hi', 'Hello.', 'Still there?', 'Yes.']);
+  assert.deepEqual(next.integrity, ['ok']);
+});
+
+test('when SQLite trips over a damaged index while it saves, the save is made again after the repair and everything is stored exactly once', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const directory = 'directory=/.slicc/test-stale-save';
+  const plain = await page.evaluate(start, `${directory}-not&prompt=Hi&answer=Hello.`);
+  const repaired = await page.evaluate(start, `${directory}&prompt=Hi&answer=Hello.&stale=running`);
+  assert.equal(repaired.error, undefined);
+  assert.equal(repaired.forgotten.length, 1, 'the model is asked once');
+  assert.ok(repaired.forgotten[0] > 0, 'the index misses a task that the save changes');
+  assert.deepEqual(repaired.said, ['Hi', 'Hello.']);
+  assert.deepEqual(repaired.kinds, plain.kinds);
+  assert.deepEqual(repaired.integrity, ['ok']);
+  const next = await page.evaluate(start, `${directory}&prompt=Still%20there%3F&answer=Yes.`);
+  assert.deepEqual(next.said, ['Hi', 'Hello.', 'Still there?', 'Yes.']);
+});
+
 const failedStart = async (t, persist, spoil) => {
   const page = await chrome.page(t);
   await page.goto('/');
@@ -354,7 +385,11 @@ const failedStart = async (t, persist, spoil) => {
           () => file.createWritable({ keepExistingData: true }).catch(() => undefined),
           'the file to be free'
         );
-        await writable.write({ type: 'write', position: 4096, data: 'Spoiled' });
+        const { size } = await file.getFile();
+        const places = spoil === 'header' ? [4096] : [];
+        for (let at = 12288; spoil === 'pages' && at < size; at += 8192) places.push(at);
+        for (const position of places)
+          await writable.write({ type: 'write', position, data: 'Spoiled' });
         await writable.close();
         out.before = await hash();
       }
@@ -394,12 +429,17 @@ test('when the conversations cannot be opened, connect() fails at once and says 
   assert.deepEqual(seen.said, ['Hi', 'Hello.']);
 });
 
-test('when the database is damaged, connect() says so and warns against clearing the data, and the file stays as it is', async (t) => {
-  const seen = await failedStart(t, '/.slicc/test-damaged', 'damage');
-  assert.equal(seen.failed?.code, 'ESTART');
-  assert.match(
-    seen.failed.message,
-    /^SLICC can't read your conversations because their database is damaged\. SLICC left it as it is\. Report this before you clear this site's data: clearing deletes the conversations for good\. \(SQLITE_NOTADB.*\)$/
-  );
-  assert.equal(seen.after, seen.before);
-});
+for (const [spoil, code] of [
+  ['header', 'SQLITE_NOTADB'],
+  ['pages', 'SQLITE_CORRUPT'],
+])
+  test(`when the database is damaged beyond repair (its ${spoil}), connect() says so and warns against clearing the data, and the file stays as it is`, async (t) => {
+    const seen = await failedStart(t, `/.slicc/test-damaged-${spoil}`, spoil);
+    assert.equal(seen.failed?.code, 'ESTART');
+    assert.match(
+      seen.failed.message,
+      /^SLICC can't read your conversations because their database is damaged\. SLICC left it as it is\. Report this before you clear this site's data: clearing deletes the conversations for good\. /
+    );
+    assert.ok(seen.failed.message.includes(`(${code}`), seen.failed.message);
+    assert.equal(seen.after, seen.before);
+  });
