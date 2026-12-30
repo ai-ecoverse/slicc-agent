@@ -24,7 +24,7 @@ const lost = async (t, persist, steps, begun, tps) => {
             worker = new Worker(
               `/dist-test/main-worker.js?${new URLSearchParams([
                 ['persist', persist],
-                ['cut', 'asked'],
+                ['cut', begun ? 'asked' : 'saved'],
                 ...(tps ? [['tps', tps]] : []),
                 ...steps.map((step) => ['step', JSON.stringify(step)]),
               ])}`,
@@ -118,7 +118,7 @@ test('when the browser closes the files while a command runs, the agent stops: i
 });
 
 test('when the browser closes the files while an answer streams, the command in that answer never starts, and the next start keeps the half answer and asks the model once more', async (t) => {
-  const say = Array.from({ length: 30 }, (_, n) => `word${n}`).join(' ');
+  const say = Array.from({ length: 60 }, (_, n) => `word${n}`).join(' ');
   const seen = await lost(
     t,
     '/.slicc/test-lost-answer',
