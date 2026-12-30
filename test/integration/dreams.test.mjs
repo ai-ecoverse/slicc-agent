@@ -398,6 +398,7 @@ test('dreams: a knowledge-base dream runs only the allowed commands, all as its 
     tool('edit', { path: 'a.md', edits: [{ oldText: 'x', newText: 'y' }] }),
     tool('ls', {}),
     tool('grep', { pattern: 'teal' }),
+    tool('bash', { command: 'echo "I/O error (os error 29)" && false' }),
     { answer: 'Filed.' },
   ];
   const seen = await staged(
@@ -436,7 +437,7 @@ test('dreams: a knowledge-base dream runs only the allowed commands, all as its 
     { steps, prepare }
   );
   const [curl, pipe, redirect, read, write, find, socket, host, hosted, ...more] = seen.results;
-  const [coneRead, ownRead, edit, ls, grep] = more;
+  const [coneRead, ownRead, edit, ls, grep, storage] = more;
   assert.match(curl, /Refused: curl isn't allowed in a dream\./);
   assert.match(pipe, /Refused: sh never runs in a dream\./);
   assert.match(
@@ -458,6 +459,8 @@ test('dreams: a knowledge-base dream runs only the allowed commands, all as its 
   assert.match(edit, /Tool edit is not available/);
   assert.match(ls, /Tool ls is not available/);
   assert.match(grep, /Tool grep is not available/);
+  assert.match(storage, /I\/O error \(os error 29\)[\s\S]*Command exited with code 1/);
+  assert.doesNotMatch(storage, /slicc_messages/);
   assert.match(seen.files.who, /^dream-[0-9a-f]{10}\n$/);
   assert.equal(seen.files.copy, '');
   assert.equal(seen.files.owners, 'cone\ncone\n');
