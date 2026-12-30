@@ -52,7 +52,7 @@ const common = {
 const ASSETS = [
   {
     module: '@sqlite.org/sqlite-wasm/dist/index.mjs',
-    files: ['sqlite3.wasm', 'sqlite3-worker1.mjs', 'sqlite3-opfs-async-proxy.js'],
+    files: ['sqlite3.wasm', 'sqlite3-opfs-async-proxy.js'],
   },
 ];
 const WORKERS = [
