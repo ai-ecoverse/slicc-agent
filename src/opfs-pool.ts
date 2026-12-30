@@ -1,12 +1,10 @@
+import { openSync, writeAll } from './opfs-sync.ts';
+
 export interface PoolAccess {
   root?: () => Promise<FileSystemDirectoryHandle>;
   locks?: LockManager;
   attempts?: number;
   delayMs?: number;
-}
-
-interface SyncAccessible {
-  createSyncAccessHandle(): Promise<{ close(): void }>;
 }
 
 const names = new Map<string, string>();
@@ -64,8 +62,7 @@ async function acquirable(dir: FileSystemDirectoryHandle): Promise<boolean> {
   for await (const handle of dir.values()) {
     if (handle.kind !== 'file') continue;
     try {
-      const access = await (handle as unknown as SyncAccessible).createSyncAccessHandle();
-      access.close();
+      (await openSync(handle as FileSystemFileHandle)).close();
     } catch {
       return false;
     }
@@ -89,6 +86,8 @@ export async function settlePool(directory: string, access: PoolAccess = {}): Pr
 
 export const PROFILE = 1;
 
+const NEXT = '.next';
+
 export interface Profile {
   durableSchema: number;
   profile: number;
@@ -99,9 +98,18 @@ export function profilePath(directory: string): string {
   return `${directory.replace(/\/+$/, '')}-profile.json`;
 }
 
-async function readProfile(file: FileSystemFileHandle): Promise<Partial<Profile>> {
+async function profileText(dir: FileSystemDirectoryHandle, name: string): Promise<string> {
+  const file = await dir.getFileHandle(name).catch((error: Error) => {
+    if (error.name === 'NotFoundError') return undefined;
+    throw error;
+  });
+  const text = file?.getFile().then((found) => found.text());
+  return text?.catch(() => '') ?? '';
+}
+
+function readProfile(text: string): Partial<Profile> {
   try {
-    const parsed: unknown = JSON.parse(await (await file.getFile()).text());
+    const parsed: unknown = JSON.parse(text);
     return parsed && typeof parsed === 'object' ? (parsed as Partial<Profile>) : {};
   } catch {
     return {};
@@ -110,6 +118,29 @@ async function readProfile(file: FileSystemFileHandle): Promise<Partial<Profile>
 
 const kept = (known: unknown, mine: number): number =>
   typeof known === 'number' && Number.isInteger(known) && known > mine ? known : mine;
+
+interface Movable {
+  move(dir: FileSystemDirectoryHandle, name: string): Promise<void>;
+}
+
+async function replaced(dir: FileSystemDirectoryHandle, name: string, text: string) {
+  const next = await dir.getFileHandle(`${name}${NEXT}`, { create: true });
+  const file = await openSync(next);
+  try {
+    file.truncate(0);
+    writeAll(file, new TextEncoder().encode(text), 0);
+    file.flush();
+  } finally {
+    file.close();
+  }
+  await (next as unknown as Movable).move(dir, name);
+}
+
+async function streamed(dir: FileSystemDirectoryHandle, name: string, text: string) {
+  const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
+  await writable.write(text);
+  await writable.close();
+}
 
 export async function writeProfile(
   directory: string,
@@ -122,15 +153,16 @@ export async function writeProfile(
   let dir = await (access.root ?? opfsRoot)();
   for (const part of path.slice(0, at).split('/').filter(Boolean))
     dir = await dir.getDirectoryHandle(part, { create: true });
-  const file = await dir.getFileHandle(path.slice(at + 1), { create: true });
-  const known = await readProfile(file);
+  const name = path.slice(at + 1);
+  const before = await profileText(dir, name);
+  const known = readProfile(before);
   const profile = {
     durableSchema: kept(known.durableSchema, durableSchema),
     profile: kept(known.profile, PROFILE),
     agent,
   };
-  const writable = await file.createWritable();
-  await writable.write(`${JSON.stringify(profile)}\n`);
-  await writable.close();
+  const text = `${JSON.stringify(profile)}\n`;
+  if (text !== before) await replaced(dir, name, text).catch(() => streamed(dir, name, text));
+  await dir.removeEntry(`${name}${NEXT}`).catch(() => undefined);
   return profile;
 }

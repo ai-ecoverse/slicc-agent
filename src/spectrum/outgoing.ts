@@ -17,6 +17,7 @@ import {
 import { base64, type Shrink, shrink } from '../images/fit.ts';
 import { opfsDirectory } from '../opfs-pool.ts';
 import type { ImageRef, StoredImage } from '../services.ts';
+import { type WriteWorker, writeFile } from './write-file.ts';
 
 export type Read = (url: string) => Promise<Blob>;
 
@@ -54,14 +55,13 @@ export function stagingDir(
     );
 }
 
-export function stager(dir: FileSystemDirectoryHandle): Stager {
+export function stager(dir: FileSystemDirectoryHandle, path: string, worker?: WriteWorker): Stager {
   const names: string[] = [];
   return {
     async stage(body) {
       const id = crypto.randomUUID();
       names.push(id);
-      const writable = await (await dir.getFileHandle(id, { create: true })).createWritable();
-      await body.stream().pipeTo(writable);
+      await writeFile(dir, { path, name: id, body }, worker);
       return id;
     },
     async clear() {

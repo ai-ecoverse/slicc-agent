@@ -8,6 +8,7 @@ import type { AgentConnection } from '../client.ts';
 import { IMPORTS_DIR } from '../freezer/paths.ts';
 import type { ImportPreview } from '../freezer/v6.ts';
 import { opfsDirectory } from '../opfs-pool.ts';
+import { type WriteWorker, writeFile } from './write-file.ts';
 
 export const DATA_MAX = 16 * 1024 * 1024;
 
@@ -31,7 +32,8 @@ function base64(bytes: Uint8Array): string {
 
 export async function upload(
   file: Blob,
-  root: () => Promise<FileSystemDirectoryHandle> = () => navigator.storage.getDirectory()
+  root: () => Promise<FileSystemDirectoryHandle> = () => navigator.storage.getDirectory(),
+  worker?: WriteWorker
 ): Promise<Upload> {
   const dir = await Promise.resolve()
     .then(root)
@@ -42,8 +44,7 @@ export async function upload(
   if (dir) {
     const id = crypto.randomUUID();
     const name = `upload-${id}.zip`;
-    const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
-    await file.stream().pipeTo(writable);
+    await writeFile(dir, { path: IMPORTS_DIR, name, body: file }, worker);
     const done = () => dir.removeEntry(name).catch(() => undefined);
     return { upload: id, data: null, done };
   }

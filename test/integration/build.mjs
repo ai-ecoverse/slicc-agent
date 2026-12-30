@@ -49,6 +49,7 @@ const page = {
   logLevel: 'warning',
 };
 await build(page);
+await build({ ...page, entryPoints: { 'write-worker': 'src/spectrum/write-worker.ts' } });
 const next = resolve('test/integration/page/services-next.js');
 await build({
   ...page,

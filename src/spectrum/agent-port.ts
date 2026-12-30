@@ -15,7 +15,7 @@ import type {
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ConversationView, EntryRecord } from '@earendil-works/pi-durable';
 import { isStartedHere } from '../alive.ts';
-import type { SendAttachment } from '../attachments.ts';
+import { type SendAttachment, stagedDir } from '../attachments.ts';
 import type { AgentConnection } from '../client.ts';
 import { contextRatio, contextTokens } from '../context.ts';
 import { shrink } from '../images/fit.ts';
@@ -634,7 +634,7 @@ export class AgentAdapter extends Emitter<AgentAdapterEvents> implements AgentPo
     const outgoing = typeof input === 'string' ? { text: input } : input;
     if (!outgoing.attachments?.length) return this.#sendWith(agentId, outgoing, []);
     const dir = await this.#staging;
-    const staged = dir ? stager(dir) : undefined;
+    const staged = dir ? stager(dir, stagedDir(this.#connection.serverId)) : undefined;
     try {
       await this.#sendStaged(agentId, outgoing, staged);
     } finally {
