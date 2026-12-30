@@ -1,6 +1,7 @@
 import { beating, holding } from './alive.ts';
 import type { AgentHost } from './host.ts';
-import type { PortEndpoint } from './wire.ts';
+import { startFailure } from './unopened.ts';
+import { failStart, type PortEndpoint } from './wire.ts';
 
 export interface WorkerScope {
   addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
@@ -31,7 +32,7 @@ export function serveConnections(scope: WorkerScope, host: Promise<AgentHost>): 
           ...device,
           ...(message?.guestFiles === true ? { guestFiles: true } : {}),
         }),
-      () => port.close?.()
+      (error: unknown) => failStart(port, startFailure(error))
     );
   });
 }

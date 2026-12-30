@@ -76,7 +76,7 @@ const storage = await openOpfsSqliteStorage();
 serveConnections(self, openAgent({ models, model, storage }).then((agent) => hostAgent(agent)));
 ```
 
-`openAgent` resumes what a previous worker left unfinished; the session stays in the browser's storage. On the page, `restart()` replaces the worker and `release()` stops it. If the worker ends on its own, the chat asks to reload the page.
+`openAgent` resumes what a previous worker left unfinished; the session stays in the browser's storage. On the page, `restart()` replaces the worker and `release()` stops it. If the worker ends on its own, the chat asks to reload the page. If the agent can't start, `connect()` fails with an error (`code: 'ESTART'`) that says why and what to do.
 
 `owner.port()` hands out a link for another tab or device, opened there with `connectAgent(port)`:
 
