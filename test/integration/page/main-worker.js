@@ -403,13 +403,18 @@ const scoopSteps = params.getAll('scoop-step').map((spec) => {
 });
 const steps = [
   ...params.getAll('step').map((spec) => {
-    const { tool, tools, answer, think, error, hold, gate: name, parts } = JSON.parse(spec);
+    const { tool, tools, answer, think, error, hold, gate: name, parts, say } = JSON.parse(spec);
     if (hold) return HOLD;
     if (parts) return fauxAssistantMessage(parts.map((text) => fauxText(text)));
     const calls = tools ?? (tool ? [tool] : null);
     const called = calls
       ? fauxAssistantMessage(
-          calls.map((call) => fauxToolCall(call.name, call.args, call.id ? { id: call.id } : {})),
+          [
+            ...(say ? [fauxText(say)] : []),
+            ...calls.map((call) =>
+              fauxToolCall(call.name, call.args, call.id ? { id: call.id } : {})
+            ),
+          ],
           { stopReason: 'toolUse' }
         )
       : fauxAssistantMessage(answer);
