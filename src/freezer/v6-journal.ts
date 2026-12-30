@@ -6,9 +6,12 @@ import { homeOf } from '../kernel/accounts.ts';
 import { quote } from '../kernel/env.ts';
 import type { KernelUsers } from '../kernel/users.ts';
 import { writeTable } from '../licks/crontab.ts';
+import { STAGED_MS } from '../staging.ts';
 import { IMPORTS_DIR } from './paths.ts';
 import { DIRECTORY_ROOT } from './v6-schema.ts';
 import { ImportError } from './zip.ts';
+
+const UPLOAD = /^upload-[0-9a-f-]{36}\.zip$/;
 
 export type Step =
   | { made: string }
@@ -223,6 +226,8 @@ export async function sweep(deps: Undoing): Promise<string[]> {
   if (!listed.ok) return (await exists(deps.env, IMPORTS_DIR)) === false ? [] : [IMPORTS_DIR];
   const kept: string[] = [];
   for (const item of listed.value) {
+    if (UPLOAD.test(item.name) && item.mtimeMs <= Date.now() - STAGED_MS)
+      await deps.env.remove(`${IMPORTS_DIR}/${item.name}`, { force: true }, BACKGROUND_CONTEXT);
     if (item.kind !== 'directory') continue;
     const dir = `${IMPORTS_DIR}/${item.name}`;
     if (!((await settle(deps, dir)) && (await gone(deps.env, dir)))) kept.push(dir);
