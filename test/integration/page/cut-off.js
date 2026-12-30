@@ -20,6 +20,11 @@ export function cutOff(moment, how) {
     read(name, { at: 0 });
     return new TextDecoder().decode(name) === `${DATABASE}\0`;
   };
+  self.addEventListener('message', ({ data }) => {
+    if (!data?.cutOff) return;
+    cut();
+    data.cutOff.postMessage(true);
+  });
   proto.createSyncAccessHandle = async function (...args) {
     const handle = await create.apply(this, args);
     open.add(handle);
