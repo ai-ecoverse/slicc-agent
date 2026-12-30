@@ -803,7 +803,7 @@ export async function start(
   const memory = setupMemory(registry);
   const coding = CodingTools.tools as readonly ToolRegistration[];
   const { mcp, chosen } = await scripting(ready, client, options, at, () => opened);
-  const intents = await installCoding(registry, coding, chosen, client, at.agentDir);
+  const intents = await installCoding(registry, coding, chosen, client, at.agentDir, memory.dreams);
   const lease = bootLease(scope, up.lease, options, registry);
   const licks = setupLicks(registry, transport);
   licks.licks.triage(lickTriage(models));
@@ -965,13 +965,14 @@ async function installCoding(
   coding: readonly ToolRegistration[],
   chosen: { tools: readonly ToolRegistration[]; toolSearch?: boolean },
   client: KernelClient,
-  agentDir: string | undefined
+  agentDir: string | undefined,
+  dreams: Parameters<typeof ranExtension>[2]
 ) {
   const codemode = chosen.tools;
   registry.install(codemodeExtension(codemode));
   const intents = intentsOn(await settingsFile(client, agentDir));
   registry.install(intentExtension([...coding, ...codemode], intents));
-  registry.install(ranExtension(coding, client));
+  registry.install(ranExtension(coding, client, dreams));
   if (chosen.toolSearch) registry.install(createToolSearchExtension());
   return intents;
 }

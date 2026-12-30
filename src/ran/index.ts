@@ -19,6 +19,7 @@ import type { TracedExecOptions } from '../kernel/exec.ts';
 import type { Ran } from '../kernel/trace.ts';
 import { withExec } from '../kernel/with-exec.ts';
 import { callTag, interruptedHook } from './interrupted.ts';
+import { kernelMessagesHook } from './kernel-messages.ts';
 import { RAN_KEY, saidIntent } from './shown.ts';
 
 export const RAN = 'slicc-ran';
@@ -71,12 +72,16 @@ function traced(bash: ToolRegistration): Wrap {
 
 export function ranExtension(
   tools: readonly ToolRegistration[],
-  client: Pick<KernelClient, 'ps'>
+  client: Pick<KernelClient, 'ps' | 'spawn'>,
+  dreams: Parameters<typeof kernelMessagesHook>[1]
 ): Extension {
   const bash = tools.find((tool) => tool.name === 'bash');
   return defineExtension({
     name: RAN,
     wraps: bash ? [traced(bash)] : [],
-    hooks: [hook(ToolTask, { afterTool: interruptedHook(client) })],
+    hooks: [
+      hook(ToolTask, { afterTool: interruptedHook(client) }),
+      hook(ToolTask, { afterTool: kernelMessagesHook(client, dreams) }),
+    ],
   });
 }
