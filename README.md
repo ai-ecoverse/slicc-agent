@@ -1,5 +1,7 @@
 # slicc-agent
 
+![Sliccy, a felt ice-cream cone, as a secret agent in hat and trench coat, holding a sealed letter](https://raw.githubusercontent.com/ai-ecoverse/slicc-agent/main/docs/hero.webp)
+
 SLICC's agent core: the part of [SLICC](https://www.sliccy.ai) that talks to models, runs tools and remembers every conversation. It runs in a web worker on pi's [durable](https://github.com/earendil-works/pi/tree/main/packages/durable) harness, next to [slicc-kernel](https://github.com/ai-ecoverse/slicc-kernel) (bash and files) and [slicc-spectrum](https://github.com/ai-ecoverse/slicc-spectrum) (chat, settings and panels). [slicc-bios](https://github.com/ai-ecoverse/slicc-bios) installs and starts it.
 
 ## Why it exists
