@@ -27,8 +27,10 @@ import * as strictRegistry from '../../../src/secrets/strict.ts';
 import { fakeVault } from '../fixtures/fake-vault.mjs';
 import { createMcpServer } from '../fixtures/mcp-server.mjs';
 import { seeded } from '../fixtures/seeds.mjs';
+import { cutOff } from './cut-off.js';
 
 const params = new URL(self.location.href).searchParams;
+if (params.has('cut')) cutOff(params.get('cut'), 'close');
 const waits = new Map();
 if (params.has('waits')) {
   const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];

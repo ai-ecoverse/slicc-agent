@@ -23,11 +23,14 @@ export interface Hello {
   server?: string;
 }
 
-export type Frame = { hello: unknown } | { close: true; reason?: string } | Uint8Array;
+export type Frame =
+  { hello: unknown } | { close: true; reason?: string; failed?: string } | Uint8Array;
 
 export const VERSION = 'version';
 
 export const SEAT = 'seat';
+
+export const START = 'start';
 
 export const OTHER_VERSION =
   "That SLICC runs another version of the agent, so this tab can't follow it. Update both SLICCs, then reload this page.";
@@ -72,6 +75,11 @@ const owned = (bytes: Uint8Array): Uint8Array =>
 
 export function refuse(endpoint: PortEndpoint, reason: string): void {
   endpoint.postMessage({ close: true, reason } satisfies Frame);
+  endpoint.close?.();
+}
+
+export function failStart(endpoint: PortEndpoint, failed: string): void {
+  endpoint.postMessage({ close: true, reason: START, failed } satisfies Frame);
   endpoint.close?.();
 }
 
@@ -145,7 +153,7 @@ export class PortLink implements Link {
     if (frame instanceof Uint8Array) this.#chord(frame);
     else if (frame !== null && typeof frame === 'object' && 'hello' in frame)
       this.#hello(frame.hello);
-    else this.#closing((frame as { reason?: unknown } | null)?.reason);
+    else this.#closing(frame as { reason?: unknown; failed?: unknown } | null);
   }
 
   #chord(message: Uint8Array): void {
@@ -167,9 +175,12 @@ export class PortLink implements Link {
       this.#endpoint.postMessage(bytes, [bytes.buffer as ArrayBuffer]);
   }
 
-  #closing(reason: unknown): void {
+  #closing(frame: { reason?: unknown; failed?: unknown } | null): void {
+    const reason = frame?.reason;
     if (this.#heard) this.#end(undefined);
     else if (reason === VERSION) this.#end(otherVersion());
+    else if (reason === START && typeof frame?.failed === 'string')
+      this.#end(Object.assign(new Error(frame.failed), { code: 'ESTART' }));
     else this.#end(new Refused(typeof reason === 'string' ? reason : 'closed'));
   }
 

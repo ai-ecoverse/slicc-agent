@@ -138,6 +138,7 @@ import {
 import { titlesExtension } from './titles/extension.ts';
 import { intentsOn, labeler, settingsText, titler } from './titles/generate.ts';
 import { attachLabels } from './titles/labels.ts';
+import { fromStorage, Unopened } from './unopened.ts';
 import { type KernelPorts, kernelPorts, serveConnections, type WorkerScope } from './worker.ts';
 
 export interface AgentWorkerScope extends WorkerScope {
@@ -273,7 +274,7 @@ export { MCP_CALLBACK, mcpRedirect };
 
 type Extended = { extensions: PiExtensions };
 
-async function openUnfrozen(
+export async function openUnfrozen(
   options: AgentWorkerOptions,
   { choosable: chosen }: { choosable: Choosable },
   {
@@ -285,8 +286,10 @@ async function openUnfrozen(
   base: Pick<AgentOptions, 'model' | 'env'>,
   cleared: (harness: Harness) => Promise<void>
 ): Promise<Agent> {
-  const storage = await (options.storage ?? (() => openOpfsSqliteStorage()))();
-  return openAgent({
+  const storage = await (options.storage ?? (() => openOpfsSqliteStorage()))().catch((error) => {
+    throw new Unopened(error);
+  });
+  const opened = openAgent({
     ...base,
     models,
     registry,
@@ -299,6 +302,9 @@ async function openUnfrozen(
       await markInputs(harness, using);
       return unfreeze(harness, storage, chosen, using);
     },
+  });
+  return opened.catch((error) => {
+    throw fromStorage(error) ? new Unopened(error) : error;
   });
 }
 

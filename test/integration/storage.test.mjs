@@ -293,3 +293,113 @@ test('a first start whose worker ends while it makes its files leaves nothing th
   assert.equal(next.error, undefined);
   assert.deepEqual(next.said, ['Hi', 'Hello.']);
 });
+
+const failedStart = async (t, persist, spoil) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  return staged(
+    page,
+    'a failed start',
+    async (persist, spoil) => {
+      await import('/dist-test/page.js');
+      const { bootKernel } = await import('/kernel.js');
+      const kernel = await bootKernel();
+      let cut = {};
+      const begin = () =>
+        startAgent({
+          worker: () =>
+            new Worker(
+              `/dist-test/main-worker.js?${new URLSearchParams({ persist, answer: 'Hello.', ...cut })}`,
+              { type: 'module' }
+            ),
+          kernel: { connect: () => kernel.connect() },
+        });
+      const texts = (connection) =>
+        when(
+          [connection.transcript],
+          () => connection.transcript.value.entries.some(({ kind }) => kind === 'pi.assistant'),
+          'the conversation'
+        ).then(() =>
+          connection.transcript.value.entries
+            .filter(({ kind }) => kind === 'pi.user' || kind === 'pi.assistant')
+            .map(({ model }) => model[0].content)
+            .map((content) => (typeof content === 'string' ? content : content[0].text))
+        );
+      const database = async () => {
+        let dir = await navigator.storage.getDirectory();
+        for (const part of [...persist.split('/').filter(Boolean), '.opaque'])
+          dir = await dir.getDirectoryHandle(part);
+        for await (const handle of dir.values()) {
+          const name = await (await handle.getFile()).slice(0, 14).text();
+          if (name === '/agent.sqlite\0') return handle;
+        }
+      };
+      const hash = async () =>
+        new Uint8Array(
+          await crypto.subtle.digest(
+            'SHA-256',
+            await (await (await database()).getFile()).arrayBuffer()
+          )
+        ).join();
+      const out = {};
+      stage('the first start');
+      const first = await begin();
+      await (await first.connect()).prompt('Hi');
+      await first.release();
+      if (spoil === 'cut') cut = { cut: 'header' };
+      else {
+        const file = await database();
+        const writable = await when(
+          [every(50)],
+          () => file.createWritable({ keepExistingData: true }).catch(() => undefined),
+          'the file to be free'
+        );
+        await writable.write({ type: 'write', position: 4096, data: 'Spoiled' });
+        await writable.close();
+        out.before = await hash();
+      }
+      stage('the failed start');
+      const owner = await begin();
+      out.failed = await owner.connect().then(
+        () => null,
+        ({ code, message }) => ({ code, message })
+      );
+      out.again = await owner.connect().then(
+        () => null,
+        ({ code }) => code
+      );
+      if (spoil === 'cut') {
+        cut = {};
+        stage('the next start');
+        await owner.restart();
+        out.said = await texts(await owner.connect());
+      }
+      await owner.release();
+      if (spoil !== 'cut') out.after = await hash();
+      return out;
+    },
+    persist,
+    spoil
+  );
+};
+
+test('when the conversations cannot be opened, connect() fails at once and says that they are still stored and what to do, and the next start has them', async (t) => {
+  const seen = await failedStart(t, '/.slicc/test-unopened', 'cut');
+  assert.equal(seen.failed?.code, 'ESTART');
+  assert.match(
+    seen.failed.message,
+    /^SLICC couldn't open your conversations, but they are still stored\. Reload the page to try again\. \(.*closed.*\)$/
+  );
+  assert.equal(seen.again, 'ESTART');
+  assert.deepEqual(seen.said, ['Hi', 'Hello.']);
+});
+
+test('when the database is damaged, connect() says so and warns against clearing the data, and the file stays as it is', async (t) => {
+  const seen = await failedStart(t, '/.slicc/test-damaged', 'damage');
+  assert.equal(seen.failed?.code, 'ESTART');
+  assert.match(
+    seen.failed.message,
+    /^SLICC can't read your conversations because their database is damaged\. SLICC left it as it is\. Report this before you clear this site's data: clearing deletes the conversations for good\. \(SQLITE_NOTADB.*\)$/
+  );
+  assert.equal(seen.after, seen.before);
+});
