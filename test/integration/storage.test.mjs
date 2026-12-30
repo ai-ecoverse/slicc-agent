@@ -245,3 +245,51 @@ test('a session document changed well over a hundred times reads the same after 
   assert.equal(second.error, undefined);
   assert.deepEqual(second.cones, first.cones);
 });
+
+for (const [how, when] of [
+  ['close', 'the browser closes its files'],
+  ['end', 'its worker ends'],
+])
+  test(`a save cut off between two pages because ${when} is undone at the next start: everything saved before is there, the database is sound and the chat goes on`, async (t) => {
+    const page = await chrome.page(t);
+    await page.goto('/');
+    const directory = `directory=/.slicc/test-cut-${how}`;
+    const first = await page.evaluate(start, `${directory}&prompt=Hi&answer=Hello.`);
+    assert.deepEqual(first.said, ['Hi', 'Hello.']);
+    const cut = await page.evaluate(start, `${directory}&answer=Lost.&cut=page&how=${how}`);
+    assert.deepEqual(cut, how === 'close' ? { said: first.said, saved: false } : { stopped: true });
+    const next = await page.evaluate(start, `${directory}&prompt=Still%20there%3F&answer=Yes.`);
+    assert.equal(next.error, undefined);
+    assert.deepEqual(next.said, ['Hi', 'Hello.', 'Still there?', 'Yes.']);
+    assert.deepEqual(next.integrity, ['ok']);
+  });
+
+for (const [cut, when] of [
+  ['header', "the browser closes the pool's files"],
+  ['short', "the browser reads nothing of the database's header"],
+])
+  test(`an opening that fails because ${when} deletes nothing and lets go of its lock, and the next start finds the conversation`, async (t) => {
+    const page = await chrome.page(t);
+    await page.goto('/');
+    const directory = `directory=/.slicc/test-open-${cut}`;
+    const first = await page.evaluate(start, `${directory}&prompt=Hi&answer=Hello.`);
+    assert.equal(first.error, undefined);
+    const failed = await page.evaluate(start, `${directory}&cut=${cut}&how=close`);
+    assert.ok(failed.error, 'the opening fails');
+    assert.deepEqual(failed.held, []);
+    const next = await page.evaluate(start, directory);
+    assert.equal(next.error, undefined);
+    assert.deepEqual(next.said, ['Hi', 'Hello.']);
+    assert.deepEqual(next.integrity, ['ok']);
+  });
+
+test('a first start whose worker ends while it makes its files leaves nothing that stops the next start', async (t) => {
+  const page = await chrome.page(t);
+  await page.goto('/');
+  const directory = 'directory=/.slicc/test-making';
+  const cut = await page.evaluate(start, `${directory}&cut=making&how=end`);
+  assert.deepEqual(cut, { stopped: true });
+  const next = await page.evaluate(start, `${directory}&prompt=Hi&answer=Hello.`);
+  assert.equal(next.error, undefined);
+  assert.deepEqual(next.said, ['Hi', 'Hello.']);
+});

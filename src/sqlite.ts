@@ -175,6 +175,7 @@ export interface OpfsSqliteOptions extends PoolAccess {
 }
 
 export const AGENT_DIRECTORY = '/.slicc/agent';
+const POOL_FILES = 6;
 
 export async function openMemorySqliteStorage(): Promise<Storage> {
   const sqlite3 = await init();
@@ -196,7 +197,12 @@ export async function openOpfsSqliteStorage(options: OpfsSqliteOptions = {}): Pr
       options
     );
     const sqlite3 = await (options.load ?? init)();
-    const pool = await sqlite3.installOpfsSAHPoolVfs({ name: vfsName(directory), directory });
+    const pool = await sqlite3.installOpfsSAHPoolVfs({
+      name: vfsName(directory),
+      directory,
+      preserveOnInitFailure: true,
+    });
+    await pool.reserveMinimumCapacity(POOL_FILES);
     const db = new pool.OpfsSAHPoolDb(options.file ?? '/agent.sqlite');
     db.exec('PRAGMA journal_mode = TRUNCATE');
     const database = new WasmSqliteDatabase(db, release);
