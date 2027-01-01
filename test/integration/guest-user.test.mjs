@@ -691,14 +691,16 @@ test("a guest's read of an owner's file whose name is spelled another way asks w
   await boot(page, {
     steps: [
       read("/home/cone/docs/Anna's.txt"),
-      read('@/home/cone/docs/at.txt'),
+      read('/home/cone/docs/@types/at.txt'),
       read("/mnt/Anna's/a.txt"),
       read('/home/cone/docs/none.txt'),
       answer('Guest done.'),
       read('/mnt/picked/Shot 1 PM.txt'),
       answer('Owner done.'),
     ],
-    prepare: ["mkdir ~/docs; echo curly > ~/docs/'Anna\u2019s.txt'; echo plain > ~/docs/at.txt"],
+    prepare: [
+      "mkdir -p ~/docs/@types; echo curly > ~/docs/'Anna\u2019s.txt'; echo plain > ~/docs/@types/at.txt",
+    ],
   });
   const seen = await staged(page, 'other spellings', async () => {
     const { ask, allow, said, results, allowed, root, kernel, as, media, model } = r;
@@ -725,7 +727,11 @@ test("a guest's read of an owner's file whose name is spelled another way asks w
     return out;
   });
   const docs = '/home/cone/docs';
-  assert.deepEqual(seen.asked, [`${docs}/Anna\u2019s.txt`, `${docs}/at.txt`, `${docs}/none.txt`]);
+  assert.deepEqual(seen.asked, [
+    `${docs}/Anna\u2019s.txt`,
+    `${docs}/@types/at.txt`,
+    `${docs}/none.txt`,
+  ]);
   const [curly, plain, linked, none, shot] = seen.results;
   assert.equal(curly, 'curly\n');
   assert.equal(plain, 'plain\n');

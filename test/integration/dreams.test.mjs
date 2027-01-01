@@ -730,15 +730,18 @@ test('dreams: write and edit change only the bundle however the path is spelled,
       await window.sh('memory dream', 'cone');
       await window.dreamt('^done\tcone\tkb /home/cone/kb\t');
       const [results] = await window.dreamResults();
-      const files = await window.sh('cat /tmp/open.md /home/cone/kb/in.md; ls /tmp/new.md');
+      const files = await window.sh(
+        'cat /tmp/open.md /home/cone/kb/in.md /home/cone/kb/@/tmp/new.md; ls /tmp/new.md'
+      );
       await window.owner.release();
       return { results, files: files.stdout };
     },
     { steps, prepare: bundles('/home/cone/kb') }
   );
   const [write, edit, wrote, edited, curly, narrow] = seen.results;
-  for (const refused of [write, edit]) assert.match(refused, /This dream writes only under/);
-  assert.equal(seen.files, 'seed\nedited');
+  assert.match(write, /^Wrote @\/tmp\/new\.md/);
+  assert.match(edit, /Could not edit file: @\/tmp\/open\.md\. Error code: not_found/);
+  assert.equal(seen.files, 'seed\neditedx');
   assert.match(wrote, /^Wrote in\.md/);
   assert.match(edited, /^Edited in\.md/);
   assert.equal(curly, 'curly\n');

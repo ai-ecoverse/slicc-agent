@@ -106,10 +106,12 @@ export function stopOf(agents: {
   conversation(
     agentId: string,
     context: Context
-  ): Promise<(Conversation & { abort(context: Context): Promise<void> }) | undefined>;
+  ): Promise<(Conversation & { abort(context: Context): Promise<unknown> }) | undefined>;
 }): Pick<ApprovalsAttach, 'stop' | 'turnOf'> {
   return {
-    stop: async (agentId, using) => (await agents.conversation(agentId, using))?.abort(using),
+    async stop(agentId, using) {
+      await (await agents.conversation(agentId, using))?.abort(using);
+    },
     turnOf: (agentId, using) => agents.conversation(agentId, using),
   };
 }

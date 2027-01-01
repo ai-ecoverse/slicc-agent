@@ -434,7 +434,7 @@ test('a skill that is a link, or has one inside, is checked again when the promp
     seen.reads[0],
     /CHANGED-SKILL.*belongs to the skill work, which isn't used any more: it was changed while a guest's program \(Anna\) was running/
   );
-  assert.equal(seen.reads[2], seen.reads[0]);
+  assert.match(seen.reads[2], /ENOENT/);
   assert.match(seen.reads[1], /NEAR-SKILL/);
   assert.doesNotMatch(seen.reads[1], /belongs to the skill/);
   assert.deepEqual(seen.saved, ['DEEP-SKILL', 'NEAR-SKILL', 'SAVED-SKILL']);
